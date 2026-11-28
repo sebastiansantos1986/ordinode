@@ -12,17 +12,28 @@
 // Integration tests need a live database: read the DSN from env
 // MDM_TEST_POSTGRES_DSN and t.Skip when it is unset (and when the "pgx"
 // driver is not registered, i.e. default builds).
+//
+// Implementation notes:
+//   - Parameters are passed only as string, int64/int, bool, []byte,
+//     time.Time (UTC) or nil, so any database/sql Postgres driver works.
+//   - JSONB is written as `$n::text::jsonb` and read as `col::text`, so the
+//     driver only ever sees text.
+//   - Text ORDER BY tie breakers use COLLATE "C" (byte order), matching the
+//     memory store regardless of the database's default collation.
+//   - Returned times are converted to UTC.
 package postgres
 
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
+	"strings"
 	"time"
 
 	"mdm/internal/core"
-	"mdm/migrations"
 )
 
 // Store implements core.Store on PostgreSQL.
@@ -75,132 +86,198 @@ func driverRegistered() bool {
 	return false
 }
 
-// Migrate applies every not-yet-applied file of migrations.FS in lexical
-// order (each in a transaction), recording it in schema_migrations. Safe to
-// call concurrently from several replicas (use pg_advisory_lock).
-func (s *Store) Migrate(ctx context.Context) error {
-	_ = migrations.FS
-	return fmt.Errorf("postgres.Migrate: %w", core.ErrNotImplemented)
-}
-
-var errNI = core.ErrNotImplemented
-
-func (s *Store) CreateDevice(ctx context.Context, d *core.Device) error { return errNI }
-func (s *Store) GetDevice(ctx context.Context, id string) (*core.Device, error) {
-	return nil, errNI
-}
-func (s *Store) GetDeviceByIdentifier(ctx context.Context, platform core.Platform, identifier string) (*core.Device, error) {
-	return nil, errNI
-}
-func (s *Store) GetDeviceByCertFingerprint(ctx context.Context, fingerprint string) (*core.Device, error) {
-	return nil, errNI
-}
-func (s *Store) UpdateDevice(ctx context.Context, d *core.Device) error         { return errNI }
-func (s *Store) TouchDevice(ctx context.Context, id string, at time.Time) error { return errNI }
-func (s *Store) ListDevices(ctx context.Context, f core.DeviceFilter) ([]core.Device, error) {
-	return nil, errNI
-}
-func (s *Store) DeleteDevice(ctx context.Context, id string) error { return errNI }
-
-func (s *Store) CreateEnrollmentToken(ctx context.Context, t *core.EnrollmentToken) error {
-	return errNI
-}
-func (s *Store) GetEnrollmentToken(ctx context.Context, id string) (*core.EnrollmentToken, error) {
-	return nil, errNI
-}
-func (s *Store) GetEnrollmentTokenBySecretHash(ctx context.Context, secretHash string) (*core.EnrollmentToken, error) {
-	return nil, errNI
-}
-func (s *Store) ListEnrollmentTokens(ctx context.Context, p core.Page) ([]core.EnrollmentToken, error) {
-	return nil, errNI
-}
-func (s *Store) RevokeEnrollmentToken(ctx context.Context, id string, at time.Time) error {
-	return errNI
-}
-func (s *Store) ConsumeEnrollmentToken(ctx context.Context, id string, at time.Time) error {
-	return errNI
-}
-
-func (s *Store) CreateEnrollment(ctx context.Context, e *core.Enrollment) error { return errNI }
-func (s *Store) ListEnrollments(ctx context.Context, deviceID string) ([]core.Enrollment, error) {
-	return nil, errNI
-}
-func (s *Store) EndActiveEnrollments(ctx context.Context, deviceID string, at time.Time, reason string) error {
-	return errNI
-}
-
-func (s *Store) CreateCertificate(ctx context.Context, c *core.Certificate) error { return errNI }
-func (s *Store) GetCertificateBySerial(ctx context.Context, serial string) (*core.Certificate, error) {
-	return nil, errNI
-}
-func (s *Store) GetCertificateByFingerprint(ctx context.Context, fingerprint string) (*core.Certificate, error) {
-	return nil, errNI
-}
-func (s *Store) BindCertificate(ctx context.Context, fingerprint, deviceID string) error {
-	return errNI
-}
-func (s *Store) RevokeCertificate(ctx context.Context, serial string, at time.Time) error {
-	return errNI
-}
-func (s *Store) ListCertificates(ctx context.Context, deviceID string) ([]core.Certificate, error) {
-	return nil, errNI
-}
-
-func (s *Store) CreateCommand(ctx context.Context, c *core.Command) error { return errNI }
-func (s *Store) GetCommand(ctx context.Context, id string) (*core.Command, error) {
-	return nil, errNI
-}
-func (s *Store) UpdateCommand(ctx context.Context, c *core.Command) error { return errNI }
-func (s *Store) ListCommands(ctx context.Context, f core.CommandFilter) ([]core.Command, error) {
-	return nil, errNI
-}
-func (s *Store) NextCommands(ctx context.Context, deviceID string, statuses []core.CommandStatus, limit int) ([]core.Command, error) {
-	return nil, errNI
-}
-
-func (s *Store) CreateProfile(ctx context.Context, p *core.Profile) error { return errNI }
-func (s *Store) GetProfile(ctx context.Context, id string) (*core.Profile, error) {
-	return nil, errNI
-}
-func (s *Store) UpdateProfile(ctx context.Context, p *core.Profile) error { return errNI }
-func (s *Store) DeleteProfile(ctx context.Context, id string) error       { return errNI }
-func (s *Store) ListProfiles(ctx context.Context, f core.ProfileFilter) ([]core.Profile, error) {
-	return nil, errNI
-}
-
-func (s *Store) CreateAssignment(ctx context.Context, a *core.Assignment) error { return errNI }
-func (s *Store) GetAssignment(ctx context.Context, profileID, deviceID string) (*core.Assignment, error) {
-	return nil, errNI
-}
-func (s *Store) UpdateAssignment(ctx context.Context, a *core.Assignment) error { return errNI }
-func (s *Store) DeleteAssignment(ctx context.Context, profileID, deviceID string) error {
-	return errNI
-}
-func (s *Store) ListAssignments(ctx context.Context, f core.AssignmentFilter) ([]core.Assignment, error) {
-	return nil, errNI
-}
-
-func (s *Store) AddInventorySnapshot(ctx context.Context, snap *core.InventorySnapshot) error {
-	return errNI
-}
-func (s *Store) ListInventorySnapshots(ctx context.Context, deviceID string, p core.Page) ([]core.InventorySnapshot, error) {
-	return nil, errNI
-}
-
-func (s *Store) AddAuditEvent(ctx context.Context, e *core.AuditEvent) error { return errNI }
-func (s *Store) ListAuditEvents(ctx context.Context, f core.AuditFilter) ([]core.AuditEvent, error) {
-	return nil, errNI
-}
-
-func (s *Store) CreateAPIToken(ctx context.Context, t *core.APIToken) error { return errNI }
-func (s *Store) GetAPITokenByHash(ctx context.Context, tokenHash string) (*core.APIToken, error) {
-	return nil, errNI
-}
-func (s *Store) ListAPITokens(ctx context.Context, p core.Page) ([]core.APIToken, error) {
-	return nil, errNI
-}
-func (s *Store) RevokeAPIToken(ctx context.Context, id string, at time.Time) error { return errNI }
-func (s *Store) TouchAPIToken(ctx context.Context, id string, at time.Time) error  { return errNI }
-
+// Ping checks connectivity.
 func (s *Store) Ping(ctx context.Context) error { return s.db.PingContext(ctx) }
-func (s *Store) Close() error                   { return s.db.Close() }
+
+// Close closes the underlying pool.
+func (s *Store) Close() error { return s.db.Close() }
+
+// --- error mapping -----------------------------------------------------------
+
+type sqlStater interface{ SQLState() string }
+
+// SQLSTATE codes we map.
+const (
+	stateUniqueViolation     = "23505"
+	stateForeignKeyViolation = "23503"
+	stateCheckViolation      = "23514"
+	stateNotNullViolation    = "23502"
+	stateInvalidText         = "22P02"
+)
+
+// mapErr converts driver errors to core sentinels. what describes the
+// operation for the message.
+func mapErr(err error, what string) error {
+	if err == nil {
+		return nil
+	}
+	if errors.Is(err, sql.ErrNoRows) {
+		return fmt.Errorf("postgres: %s: %w", what, core.ErrNotFound)
+	}
+	var st sqlStater
+	if errors.As(err, &st) {
+		switch st.SQLState() {
+		case stateUniqueViolation:
+			return fmt.Errorf("postgres: %s: %w (%w)", what, core.ErrConflict, err)
+		case stateForeignKeyViolation:
+			return fmt.Errorf("postgres: %s: referenced entity: %w (%w)", what, core.ErrNotFound, err)
+		case stateCheckViolation, stateNotNullViolation, stateInvalidText:
+			return fmt.Errorf("postgres: %s: %w (%w)", what, core.ErrInvalid, err)
+		}
+	}
+	return fmt.Errorf("postgres: %s: %w", what, err)
+}
+
+func notFound(what string) error { return fmt.Errorf("postgres: %s: %w", what, core.ErrNotFound) }
+
+// execOne runs an UPDATE/DELETE and returns ErrNotFound when no row matched.
+func (s *Store) execOne(ctx context.Context, what, query string, args ...any) error {
+	res, err := s.db.ExecContext(ctx, query, args...)
+	if err != nil {
+		return mapErr(err, what)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return mapErr(err, what)
+	}
+	if n == 0 {
+		return notFound(what)
+	}
+	return nil
+}
+
+// --- value helpers -----------------------------------------------------------
+
+func ts(t time.Time) time.Time { return t.UTC() }
+
+func nullTS(t *time.Time) any {
+	if t == nil {
+		return nil
+	}
+	return t.UTC()
+}
+
+func nullBytes(b []byte) any {
+	if b == nil {
+		return nil
+	}
+	return b
+}
+
+func timePtr(n sql.NullTime) *time.Time {
+	if !n.Valid {
+		return nil
+	}
+	t := n.Time.UTC()
+	return &t
+}
+
+// jsonArg encodes v for a `$n::text::jsonb` parameter; empty values are NULL.
+func jsonArg(v any, empty bool) (any, error) {
+	if empty {
+		return nil, nil
+	}
+	b, err := json.Marshal(v)
+	if err != nil {
+		return nil, fmt.Errorf("postgres: encode json: %w", err)
+	}
+	return string(b), nil
+}
+
+func jsonScan(n sql.NullString, v any) error {
+	if !n.Valid || n.String == "" || n.String == "null" {
+		return nil
+	}
+	if err := json.Unmarshal([]byte(n.String), v); err != nil {
+		return fmt.Errorf("postgres: decode json: %w", err)
+	}
+	return nil
+}
+
+// cols joins column names for a SELECT/INSERT list.
+func cols(c []string) string { return strings.Join(c, ", ") }
+
+// placeholders returns "$from, $from+1, ..." for n values.
+func placeholders(from, n int) string {
+	var b strings.Builder
+	for i := 0; i < n; i++ {
+		if i > 0 {
+			b.WriteString(", ")
+		}
+		b.WriteByte('$')
+		b.WriteString(strconv.Itoa(from + i))
+	}
+	return b.String()
+}
+
+// insertSQL builds INSERT INTO table (cols) VALUES ($1..$n) with jsonb casts
+// for the listed JSON columns.
+func insertSQL(table string, columns []string, jsonCols ...string) string {
+	vals := make([]string, len(columns))
+	for i, c := range columns {
+		vals[i] = "$" + strconv.Itoa(i+1)
+		for _, j := range jsonCols {
+			if c == j {
+				vals[i] += "::text::jsonb"
+			}
+		}
+	}
+	return "INSERT INTO " + table + " (" + cols(columns) + ") VALUES (" + strings.Join(vals, ", ") + ")"
+}
+
+// selectList renders columns for SELECT, reading JSON columns as text.
+func selectList(columns []string, jsonCols ...string) string {
+	out := make([]string, len(columns))
+	for i, c := range columns {
+		out[i] = c
+		for _, j := range jsonCols {
+			if c == j {
+				out[i] = c + "::text"
+			}
+		}
+	}
+	return strings.Join(out, ", ")
+}
+
+// where accumulates WHERE conditions and their arguments.
+type where struct {
+	conds []string
+	args  []any
+}
+
+// add appends a condition; each "?" in cond is replaced by the next $n.
+func (w *where) add(cond string, args ...any) {
+	for _, a := range args {
+		w.args = append(w.args, a)
+		cond = strings.Replace(cond, "?", "$"+strconv.Itoa(len(w.args)), 1)
+	}
+	w.conds = append(w.conds, cond)
+}
+
+func (w *where) sql() string {
+	if len(w.conds) == 0 {
+		return ""
+	}
+	return " WHERE " + strings.Join(w.conds, " AND ")
+}
+
+// page appends LIMIT/OFFSET for a normalized page.
+func (w *where) page(p core.Page) string {
+	p = p.Normalize()
+	w.args = append(w.args, p.Limit, p.Offset)
+	n := len(w.args)
+	return " LIMIT $" + strconv.Itoa(n-1) + " OFFSET $" + strconv.Itoa(n)
+}
+
+func statusesIn(w *where, column string, statuses []core.CommandStatus) {
+	if len(statuses) == 0 {
+		return
+	}
+	ph := make([]string, len(statuses))
+	args := make([]any, len(statuses))
+	for i, st := range statuses {
+		ph[i] = "?"
+		args[i] = string(st)
+	}
+	w.add(column+" IN ("+strings.Join(ph, ", ")+")", args...)
+}
