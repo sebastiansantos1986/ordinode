@@ -1,0 +1,21 @@
+Fixtures generated with OpenSSL 3.0.13 (throwaway keys, test use only):
+
+openssl req -x509 -newkey rsa:2048 -nodes -keyout rsa.key -out rsa.crt -subj "/CN=openssl RSA signer" -days 36500
+openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -keyout ec.key -out ec.crt -subj "/CN=openssl EC signer" -days 36500
+C="openssl cms -sign -binary -in content.txt -outform DER"
+$C -signer rsa.crt -inkey rsa.key -nodetach -stream -indef -out ber_indef_sha256.p7m   # BER, indefinite lengths, constructed OCTET STRING
+$C -signer rsa.crt -inkey rsa.key -nodetach -md sha1 -out sha1_attached.p7m
+$C -signer rsa.crt -inkey rsa.key -md sha384 -out sha384_detached.p7s
+$C -signer rsa.crt -inkey rsa.key -md sha512 -keyid -nodetach -out sha512_keyid.p7m    # SubjectKeyIdentifier sid
+$C -signer rsa.crt -inkey rsa.key -noattr -nodetach -out noattr.p7m
+$C -signer ec.crt -inkey ec.key -nodetach -stream -indef -out ec_ber.p7m
+openssl smime -sign -binary -in content.txt -signer rsa.crt -inkey rsa.key -outform DER -nodetach -md sha1 -out smime_sha1.p7m
+for a in aes128 aes192 aes256 des3; do openssl cms -encrypt -binary -in content.txt -$a -outform DER -stream -indef -out env_$a.p7m rsa.crt; done
+openssl cms -encrypt -binary -in content.txt -aes256 -outform DER -recip rsa.crt -keyopt rsa_padding_mode:oaep -out env_oaep.p7m
+openssl cms -encrypt -binary -in content.txt -aes128 -outform DER -recip rsa.crt -keyid -out env_keyid.p7m
+openssl crl2pkcs7 -nocrl -certfile rsa.crt -certfile ec.crt -outform DER -out degenerate.p7b
+
+Output of this package was checked the other way round with
+`openssl cms -verify` / `openssl smime -verify` / `openssl cms -decrypt` /
+`openssl pkcs7 -print_certs` (attached, detached, ECDSA, all ciphers, OAEP,
+degenerate).

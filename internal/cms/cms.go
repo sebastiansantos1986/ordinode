@@ -5,10 +5,7 @@ import (
 	"crypto/x509"
 	"encoding/asn1"
 	"errors"
-	"fmt"
 )
-
-func notImpl(fn string) error { return fmt.Errorf("cms.%s: %w", fn, errors.ErrUnsupported) }
 
 // Well-known OIDs exported for callers (SCEP uses the attribute OIDs).
 var (
@@ -46,18 +43,6 @@ type SignOptions struct {
 	// ExtraSignedAttributes are appended after contentType, messageDigest,
 	// signingTime.
 	ExtraSignedAttributes []Attribute
-}
-
-// Sign creates a DER SignedData ContentInfo over content, signed by key
-// (*rsa.PrivateKey or *ecdsa.PrivateKey, or any crypto.Signer whose Public()
-// is one of those) with signer included in certificates. opts may be nil.
-func Sign(content []byte, signer *x509.Certificate, key crypto.Signer, opts *SignOptions) ([]byte, error) {
-	return nil, notImpl("Sign")
-}
-
-// SignDetached is Sign with Detached=true and the given extra certificates.
-func SignDetached(content []byte, signer *x509.Certificate, key crypto.Signer, extra []*x509.Certificate) ([]byte, error) {
-	return nil, notImpl("SignDetached")
 }
 
 // SignerInfo describes one parsed signer.
@@ -103,31 +88,6 @@ func (sd *SignedData) Attribute(oid asn1.ObjectIdentifier) (asn1.RawValue, bool)
 	return asn1.RawValue{}, false
 }
 
-// Parse parses a DER/BER SignedData ContentInfo without verifying it.
-func Parse(der []byte) (*SignedData, error) {
-	return nil, notImpl("Parse")
-}
-
-// Verify parses an attached SignedData and verifies every signer's
-// signature (and messageDigest). It requires at least one signer
-// (ErrNoSigner) and returns the parsed structure.
-func Verify(der []byte) (*SignedData, error) {
-	return nil, notImpl("Verify")
-}
-
-// VerifyDetached is Verify for a detached signature over content (e.g. the
-// Apple Mdm-Signature header over the HTTP body). If the SignedData also
-// contains encapsulated content, content must equal it.
-func VerifyDetached(der []byte, content []byte) (*SignedData, error) {
-	return nil, notImpl("VerifyDetached")
-}
-
-// DegenerateCertificates encodes a certs-only SignedData ContentInfo
-// (version 1, no digest algorithms, no content, no signers).
-func DegenerateCertificates(certs []*x509.Certificate) ([]byte, error) {
-	return nil, notImpl("DegenerateCertificates")
-}
-
 // EncryptionAlgorithm selects the EnvelopedData content cipher.
 type EncryptionAlgorithm int
 
@@ -135,17 +95,7 @@ const (
 	AES128CBC EncryptionAlgorithm = iota + 1
 	AES256CBC
 	DESEDE3CBC
+	// AES192CBC is an addition to the contract (decrypt has always
+	// supported it; encrypt accepts it too).
+	AES192CBC
 )
-
-// Encrypt creates a DER EnvelopedData ContentInfo of content for the given
-// RSA recipient certificates.
-func Encrypt(content []byte, recipients []*x509.Certificate, alg EncryptionAlgorithm) ([]byte, error) {
-	return nil, notImpl("Encrypt")
-}
-
-// Decrypt decrypts an EnvelopedData ContentInfo with the recipient's
-// certificate (matched by IssuerAndSerialNumber) and RSA private key
-// (key must implement crypto.Decrypter with an *rsa.PublicKey).
-func Decrypt(der []byte, cert *x509.Certificate, key crypto.Decrypter) ([]byte, error) {
-	return nil, notImpl("Decrypt")
-}
