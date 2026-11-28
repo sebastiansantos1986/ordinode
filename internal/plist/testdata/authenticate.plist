@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>BuildVersion</key>
+	<string>23E224</string>
+	<key>DeviceName</key>
+	<string>Jane’s MacBook Pro &amp; Co</string>
+	<key>MessageType</key>
+	<string>Authenticate</string>
+	<key>Model</key>
+	<string>Mac15,6</string>
+	<key>ModelName</key>
+	<string>MacBook Pro</string>
+	<key>OSVersion</key>
+	<string>14.4.1</string>
+	<key>ProductName</key>
+	<string>Mac15,6</string>
+	<key>SerialNumber</key>
+	<string>C02XK1ABJGH5</string>
+	<key>Topic</key>
+	<string>com.apple.mgmt.External.2b7e5f3c-1d4a-4c8e-9f61-0a3b5c7d9e11</string>
+	<key>UDID</key>
+	<string>8A5F3E21-4B6C-5D7E-9F01-23456789ABCD</string>
+</dict>
+</plist>

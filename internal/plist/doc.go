@@ -29,7 +29,10 @@
 // untouched; <integer> into a float field and <real> with integral value into
 // an int field are accepted; type mismatches return an error naming the key.
 // Unmarshal accepts input with or without the XML header/DOCTYPE and a
-// UTF-8 BOM. Binary plists ("bplist00") return ErrBinaryPlist. Decoding a
+// UTF-8 BOM. Binary plists ("bplist00") are decoded with the same mapping
+// (binary null leaves the destination untouched; UIDs decode as uint64);
+// malformed or unsupported binary input returns an error wrapping
+// ErrBinaryPlist. Decoding a
 // <dict> into a struct is case-sensitive on keys.
 //
 // Marshal emits the standard header, DOCTYPE and <plist version="1.0">,

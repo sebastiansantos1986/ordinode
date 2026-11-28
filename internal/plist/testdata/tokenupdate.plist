@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>AwaitingConfiguration</key>
+	<false/>
+	<key>MessageType</key>
+	<string>TokenUpdate</string>
+	<key>PushMagic</key>
+	<string>5D2E8C4A-7B1F-4E3D-A9C6-0F8B2D4E6A13</string>
+	<key>Token</key>
+	<data>
+	5gD3mvhSDcXp2+jQ5ZsSh6VFn9mGN2uYUlbvA6bS
+	gOQ=
+	</data>
+	<key>Topic</key>
+	<string>com.apple.mgmt.External.2b7e5f3c-1d4a-4c8e-9f61-0a3b5c7d9e11</string>
+	<key>UDID</key>
+	<string>8A5F3E21-4B6C-5D7E-9F01-23456789ABCD</string>
+	<key>UnlockToken</key>
+	<data>
+	VkVSUwAAAAQAAAAEVFlQRQAAAAQAAAABVVVJRAAAABDiu5P5
+	ZkFNs4SYUNYBn02sSE1DSwAAACgW4Ovb/jPr1qkdQFT3eFYS
+	3Ii39dAk+tZR4Xp3XdQDJ8ZdYqTy7KXuV1JBUAAAAAQAAAAG
+	</data>
+</dict>
+</plist>
