@@ -1,5 +1,56 @@
 <!doctype html>
 <html lang="en">
-<head><meta charset="utf-8"><title>MDM</title></head>
-<body><p>Admin UI placeholder (implementer #12).</p></body>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>MDM admin</title>
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="style.css">
+<script src="app.js" defer></script>
+</head>
+<body>
+<a class="skip-link" href="#main">Skip to content</a>
+
+<div id="login" class="login" hidden>
+  <form id="login-form" class="card login-card" novalidate>
+    <div class="brand brand-login">
+      <svg width="28" height="28" viewBox="0 0 28 28" aria-hidden="true" focusable="false"><rect x="2" y="2" width="24" height="24" rx="7" fill="#2F4AC4"></rect><path d="M9 18V10l5 5 5-5v8" fill="none" stroke="#FFFFFF" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"></path></svg>
+      <span class="brand-name">MDM</span>
+    </div>
+    <h1 class="login-title">Sign in</h1>
+    <p class="muted">Paste an admin API token. It is kept only in this browser tab and cleared when you close it.</p>
+    <label class="field">API token
+      <input id="login-token" type="password" name="token" autocomplete="off" spellcheck="false" required aria-describedby="login-error">
+    </label>
+    <p id="login-error" class="form-error" role="alert"></p>
+    <button type="submit" class="btn btn-primary">Sign in</button>
+    <p class="muted small">Use the bootstrap token from <code>MDM_ADMIN_TOKEN</code>, or a token created under Settings.</p>
+  </form>
+</div>
+
+<div id="shell" class="shell" hidden>
+  <nav class="sidebar" aria-label="Main">
+    <div class="brand">
+      <svg width="28" height="28" viewBox="0 0 28 28" aria-hidden="true" focusable="false"><rect x="2" y="2" width="24" height="24" rx="7" fill="#2F4AC4"></rect><path d="M9 18V10l5 5 5-5v8" fill="none" stroke="#FFFFFF" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"></path></svg>
+      <span class="brand-name">MDM</span>
+    </div>
+    <ul class="nav-list">
+      <li><a class="nav-link" href="#/devices" data-section="devices">Devices</a></li>
+      <li><a class="nav-link" href="#/profiles" data-section="profiles">Profiles</a></li>
+      <li><a class="nav-link" href="#/commands" data-section="commands">Commands</a></li>
+      <li><a class="nav-link" href="#/enrollment" data-section="enrollment">Enrollment</a></li>
+      <li><a class="nav-link" href="#/audit" data-section="audit">Audit log</a></li>
+      <li><a class="nav-link" href="#/settings" data-section="settings">Settings</a></li>
+    </ul>
+    <div class="nav-footer">
+      <button type="button" id="signout" class="btn btn-ghost btn-small">Sign out</button>
+    </div>
+  </nav>
+  <main id="main" class="main" tabindex="-1"></main>
+</div>
+
+<div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+<noscript><p class="noscript">The admin console needs JavaScript.</p></noscript>
+</body>
 </html>

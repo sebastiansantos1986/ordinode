@@ -2,7 +2,7 @@
 //
 // OWNER: implementer #12. The UI talks only to the REST API documented in
 // internal/api/doc.go, authenticating with a bearer token the user pastes
-// (kept in localStorage). All assets live in web/static/.
+// (kept in sessionStorage, so it is dropped when the tab closes). All assets live in web/static/.
 package web
 
 import (

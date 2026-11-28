@@ -1,0 +1,24 @@
+# Caddy in front of mdmserver: public TLS certificates (automatic HTTPS),
+# requests (but does not verify) a client certificate and forwards it to
+# mdmserver in X-SSL-Client-Cert as base64 DER. mdmserver verifies it
+# against its own CA (pki.CA.Verify). Configure mdmserver with
+#   MDM_CLIENT_CERT_HEADER=X-SSL-Client-Cert
+# and make sure mdmserver is reachable ONLY through this proxy.
+#
+# MDM_DOMAIN:         host of MDM_SERVER_URL, e.g. mdm.example.com
+# MDM_ENROLL_DOMAIN:  enterpriseenrollment.<email domain> (Windows discovery)
+
+{$MDM_DOMAIN}, {$MDM_ENROLL_DOMAIN} {
+	tls {
+		client_auth {
+			mode request
+		}
+	}
+
+	# Never trust a client-supplied copy of the header.
+	request_header -X-SSL-Client-Cert
+
+	reverse_proxy mdm:8080 {
+		header_up X-SSL-Client-Cert {http.request.tls.client.certificate_der_base64}
+	}
+}

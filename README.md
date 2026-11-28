@@ -11,7 +11,207 @@ for production.
 See [ARCHITECTURE.md](ARCHITECTURE.md) for the design, request flows and
 module contracts.
 
+## Features
+
+- **macOS**: enrollment profile download per enrollment token, built-in SCEP
+  CA for device identities, `Mdm-Signature` verification, check-in
+  (Authenticate / TokenUpdate / CheckOut), command queue with NotNow
+  handling, APNs push.
+- **Windows**: MS-MDE2 discovery, XCEP policy and WSTEP certificate
+  enrollment ("Enroll only in device management"), OMA-DM sessions with
+  per-operation status/results.
+- **Commands** (both platforms): device information, install/remove profile,
+  lock, erase, restart; macOS also security info, installed apps and profile
+  list; Windows raw OMA-DM operations.
+- **Profiles**: macOS `.mobileconfig` upload (plain or signed); Windows CSP
+  settings (LocURI / format / value). Assign to devices; updates are re-sent
+  automatically.
+- **Inventory** snapshots, enrollment tokens (single- or multi-use, expiring),
+  API tokens, audit log of every change.
+- **Admin UI** at `/ui/`: devices, device detail with lock/erase/restart,
+  profiles, commands, enrollment, audit log, settings. No external assets;
+  works at phone width.
+
+## Quick start (in-memory store)
+
+Requires Go 1.24.
+
 ```sh
-make check   # go vet + go test + gofmt check
-make build   # bin/mdmserver
+make run
+# = MDM_SERVER_URL=http://localhost:8080 MDM_ADMIN_TOKEN=dev-admin-token-change-me ./bin/mdmserver
 ```
+
+Open <http://localhost:8080/ui/> and sign in with `dev-admin-token-change-me`.
+Everything is lost when the process exits. The CA is created in `./data/ca`.
+
+Real devices need HTTPS with a certificate they trust and, for macOS, an APNs
+push certificate — see below. For quick experiments on a LAN you can let the
+server issue its own TLS certificate (`MDM_TLS_AUTO=true`), but devices will
+then need the CA (`data/ca/ca.crt`) installed as trusted.
+
+```sh
+make build          # bin/mdmserver
+make test vet       # tests and go vet
+make check          # vet + test + gofmt check
+./bin/mdmserver -version
+./bin/mdmserver -config /etc/mdm/config.json
+```
+
+Health checks: `GET /healthz` (liveness, plain `ok`) and `GET /api/v1/health`
+(JSON, pings the store, 503 when degraded). Both are unauthenticated.
+
+## Production setup
+
+### 1. Build with PostgreSQL
+
+The default binary contains only the in-memory store. The PostgreSQL driver
+(pgx) is the single third-party dependency and is compiled in with a build
+tag:
+
+```sh
+make build-postgres      # go get pgx into a private bin/go.postgres.mod, build -tags postgres
+```
+
+Starting a binary built without the tag with `MDM_STORE=postgres` fails with
+a message saying so. The schema is migrated automatically at startup.
+
+Docker (needs network access during the build to fetch pgx):
+
+```sh
+export MDM_SERVER_URL=https://mdm.example.com
+export MDM_ADMIN_TOKEN=$(openssl rand -hex 24)
+docker compose -f deploy/docker-compose.yml up -d --build                 # mdm + postgres
+MDM_DOMAIN=mdm.example.com MDM_ENROLL_DOMAIN=enterpriseenrollment.example.com \
+  docker compose -f deploy/docker-compose.yml --profile proxy up -d       # + Caddy on :443
+```
+
+`deploy/` also contains `config.example.json`, a `Caddyfile` and an
+`nginx.conf.example`.
+
+### 2. DNS and TLS
+
+- Pick the external base URL, e.g. `https://mdm.example.com`, and set
+  `MDM_SERVER_URL`. Every URL given to devices is derived from it.
+- Devices must trust the server certificate: use a certificate from a public
+  CA (Let's Encrypt via Caddy is easiest). Plain HTTP only works for the UI
+  and API during development.
+- **Windows discovery**: when a user types `user@example.com`, Windows looks
+  up `https://enterpriseenrollment.example.com/EnrollmentServer/Discovery.svc`.
+  Point `enterpriseenrollment.<email domain>` at the server (CNAME) and
+  include it in the TLS certificate. Without it, users must type the server
+  address by hand.
+- **Client certificates**: Windows authenticates every OMA-DM session with
+  the device certificate issued at enrollment (macOS normally signs requests
+  with `Mdm-Signature` instead). Either
+  - terminate TLS in mdmserver (`MDM_TLS_CERT`/`MDM_TLS_KEY`), which requests
+    an optional client certificate (`client_cert_mode=tls`), or
+  - terminate TLS at a reverse proxy that *requests* (not verifies) a client
+    certificate and forwards it in a header, and set
+    `MDM_CLIENT_CERT_HEADER` (`client_cert_mode=header`). Supported
+    encodings: URL-escaped PEM (nginx `$ssl_client_escaped_cert`), base64
+    DER (Caddy `{http.request.tls.client.certificate_der_base64}`), Envoy
+    XFCC. mdmserver verifies the certificate against its own CA. **Only use
+    header mode when mdmserver is reachable exclusively through the proxy**,
+    and make the proxy overwrite the header.
+
+### 3. Apple push certificate (APNs)
+
+macOS enrollment is disabled until a push certificate is configured (the
+profile download answers 503). Apple issues MDM push certificates only for
+a CSR signed by an "MDM vendor" certificate:
+
+1. Generate a key and CSR for the push certificate:
+   `openssl req -new -newkey rsa:2048 -nodes -keyout push.key -out push.csr -subj "/CN=mdm-push"`.
+2. Have the CSR signed by an MDM vendor certificate. Either use your own
+   (Apple Developer Enterprise Program → "MDM CSR" certificate type) and
+   produce the `plist` request format that Apple's portal expects (base64
+   plist containing the CSR, the vendor signature and the vendor chain), or
+   use a vendor CSR-signing service offered by an MDM vendor.
+3. Upload the signed request at <https://identity.apple.com> (Apple Push
+   Certificates Portal) with a Managed Apple Account or Apple ID owned by
+   your organization, and download the resulting certificate.
+4. Convert it to PEM (`openssl x509 -inform der -in MDM_*.pem -out push.pem`
+   if it is DER) and set `MDM_APNS_CERT=push.pem`, `MDM_APNS_KEY=push.key`.
+   The topic (`com.apple.mgmt.External.<uuid>`) is read from the
+   certificate.
+5. **Renew, don't recreate**, the certificate every year with the same Apple
+   account: a new certificate has a new topic and every enrolled Mac would
+   have to re-enroll.
+
+`MDM_APNS_SANDBOX=true` switches to the APNs development gateway (only for
+development push certificates).
+
+### 4. Enroll devices
+
+In the UI, open **Enrollment**, create a token, and copy the secret (shown
+once).
+
+- **macOS**: open the profile download link (`/mdm/apple/enroll?token=…`) in
+  Safari on the Mac, then install it under System Settings › General ›
+  Device Management.
+- **Windows**: Settings › Accounts › Access work or school › **Enroll only in
+  device management**; enter any email address at your domain (or the server
+  address when asked), then any user name and the token secret as password.
+  The `ms-device-enrollment:` link shown in the UI does the same.
+
+By default the enrollment profile is signed with the server CA. Set
+`MDM_PROFILE_SIGNING_CERT`/`MDM_PROFILE_SIGNING_KEY` to sign it with a
+publicly trusted certificate instead, so macOS shows it as verified.
+
+## Configuration
+
+Configuration is read from defaults, then an optional JSON file
+(`-config file.json` or `MDM_CONFIG_FILE`), then environment variables
+(highest precedence). Unknown JSON keys and invalid values are rejected at
+startup with a message naming the setting.
+
+| Env var | JSON key | Default | Meaning |
+|---|---|---|---|
+| `MDM_CONFIG_FILE` | – | | JSON config file (the `-config` flag wins) |
+| `MDM_LISTEN_ADDR` | `listen_addr` | `:8080` | listen address |
+| `MDM_SERVER_URL` | `server_url` | **required** | external base URL, e.g. `https://mdm.example.com` |
+| `MDM_DATA_DIR` | `data_dir` | `./data` | state directory |
+| `MDM_CA_DIR` | `ca_dir` | `<data_dir>/ca` | CA certificate and key (`ca.crt`, `ca.key`), created on first start — back it up |
+| `MDM_STORE` | `store` | `memory` | `memory` or `postgres` |
+| `MDM_POSTGRES_DSN` | `postgres_dsn` | | e.g. `postgres://mdm:pw@db:5432/mdm?sslmode=disable` |
+| `MDM_TLS_CERT` / `MDM_TLS_KEY` | `tls_cert` / `tls_key` | | serve HTTPS with this PEM certificate/key |
+| `MDM_TLS_AUTO` | `tls_auto` | `false` | serve HTTPS with a certificate issued by the server CA for the `server_url` host |
+| `MDM_CLIENT_CERT_MODE` | `client_cert_mode` | `header` if a header is set, else `tls` | `tls`: request client certs on our TLS listener; `header`: trust the proxy header |
+| `MDM_CLIENT_CERT_HEADER` | `client_cert_header` | | header carrying the client certificate from a trusted proxy |
+| `MDM_ADMIN_TOKEN` | `admin_token` | | bootstrap admin bearer token (≥ 16 chars); use it to create API tokens |
+| `MDM_APNS_CERT` / `MDM_APNS_KEY` | `apns_cert` / `apns_key` | | APNs MDM push certificate and key (PEM) |
+| `MDM_APNS_SANDBOX` | `apns_sandbox` | `false` | use the APNs development gateway |
+| `MDM_PROFILE_SIGNING_CERT` / `MDM_PROFILE_SIGNING_KEY` | `profile_signing_cert` / `profile_signing_key` | | PEM certificate (+ chain) and key that sign the enrollment profile instead of the CA |
+| `MDM_SIGN_PROFILES` | `sign_profiles` | `true` | sign the enrollment profile with the CA (when no signing cert is set) |
+| `MDM_ORG_NAME` | `org_name` | `MDM` | organization shown in profiles and on Windows |
+| `MDM_WINDOWS_PROVIDER_ID` | `windows_provider_id` | `mdm` | DMClient provider ID |
+| `MDM_WINDOWS_POLL_MINUTES` | `windows_poll_minutes` | `0` (built-in default) | Windows check-in interval |
+| `MDM_LOG_LEVEL` | `log_level` | `info` | `debug`, `info`, `warn`, `error` |
+| `MDM_LOG_FORMAT` | `log_format` | `text` | `text` or `json` (log/slog) |
+
+Logs never contain secrets: request logs include the path but not the
+query string (the profile download URL carries the token secret).
+
+## Admin API
+
+All endpoints under `/api/v1/` require `Authorization: Bearer <token>`
+(the bootstrap token or an API token created in Settings). The full endpoint
+list is in [internal/api/doc.go](internal/api/doc.go). Example:
+
+```sh
+curl -H "Authorization: Bearer $MDM_ADMIN_TOKEN" http://localhost:8080/api/v1/devices
+curl -H "Authorization: Bearer $MDM_ADMIN_TOKEN" -X POST \
+  -d '{"description":"lab","platform":"macos","max_uses":1}' \
+  http://localhost:8080/api/v1/enrollment-tokens
+```
+
+## Limitations
+
+- **Single replica**: Windows OMA-DM session state is kept in memory. Run one
+  instance (or use sticky sessions per device).
+- No Apple Automated Device Enrollment (ADE/DEP), Declarative Device
+  Management, user channel or bootstrap tokens; no Windows Autopilot, Entra
+  ID (federated) enrollment, WNS push or MSI app deployment yet. Windows
+  devices are reached on their next scheduled poll.
+- SCEP renewal issues a certificate but does not rebind the device.
+- The in-memory store loses everything on restart; it is for development.

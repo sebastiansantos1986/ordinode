@@ -1,0 +1,355 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"crypto"
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"strconv"
+	"time"
+
+	"mdm/internal/api"
+	"mdm/internal/apple/enrollprofile"
+	"mdm/internal/apple/mdmserver"
+	"mdm/internal/config"
+	"mdm/internal/core"
+	"mdm/internal/identity"
+	"mdm/internal/pki"
+	"mdm/internal/scep"
+	"mdm/internal/windows/enroll"
+	"mdm/internal/windows/omadm"
+	"mdm/web"
+)
+
+// app holds everything buildHandler wires together.
+type app struct {
+	cfg     *config.Config
+	log     *slog.Logger
+	store   core.Store // used for the health check (Ping)
+	ca      pki.CA
+	svcs    *core.Services
+	topic   string         // APNs topic ("" = push not configured)
+	signer  *profileSigner // nil = mdmserver signs with the CA (cfg.SignProfiles)
+	version string
+}
+
+// buildHandler mounts every component on one mux and wraps it with the
+// request logging / panic recovery middleware.
+func buildHandler(a app) (http.Handler, error) {
+	if a.log == nil {
+		a.log = slog.Default()
+	}
+	cfg := a.cfg
+	certs := identity.Extractor{}
+	if cfg.ClientCertMode == config.ClientCertHeader {
+		certs.Header = cfg.ClientCertHeader
+	}
+	mux := http.NewServeMux()
+
+	// SCEP: the challenge is the macOS enrollment token secret.
+	scepSrv, err := scep.New(scep.Config{
+		CA: a.ca,
+		Validator: scep.ValidatorFunc(func(ctx context.Context, challenge string, _ *x509.CertificateRequest) (string, error) {
+			t, err := a.svcs.Enrollments.CheckToken(ctx, challenge, core.PlatformMacOS)
+			if err != nil {
+				return "", err
+			}
+			return t.ID, nil
+		}),
+		Log: a.log.With("component", "scep"),
+	})
+	if err != nil {
+		return nil, fmt.Errorf("scep: %w", err)
+	}
+	scepSrv.Register(mux)
+
+	// Apple MDM.
+	appleSrv, err := mdmserver.New(mdmserver.Config{
+		Devices: a.svcs.Devices, Enrollments: a.svcs.Enrollments, Commands: a.svcs.Commands,
+		CA: a.ca, ClientCerts: certs, ServerURL: cfg.ServerURL, Topic: a.topic,
+		Organization: cfg.OrgName, SignProfiles: cfg.SignProfiles && a.signer == nil, IncludeRootCA: true,
+		Log: a.log.With("component", "apple"),
+	})
+	if err != nil {
+		return nil, fmt.Errorf("apple mdm: %w", err)
+	}
+	if a.signer != nil {
+		// A dedicated profile-signing certificate is configured: mdmserver
+		// emits the unsigned profile and we sign it here.
+		mux.Handle(core.PathAppleEnroll, a.signer.wrap(appleSrv.EnrollHandler(), a.log))
+		mux.Handle(core.PathAppleCheckin, appleSrv.CheckinHandler())
+		mux.Handle(core.PathAppleConnect, appleSrv.ConnectHandler())
+	} else {
+		appleSrv.Register(mux)
+	}
+
+	// Windows enrollment (MS-MDE2) and management (OMA-DM).
+	winEnroll, err := enroll.New(enroll.Config{
+		Enrollments: a.svcs.Enrollments, CA: a.ca, ServerURL: cfg.ServerURL,
+		ProviderID: cfg.WindowsProviderID, Organization: cfg.OrgName,
+		PollIntervalMinutes: cfg.WindowsPollMinutes, Log: a.log.With("component", "windows-enroll"),
+	})
+	if err != nil {
+		return nil, fmt.Errorf("windows enrollment: %w", err)
+	}
+	winEnroll.Register(mux)
+
+	omaSrv, err := omadm.New(omadm.Config{
+		Devices: a.svcs.Devices, Commands: a.svcs.Commands, CA: a.ca,
+		ClientCerts: certs, ServerURL: cfg.ServerURL, Log: a.log.With("component", "omadm"),
+	})
+	if err != nil {
+		return nil, fmt.Errorf("windows omadm: %w", err)
+	}
+	omaSrv.Register(mux)
+
+	// Admin API.
+	apiSrv, err := api.New(api.Config{
+		Services: a.svcs, BootstrapToken: cfg.AdminToken, ServerURL: cfg.ServerURL,
+		Log: a.log.With("component", "api"),
+		Info: api.Info{Version: a.version, APNsTopic: a.topic, PushConfigured: a.topic != "",
+			Platforms: []core.Platform{core.PlatformMacOS, core.PlatformWindows}},
+	})
+	if err != nil {
+		return nil, fmt.Errorf("api: %w", err)
+	}
+	apiSrv.Register(mux)
+
+	// Unauthenticated health endpoints (more specific than /api/v1/).
+	mux.HandleFunc(core.PathHealth, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet && r.Method != http.MethodHead {
+			w.Header().Set("Allow", "GET, HEAD")
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		_, _ = w.Write([]byte("ok"))
+	})
+	mux.HandleFunc(pathAPIHealth, a.apiHealth)
+
+	// Admin UI.
+	mux.Handle(core.PathUIPrefix, securityHeaders(web.Handler()))
+	mux.Handle("/ui", http.RedirectHandler(core.PathUIPrefix, http.StatusMovedPermanently))
+	mux.Handle("/{$}", http.RedirectHandler(core.PathUIPrefix, http.StatusFound))
+
+	return logRequests(a.log, recoverPanics(a.log, mux)), nil
+}
+
+// pathAPIHealth is an unauthenticated JSON readiness probe.
+const pathAPIHealth = "/api/v1/health"
+
+func (a app) apiHealth(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		w.Header().Set("Allow", "GET, HEAD")
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		_, _ = w.Write([]byte(`{"error":{"code":"method_not_allowed","message":"method not allowed"}}`))
+		return
+	}
+	body := map[string]string{"status": "ok", "version": a.version, "store": "ok"}
+	status := http.StatusOK
+	if a.store != nil {
+		ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
+		err := a.store.Ping(ctx)
+		cancel()
+		if err != nil {
+			a.log.Warn("health: store ping failed", "err", err)
+			body["status"], body["store"] = "degraded", "error"
+			status = http.StatusServiceUnavailable
+		}
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(body)
+}
+
+// securityHeaders hardens the UI responses (no inline scripts, no framing).
+func securityHeaders(h http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hd := w.Header()
+		hd.Set("Content-Security-Policy", "default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
+		hd.Set("X-Content-Type-Options", "nosniff")
+		hd.Set("X-Frame-Options", "DENY")
+		hd.Set("Referrer-Policy", "no-referrer")
+		hd.Set("Cache-Control", "no-cache")
+		h.ServeHTTP(w, r)
+	})
+}
+
+// ---------------------------------------------------------------------------
+// Request logging and panic recovery
+
+type statusRecorder struct {
+	http.ResponseWriter
+	status int
+	bytes  int64
+}
+
+func (s *statusRecorder) WriteHeader(code int) {
+	if s.status == 0 {
+		s.status = code
+	}
+	s.ResponseWriter.WriteHeader(code)
+}
+
+func (s *statusRecorder) Write(b []byte) (int, error) {
+	if s.status == 0 {
+		s.status = http.StatusOK
+	}
+	n, err := s.ResponseWriter.Write(b)
+	s.bytes += int64(n)
+	return n, err
+}
+
+// Unwrap lets http.ResponseController reach Flush/SetDeadline etc.
+func (s *statusRecorder) Unwrap() http.ResponseWriter { return s.ResponseWriter }
+
+// logRequests logs one line per request. Only the path is logged, never the
+// query string (the Apple enrollment URL carries the token secret in it).
+func logRequests(log *slog.Logger, next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		start := time.Now()
+		rec := &statusRecorder{ResponseWriter: w}
+		next.ServeHTTP(rec, r)
+		if rec.status == 0 {
+			rec.status = http.StatusOK
+		}
+		level := slog.LevelInfo
+		switch {
+		case r.URL.Path == core.PathHealth || r.URL.Path == pathAPIHealth:
+			level = slog.LevelDebug
+		case rec.status >= 500:
+			level = slog.LevelError
+		case rec.status >= 400:
+			level = slog.LevelWarn
+		}
+		attrs := []slog.Attr{
+			slog.String("method", r.Method),
+			slog.String("path", r.URL.Path),
+			slog.Int("status", rec.status),
+			slog.Int64("bytes", rec.bytes),
+			slog.Duration("duration", time.Since(start)),
+			slog.String("remote", r.RemoteAddr),
+			slog.String("proto", r.Proto),
+		}
+		if ua := r.UserAgent(); ua != "" {
+			attrs = append(attrs, slog.String("user_agent", ua))
+		}
+		if r.TLS != nil {
+			attrs = append(attrs, slog.Bool("client_cert", len(r.TLS.PeerCertificates) > 0))
+		}
+		log.LogAttrs(r.Context(), level, "http request", attrs...)
+	})
+}
+
+func recoverPanics(log *slog.Logger, next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer func() {
+			if v := recover(); v != nil {
+				if v == http.ErrAbortHandler {
+					panic(v)
+				}
+				log.Error("panic in handler", "path", r.URL.Path, "panic", fmt.Sprint(v))
+				http.Error(w, "internal server error", http.StatusInternalServerError)
+			}
+		}()
+		next.ServeHTTP(w, r)
+	})
+}
+
+// ---------------------------------------------------------------------------
+// Dedicated profile-signing certificate
+
+// profileSigner signs the Apple enrollment profile with a configured
+// certificate (e.g. one from a public CA, so macOS shows it as "Verified")
+// instead of the MDM CA.
+type profileSigner struct {
+	cert  *x509.Certificate
+	key   crypto.Signer
+	chain []*x509.Certificate
+}
+
+func loadProfileSigner(cfg *config.Config) (*profileSigner, error) {
+	if cfg.ProfileSigningCert == "" {
+		return nil, nil
+	}
+	pair, err := tls.LoadX509KeyPair(cfg.ProfileSigningCert, cfg.ProfileSigningKey)
+	if err != nil {
+		return nil, fmt.Errorf("profile signing certificate: %w", err)
+	}
+	signer, ok := pair.PrivateKey.(crypto.Signer)
+	if !ok {
+		return nil, errors.New("profile signing key does not support signing")
+	}
+	ps := &profileSigner{key: signer}
+	for i, der := range pair.Certificate {
+		c, err := x509.ParseCertificate(der)
+		if err != nil {
+			return nil, fmt.Errorf("profile signing certificate: %w", err)
+		}
+		if i == 0 {
+			ps.cert = c
+		} else {
+			ps.chain = append(ps.chain, c)
+		}
+	}
+	return ps, nil
+}
+
+// bufferedResponse captures a handler's response.
+type bufferedResponse struct {
+	header http.Header
+	status int
+	body   bytes.Buffer
+}
+
+func (b *bufferedResponse) Header() http.Header { return b.header }
+func (b *bufferedResponse) WriteHeader(code int) {
+	if b.status == 0 {
+		b.status = code
+	}
+}
+func (b *bufferedResponse) Write(p []byte) (int, error) {
+	if b.status == 0 {
+		b.status = http.StatusOK
+	}
+	return b.body.Write(p)
+}
+
+const appleProfileContentType = "application/x-apple-aspen-config"
+
+func (ps *profileSigner) wrap(h http.Handler, log *slog.Logger) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		buf := &bufferedResponse{header: http.Header{}}
+		h.ServeHTTP(buf, r)
+		if buf.status == 0 {
+			buf.status = http.StatusOK
+		}
+		body := buf.body.Bytes()
+		if buf.status == http.StatusOK && buf.header.Get("Content-Type") == appleProfileContentType {
+			signed, err := enrollprofile.Sign(body, ps.cert, ps.key, ps.chain)
+			if err != nil {
+				log.Error("signing enrollment profile", "err", err)
+				http.Error(w, "cannot sign enrollment profile", http.StatusInternalServerError)
+				return
+			}
+			body = signed
+			buf.header.Del("Content-Length")
+		}
+		for k, v := range buf.header {
+			w.Header()[k] = v
+		}
+		if buf.header.Get("Content-Length") == "" {
+			w.Header().Set("Content-Length", strconv.Itoa(len(body)))
+		}
+		w.WriteHeader(buf.status)
+		_, _ = w.Write(body)
+	})
+}
