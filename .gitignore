@@ -1,0 +1,12 @@
+/bin/
+/data/
+*.test
+*.out
+coverage.*
+.env
+*.pem
+*.key
+!internal/**/testdata/*.pem
+.DS_Store
+.idea/
+.vscode/
