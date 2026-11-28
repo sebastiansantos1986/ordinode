@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CommandUUID</key>
+	<string>1F2E3D4C-5B6A-4978-8695-A4B3C2D1E055</string>
+	<key>ErrorChain</key>
+	<array>
+		<dict>
+			<key>ErrorCode</key>
+			<integer>4001</integer>
+			<key>ErrorDomain</key>
+			<string>MCProfileErrorDomain</string>
+			<key>LocalizedDescription</key>
+			<string>Le profil n’a pas pu être installé.</string>
+			<key>USEnglishDescription</key>
+			<string>The profile could not be installed.</string>
+		</dict>
+		<dict>
+			<key>ErrorCode</key>
+			<integer>2003</integer>
+			<key>ErrorDomain</key>
+			<string>MCInstallationErrorDomain</string>
+			<key>LocalizedDescription</key>
+			<string>The payload is malformed.</string>
+		</dict>
+	</array>
+	<key>Status</key>
+	<string>Error</string>
+	<key>UDID</key>
+	<string>A1B2C3D4-0000-1111-2222-333344445555</string>
+</dict>
+</plist>

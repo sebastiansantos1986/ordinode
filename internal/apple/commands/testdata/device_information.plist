@@ -1,0 +1,55 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CommandUUID</key>
+	<string>0D3A5E52-4E1B-4C55-9C3F-6F6B7D7C2A11</string>
+	<key>QueryResponses</key>
+	<dict>
+		<key>AvailableDeviceCapacity</key>
+		<real>412.53</real>
+		<key>BluetoothMAC</key>
+		<string>f0:18:98:aa:bb:01</string>
+		<key>BuildVersion</key>
+		<string>23F79</string>
+		<key>DeviceCapacity</key>
+		<real>494.38</real>
+		<key>DeviceName</key>
+		<string>Alice's MacBook Pro</string>
+		<key>EthernetMACs</key>
+		<array>
+			<string>36:e2:a1:00:10:01</string>
+			<string>36:e2:a1:00:10:02</string>
+		</array>
+		<key>IsActivationLockEnabled</key>
+		<false/>
+		<key>IsSupervised</key>
+		<true/>
+		<key>Model</key>
+		<string>Mac14,2</string>
+		<key>ModelName</key>
+		<string>MacBook Air</string>
+		<key>OSVersion</key>
+		<string>14.5</string>
+		<key>ProductName</key>
+		<string>Mac14,2</string>
+		<key>SerialNumber</key>
+		<string>C02XK1JFJG5H</string>
+		<key>UDID</key>
+		<string>A1B2C3D4-0000-1111-2222-333344445555</string>
+		<key>WiFiMAC</key>
+		<string>f0:18:98:aa:bb:00</string>
+		<key>IsMultiUser</key>
+		<false/>
+		<key>MDMOptions</key>
+		<dict>
+			<key>ActivationLockAllowedWhileSupervised</key>
+			<true/>
+		</dict>
+	</dict>
+	<key>Status</key>
+	<string>Acknowledged</string>
+	<key>UDID</key>
+	<string>A1B2C3D4-0000-1111-2222-333344445555</string>
+</dict>
+</plist>

@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CommandUUID</key>
+	<string>5E0B8F43-1E0A-4C9B-8A3B-2C1D0E9F8A33</string>
+	<key>InstalledApplicationList</key>
+	<array>
+		<dict>
+			<key>BundleSize</key>
+			<integer>1203451904</integer>
+			<key>Identifier</key>
+			<string>com.apple.Safari</string>
+			<key>Name</key>
+			<string>Safari</string>
+			<key>ShortVersion</key>
+			<string>17.5</string>
+			<key>Version</key>
+			<string>19618.2.12.11.6</string>
+		</dict>
+		<dict>
+			<key>BundleSize</key>
+			<real>52428800</real>
+			<key>Identifier</key>
+			<string>com.microsoft.VSCode</string>
+			<key>Name</key>
+			<string>Visual Studio Code</string>
+			<key>ShortVersion</key>
+			<string>1.90.0</string>
+			<key>Version</key>
+			<string>1.90.0</string>
+			<key>IsValidated</key>
+			<true/>
+		</dict>
+		<dict>
+			<key>Identifier</key>
+			<string>org.example.NoName</string>
+		</dict>
+	</array>
+	<key>Status</key>
+	<string>Acknowledged</string>
+	<key>UDID</key>
+	<string>A1B2C3D4-0000-1111-2222-333344445555</string>
+</dict>
+</plist>

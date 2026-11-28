@@ -1,0 +1,48 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CommandUUID</key>
+	<string>7C1E8E00-2F1C-4B6D-9C61-9D6E0C5A0B22</string>
+	<key>SecurityInfo</key>
+	<dict>
+		<key>AuthenticatedRootVolumeEnabled</key>
+		<true/>
+		<key>FDE_Enabled</key>
+		<true/>
+		<key>FDE_HasInstitutionalRecoveryKey</key>
+		<false/>
+		<key>FDE_HasPersonalRecoveryKey</key>
+		<true/>
+		<key>FirewallSettings</key>
+		<dict>
+			<key>AllowSigned</key>
+			<true/>
+			<key>BlockAllIncoming</key>
+			<false/>
+			<key>FirewallEnabled</key>
+			<true/>
+			<key>StealthMode</key>
+			<false/>
+		</dict>
+		<key>FirmwarePasswordStatus</key>
+		<dict>
+			<key>PasswordExists</key>
+			<false/>
+		</dict>
+		<key>PasscodePresent</key>
+		<false/>
+		<key>SecureBoot</key>
+		<dict>
+			<key>SecureBootLevel</key>
+			<string>full</string>
+		</dict>
+		<key>SystemIntegrityProtectionEnabled</key>
+		<true/>
+	</dict>
+	<key>Status</key>
+	<string>Acknowledged</string>
+	<key>UDID</key>
+	<string>A1B2C3D4-0000-1111-2222-333344445555</string>
+</dict>
+</plist>

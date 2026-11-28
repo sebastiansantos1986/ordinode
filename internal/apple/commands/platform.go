@@ -1,6 +1,10 @@
 package commands
 
-import "mdm/internal/core"
+import (
+	"fmt"
+
+	"mdm/internal/core"
+)
 
 // Platform is the macOS core.PlatformCommands implementation.
 //
@@ -37,14 +41,109 @@ func (Platform) SupportedCommands() []core.CommandType {
 	}
 }
 
+func checkProfilePlatform(profile *core.Profile) error {
+	if profile != nil && profile.Platform != "" && profile.Platform != core.PlatformMacOS {
+		return fmt.Errorf("commands: profile %q is for platform %q: %w", profile.ID, profile.Platform, core.ErrInvalid)
+	}
+	return nil
+}
+
 func (Platform) BuildCommand(cmd *core.Command, req core.CommandRequest, profile *core.Profile) error {
-	return notImpl("Platform.BuildCommand")
+	if cmd == nil {
+		return fmt.Errorf("commands: nil command: %w", core.ErrInvalid)
+	}
+	typ := req.Type
+	if typ == "" {
+		typ = cmd.Type
+	}
+	var (
+		payload []byte
+		err     error
+	)
+	switch typ {
+	case core.CommandDeviceInformation:
+		payload, err = DeviceInformation(cmd.ID, req.Queries)
+	case core.CommandSecurityInfo:
+		payload, err = SecurityInfo(cmd.ID)
+	case core.CommandInstalledApplicationList:
+		payload, err = InstalledApplicationList(cmd.ID, req.ManagedOnly)
+	case core.CommandProfileList:
+		payload, err = ProfileList(cmd.ID)
+	case core.CommandInstallProfile:
+		if profile == nil {
+			return fmt.Errorf("commands: InstallProfile requires a stored profile: %w", core.ErrInvalid)
+		}
+		if err := checkProfilePlatform(profile); err != nil {
+			return err
+		}
+		payload, err = InstallProfile(cmd.ID, profile.MobileConfig)
+	case core.CommandRemoveProfile:
+		if err := checkProfilePlatform(profile); err != nil {
+			return err
+		}
+		ident := req.ProfileIdentifier
+		if profile != nil {
+			ident = profile.Identifier
+			if ident == "" && len(profile.MobileConfig) > 0 {
+				if ident, err = ProfileIdentifier(profile.MobileConfig); err != nil {
+					return err
+				}
+			}
+		}
+		payload, err = RemoveProfile(cmd.ID, ident)
+	case core.CommandDeviceLock:
+		payload, err = DeviceLock(cmd.ID, req.PIN, req.Message, req.PhoneNumber)
+	case core.CommandEraseDevice:
+		payload, err = EraseDevice(cmd.ID, req.PIN)
+	case core.CommandRestartDevice:
+		payload, err = RestartDevice(cmd.ID)
+	default:
+		return fmt.Errorf("commands: unsupported macOS command type %q: %w", typ, core.ErrInvalid)
+	}
+	if err != nil {
+		return err
+	}
+	cmd.ApplePayload = payload
+	return nil
 }
 
 func (Platform) ParseResult(cmd *core.Command) (*core.InventorySnapshot, error) {
-	return nil, notImpl("Platform.ParseResult")
+	if cmd == nil {
+		return nil, fmt.Errorf("commands: nil command: %w", core.ErrInvalid)
+	}
+	var parse func([]byte) (*core.InventorySnapshot, error)
+	switch cmd.Type {
+	case core.CommandDeviceInformation:
+		parse = ParseDeviceInformation
+	case core.CommandSecurityInfo:
+		parse = ParseSecurityInfo
+	case core.CommandInstalledApplicationList:
+		parse = ParseInstalledApplicationList
+	case core.CommandProfileList:
+		parse = ParseProfileList
+	default:
+		return nil, nil
+	}
+	if len(cmd.Result) == 0 {
+		return nil, fmt.Errorf("commands: %s result is empty: %w", cmd.Type, core.ErrInvalid)
+	}
+	return parse(cmd.Result)
 }
 
 func (Platform) ValidateProfile(p *core.Profile) error {
-	return notImpl("Platform.ValidateProfile")
+	if p == nil {
+		return fmt.Errorf("commands: nil profile: %w", core.ErrInvalid)
+	}
+	if err := checkProfilePlatform(p); err != nil {
+		return err
+	}
+	if len(p.MobileConfig) == 0 {
+		return fmt.Errorf("commands: profile has no mobileconfig: %w", core.ErrInvalid)
+	}
+	id, err := validateMobileConfig(p.MobileConfig)
+	if err != nil {
+		return err
+	}
+	p.Identifier = id
+	return nil
 }

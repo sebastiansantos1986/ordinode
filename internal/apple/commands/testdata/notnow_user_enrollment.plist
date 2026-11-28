@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CommandUUID</key>
+	<string>2A2A2A2A-3B3B-4C4C-8D8D-9E9E9E9E9E66</string>
+	<key>EnrollmentID</key>
+	<string>E5F1A9C0-1234-4ABC-9DEF-0123456789AB</string>
+	<key>Status</key>
+	<string>NotNow</string>
+</dict>
+</plist>

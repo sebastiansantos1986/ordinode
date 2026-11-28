@@ -1,0 +1,64 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CommandUUID</key>
+	<string>9A8B7C6D-5E4F-4A3B-2C1D-0E9F8A7B6C44</string>
+	<key>ProfileList</key>
+	<array>
+		<dict>
+			<key>HasRemovalPasscode</key>
+			<false/>
+			<key>IsEncrypted</key>
+			<false/>
+			<key>IsManaged</key>
+			<true/>
+			<key>PayloadContent</key>
+			<array>
+				<dict>
+					<key>PayloadIdentifier</key>
+					<string>com.example.mdm.enroll.mdm</string>
+					<key>PayloadType</key>
+					<string>com.apple.mdm</string>
+				</dict>
+			</array>
+			<key>PayloadDisplayName</key>
+			<string>MDM Enrollment</string>
+			<key>PayloadIdentifier</key>
+			<string>com.example.mdm.enroll</string>
+			<key>PayloadRemovalDisallowed</key>
+			<false/>
+			<key>PayloadUUID</key>
+			<string>3F2504E0-4F89-11D3-9A0C-0305E82C3301</string>
+			<key>PayloadVersion</key>
+			<integer>1</integer>
+		</dict>
+		<dict>
+			<key>PayloadDisplayName</key>
+			<string>Wi-Fi (user installed)</string>
+			<key>PayloadIdentifier</key>
+			<string>com.example.wifi</string>
+			<key>PayloadUUID</key>
+			<string>6B29FC40-CA47-1067-B31D-00DD010662DA</string>
+			<key>PayloadVersion</key>
+			<integer>2</integer>
+			<key>IsManaged</key>
+			<false/>
+		</dict>
+		<dict>
+			<key>PayloadDisplayName</key>
+			<string>Legacy (no IsManaged key)</string>
+			<key>PayloadIdentifier</key>
+			<string>com.example.legacy</string>
+			<key>PayloadUUID</key>
+			<string>11111111-2222-3333-4444-555555555555</string>
+			<key>PayloadVersion</key>
+			<real>3</real>
+		</dict>
+	</array>
+	<key>Status</key>
+	<string>Acknowledged</string>
+	<key>UDID</key>
+	<string>A1B2C3D4-0000-1111-2222-333344445555</string>
+</dict>
+</plist>
