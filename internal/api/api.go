@@ -1,8 +1,14 @@
 package api
 
 import (
+	"crypto/sha256"
+	"crypto/subtle"
+	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
+	"sort"
+	"strings"
 
 	"mdm/internal/core"
 )
@@ -63,14 +69,52 @@ type ListResponse[T any] struct {
 	NextOffset *int `json:"next_offset"`
 }
 
+// Actor names used for audit (see core.ActorFromContext).
+const (
+	actorBootstrap   = "api:bootstrap"
+	actorTokenPrefix = "api:"
+)
+
+// Public (unauthenticated) paths, in addition to the documented API.
+const (
+	pathHealth  = core.PathAPIPrefix + "health"
+	pathOpenAPI = core.PathAPIPrefix + "openapi.json"
+)
+
 // API is the admin API handler.
 type API struct {
-	cfg Config
+	cfg           Config
+	log           *slog.Logger
+	mux           *http.ServeMux
+	bootstrapHash [sha256.Size]byte
+	hasBootstrap  bool
 }
 
 // New validates cfg and returns the API.
 func New(cfg Config) (*API, error) {
-	return &API{cfg: cfg}, nil
+	s := cfg.Services
+	if s == nil {
+		return nil, fmt.Errorf("api: Services is required: %w", core.ErrInvalid)
+	}
+	if s.Devices == nil || s.Enrollments == nil || s.Commands == nil ||
+		s.Profiles == nil || s.Audit == nil || s.APITokens == nil {
+		return nil, fmt.Errorf("api: every service in Services is required: %w", core.ErrInvalid)
+	}
+	a := &API{cfg: cfg, log: cfg.Log}
+	if a.log == nil {
+		a.log = slog.Default()
+	}
+	a.cfg.Info.ServerURL = cfg.ServerURL
+	if a.cfg.Info.Platforms == nil {
+		a.cfg.Info.Platforms = []core.Platform{}
+	}
+	if cfg.BootstrapToken != "" {
+		a.bootstrapHash = sha256.Sum256([]byte(cfg.BootstrapToken))
+		a.hasBootstrap = true
+	}
+	a.mux = http.NewServeMux()
+	a.routes()
+	return a, nil
 }
 
 // Register mounts the API at core.PathAPIPrefix.
@@ -80,7 +124,132 @@ func (a *API) Register(mux *http.ServeMux) {
 
 // ServeHTTP implements http.Handler.
 func (a *API) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(http.StatusNotImplemented)
-	_, _ = w.Write([]byte(`{"error":{"code":"not_implemented","message":"api not implemented"}}`))
+	h := w.Header()
+	h.Set("Cache-Control", "no-store")
+	h.Set("X-Content-Type-Options", "nosniff")
+
+	if r.URL.Path != pathHealth && r.URL.Path != pathOpenAPI {
+		actor, err := a.authenticate(r)
+		if err != nil {
+			h.Set("WWW-Authenticate", `Bearer realm="mdm"`)
+			if errors.Is(err, core.ErrUnauthorized) {
+				a.writeError(w, r, http.StatusUnauthorized, "unauthorized", err.Error())
+			} else {
+				a.log.Error("api: authentication backend failed", "err", err)
+				a.writeError(w, r, http.StatusInternalServerError, "internal", "internal error")
+			}
+			return
+		}
+		r = r.WithContext(core.WithActor(r.Context(), actor))
+	}
+	a.mux.ServeHTTP(w, r)
+}
+
+var (
+	errMissingAuth = fmt.Errorf("missing bearer token: %w", core.ErrUnauthorized)
+	errBadAuth     = fmt.Errorf("invalid bearer token: %w", core.ErrUnauthorized)
+)
+
+// authenticate resolves the request's bearer token to an audit actor.
+func (a *API) authenticate(r *http.Request) (string, error) {
+	hdr := r.Header.Get("Authorization")
+	if hdr == "" {
+		return "", errMissingAuth
+	}
+	scheme, secret, ok := strings.Cut(hdr, " ")
+	if !ok || !strings.EqualFold(scheme, "Bearer") {
+		return "", errMissingAuth
+	}
+	secret = strings.TrimSpace(secret)
+	if secret == "" {
+		return "", errMissingAuth
+	}
+	if a.hasBootstrap {
+		sum := sha256.Sum256([]byte(secret))
+		if subtle.ConstantTimeCompare(sum[:], a.bootstrapHash[:]) == 1 {
+			return actorBootstrap, nil
+		}
+	}
+	tok, err := a.cfg.Services.APITokens.Authenticate(r.Context(), secret)
+	if err != nil {
+		if errors.Is(err, core.ErrUnauthorized) || errors.Is(err, core.ErrNotFound) {
+			return "", errBadAuth
+		}
+		return "", err
+	}
+	if tok == nil {
+		return "", errBadAuth
+	}
+	return actorTokenPrefix + tok.Name, nil
+}
+
+// route is one path with its per-method handlers.
+type route map[string]http.HandlerFunc
+
+// handle registers a method-less pattern that dispatches by method so that
+// unsupported methods get a JSON 405 with an Allow header.
+func (a *API) handle(pattern string, rt route) {
+	allowed := make([]string, 0, len(rt))
+	for m := range rt {
+		allowed = append(allowed, m)
+	}
+	sort.Strings(allowed)
+	allow := strings.Join(allowed, ", ")
+	a.mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
+		method := r.Method
+		if method == http.MethodHead {
+			method = http.MethodGet
+		}
+		h, ok := rt[method]
+		if !ok {
+			w.Header().Set("Allow", allow)
+			a.writeError(w, r, http.StatusMethodNotAllowed, "method_not_allowed",
+				"method "+r.Method+" not allowed")
+			return
+		}
+		h(w, r)
+	})
+}
+
+func (a *API) routes() {
+	p := core.PathAPIPrefix
+	get := http.MethodGet
+	post := http.MethodPost
+	put := http.MethodPut
+	del := http.MethodDelete
+
+	a.handle(p+"health", route{get: a.health})
+	a.handle(p+"openapi.json", route{get: a.openAPI})
+	a.handle(p+"info", route{get: a.info})
+
+	a.handle(p+"devices", route{get: a.listDevices})
+	a.handle(p+"devices/{id}", route{get: a.getDevice, del: a.deleteDevice})
+	a.handle(p+"devices/{id}/unenroll", route{post: a.unenrollDevice})
+	a.handle(p+"devices/{id}/inventory", route{get: a.deviceInventory})
+	a.handle(p+"devices/{id}/enrollments", route{get: a.deviceEnrollments})
+	a.handle(p+"devices/{id}/commands", route{get: a.deviceCommands, post: a.enqueueCommand})
+	a.handle(p+"devices/{id}/assignments", route{get: a.deviceAssignments})
+	a.handle(p+"devices/{id}/actions/{action}", route{post: a.deviceAction})
+
+	a.handle(p+"commands", route{get: a.listCommands})
+	a.handle(p+"commands/{id}", route{get: a.getCommand})
+	a.handle(p+"commands/{id}/cancel", route{post: a.cancelCommand})
+
+	a.handle(p+"profiles", route{get: a.listProfiles, post: a.createProfile})
+	a.handle(p+"profiles/{id}", route{get: a.getProfile, put: a.updateProfile, del: a.deleteProfile})
+	a.handle(p+"profiles/{id}/assignments", route{get: a.profileAssignments})
+	a.handle(p+"profiles/{id}/assignments/{device_id}", route{put: a.assign, del: a.unassign})
+
+	a.handle(p+"enrollment-tokens", route{get: a.listEnrollmentTokens, post: a.createEnrollmentToken})
+	a.handle(p+"enrollment-tokens/{id}", route{get: a.getEnrollmentToken, del: a.revokeEnrollmentToken})
+
+	a.handle(p+"api-tokens", route{get: a.listAPITokens, post: a.createAPIToken})
+	a.handle(p+"api-tokens/{id}", route{del: a.revokeAPIToken})
+
+	a.handle(p+"audit", route{get: a.listAudit})
+
+	// Everything else below the prefix.
+	a.mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		a.writeError(w, r, http.StatusNotFound, "not_found", "no such endpoint")
+	})
 }

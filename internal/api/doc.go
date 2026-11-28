@@ -60,6 +60,22 @@
 //	GET    /api/v1/audit?target_type=&target_id=&actor=&action=&since=<RFC3339>&limit=&offset=
 //	                                            -> list of core.AuditEvent
 //
+// Additional endpoints (implementer #11; see NOTES.md)
+//
+//	GET    /api/v1/health                       -> {"status":"ok"}   (no auth)
+//	GET    /api/v1/openapi.json                 -> OpenAPI 3 document (no auth)
+//	POST   /api/v1/devices/{id}/actions/lock    body {pin,message,phone_number} (optional) -> 201 core.Command
+//	POST   /api/v1/devices/{id}/actions/wipe    body {pin} (optional) -> 201 core.Command
+//	POST   /api/v1/devices/{id}/actions/restart -> 201 core.Command
+//	POST   /api/v1/devices/{id}/actions/refresh-inventory -> 201 {"items":[core.Command]}
+//
+// GET /devices also accepts ?q= as an alias of ?search=. POST/PUT /profiles
+// also accept a raw .mobileconfig body (Content-Type
+// application/x-apple-aspen-config) with ?name=&description= (platform
+// macos). POST /enrollment-tokens additionally returns
+// "windows_discovery_url" and "windows_username" for Windows tokens.
+// Extra error codes: request_too_large 413, unsupported_media_type 415.
+//
 // Required tests: auth (missing/invalid/bootstrap/API token), error format
 // and status mapping for each sentinel, pagination next_offset, every route
 // against fake core services (hand-written fakes in _test.go).
