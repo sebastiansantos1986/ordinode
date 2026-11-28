@@ -12,8 +12,6 @@ import (
 	"mdm/internal/core"
 )
 
-func notImpl(fn string) error { return fmt.Errorf("pki.%s: %w", fn, core.ErrNotImplemented) }
-
 // CertStore is the subset of core.Store used by the CA (core.Store satisfies it).
 type CertStore interface {
 	CreateCertificate(ctx context.Context, c *core.Certificate) error
@@ -73,7 +71,28 @@ type Config struct {
 	Clock core.Clock
 }
 
-// LocalCA is the file-backed CA implementation.
+// Defaults and limits.
+const (
+	DefaultCommonName     = "MDM Root CA"
+	DefaultOrganization   = "MDM"
+	DefaultKeyBits        = 3072
+	MinKeyBits            = 2048
+	DefaultDeviceValidity = 365 * 24 * time.Hour
+	// CAValidity is the lifetime of a newly created root CA.
+	CAValidity = 10 * 365 * 24 * time.Hour
+	// MaxTLSServerValidity caps CertTemplateTLSServer certificates.
+	MaxTLSServerValidity = 825 * 24 * time.Hour
+	// DefaultProfileSigningValidity is used by CertTemplateProfileSigning.
+	DefaultProfileSigningValidity = 2 * 365 * 24 * time.Hour
+	// backdate is subtracted from NotBefore to tolerate client clock skew.
+	backdate = 5 * time.Minute
+	// File names inside Config.Dir.
+	CertFileName = "ca.crt"
+	KeyFileName  = "ca.key"
+)
+
+// LocalCA is the file-backed CA implementation. It is immutable after
+// construction and safe for concurrent use (provided the CertStore is).
 type LocalCA struct {
 	cert  *x509.Certificate
 	key   *rsa.PrivateKey
@@ -83,33 +102,45 @@ type LocalCA struct {
 
 var _ CA = (*LocalCA)(nil)
 
-// LoadOrCreate loads Dir/ca.crt + Dir/ca.key, or creates and writes them if
-// both are absent. Exactly one present -> error.
-func LoadOrCreate(cfg Config, store CertStore) (*LocalCA, error) {
-	return nil, notImpl("LoadOrCreate")
-}
-
 // New wraps an existing CA certificate and key (used by tests and LoadOrCreate).
 // cfg.Dir is ignored.
 func New(cert *x509.Certificate, key *rsa.PrivateKey, store CertStore, cfg Config) *LocalCA {
+	cfg = withDefaults(cfg)
 	return &LocalCA{cert: cert, key: key, store: store, cfg: cfg}
+}
+
+func withDefaults(cfg Config) Config {
+	if cfg.CommonName == "" {
+		cfg.CommonName = DefaultCommonName
+	}
+	if cfg.Organization == "" {
+		cfg.Organization = DefaultOrganization
+	}
+	if cfg.KeyBits == 0 {
+		cfg.KeyBits = DefaultKeyBits
+	}
+	if cfg.DeviceValidity <= 0 {
+		cfg.DeviceValidity = DefaultDeviceValidity
+	}
+	if cfg.Clock == nil {
+		cfg.Clock = core.SystemClock{}
+	}
+	return cfg
 }
 
 func (ca *LocalCA) Certificate() *x509.Certificate { return ca.cert }
 func (ca *LocalCA) PrivateKey() *rsa.PrivateKey    { return ca.key }
 
-func (ca *LocalCA) IssueFromCSR(ctx context.Context, csr *x509.CertificateRequest, opts IssueOptions) (*x509.Certificate, error) {
-	return nil, notImpl("IssueFromCSR")
-}
-
-func (ca *LocalCA) IssueTLSServer(ctx context.Context, hosts []string) (tls.Certificate, error) {
-	return tls.Certificate{}, notImpl("IssueTLSServer")
-}
-
-func (ca *LocalCA) Verify(ctx context.Context, cert *x509.Certificate) error {
-	return notImpl("Verify")
-}
+func (ca *LocalCA) now() time.Time { return ca.cfg.Clock.Now().UTC() }
 
 // ErrCAFilesIncomplete is returned by LoadOrCreate when only one of
 // ca.crt / ca.key exists.
 var ErrCAFilesIncomplete = errors.New("pki: only one of ca.crt / ca.key exists")
+
+func invalid(format string, args ...any) error {
+	return fmt.Errorf("pki: "+format+": %w", append(args, core.ErrInvalid)...)
+}
+
+func unauthorized(format string, args ...any) error {
+	return fmt.Errorf("pki: "+format+": %w", append(args, core.ErrUnauthorized)...)
+}
