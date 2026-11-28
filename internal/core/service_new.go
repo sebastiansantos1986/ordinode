@@ -1,15 +1,11 @@
 package core
 
-// OWNER: implementer #10. This file contains architect STUBS so the tree
-// compiles. Replace the stub types with real implementations (split into
-// service_device.go, service_enrollment.go, service_command.go,
-// service_profile.go, service_audit.go, service_apitoken.go as you like).
-// The NewServices signature is a contract and must not change.
-
 import (
 	"context"
-	"crypto/x509"
 	"errors"
+	"fmt"
+	"log/slog"
+	"sync"
 	"time"
 )
 
@@ -19,113 +15,169 @@ func NewServices(deps Deps) (*Services, error) {
 	if deps.Store == nil {
 		return nil, errors.Join(ErrInvalid, errors.New("core.NewServices: Store is required"))
 	}
+	b := &base{
+		store:         deps.Store,
+		clock:         deps.Clock,
+		ids:           deps.IDs,
+		log:           deps.Log,
+		platforms:     map[Platform]PlatformCommands{},
+		notifiers:     map[Platform]Notifier{},
+		notifyTimeout: deps.NotifyTimeout,
+	}
+	if b.clock == nil {
+		b.clock = SystemClock{}
+	}
+	if b.ids == nil {
+		b.ids = RandomIDs{}
+	}
+	if b.log == nil {
+		b.log = slog.Default()
+	}
+	if b.notifyTimeout <= 0 {
+		b.notifyTimeout = 10 * time.Second
+	}
+	for p, pc := range deps.Platforms {
+		if pc != nil {
+			b.platforms[p] = pc
+		}
+	}
+	for p, n := range deps.Notifiers {
+		if n != nil {
+			b.notifiers[p] = n
+		}
+	}
+	devices := &deviceService{b}
 	return &Services{
-		Devices:     stubDevices{},
-		Enrollments: stubEnrollments{},
-		Commands:    stubCommands{},
-		Profiles:    stubProfiles{},
-		Audit:       stubAudit{},
-		APITokens:   stubAPITokens{},
+		Devices:     devices,
+		Enrollments: &enrollmentService{base: b, devices: devices},
+		Commands:    &commandService{b},
+		Profiles:    &profileService{b},
+		Audit:       &auditService{b},
+		APITokens:   &apiTokenService{b},
 	}, nil
 }
 
-type stubDevices struct{}
-
-func (stubDevices) Get(context.Context, string) (*Device, error) { return nil, ErrNotImplemented }
-func (stubDevices) List(context.Context, DeviceFilter) ([]Device, error) {
-	return nil, ErrNotImplemented
-}
-func (stubDevices) Delete(context.Context, string) error           { return ErrNotImplemented }
-func (stubDevices) Unenroll(context.Context, string, string) error { return ErrNotImplemented }
-func (stubDevices) Enrollments(context.Context, string) ([]Enrollment, error) {
-	return nil, ErrNotImplemented
-}
-func (stubDevices) Identify(context.Context, Platform, string, string) (*Device, error) {
-	return nil, ErrNotImplemented
-}
-func (stubDevices) Inventory(context.Context, string, Page) ([]InventorySnapshot, error) {
-	return nil, ErrNotImplemented
+// base holds the dependencies shared by every service implementation.
+type base struct {
+	store         Store
+	clock         Clock
+	ids           IDGenerator
+	log           *slog.Logger
+	platforms     map[Platform]PlatformCommands
+	notifiers     map[Platform]Notifier
+	notifyTimeout time.Duration
+	locks         keyedMutex
 }
 
-type stubEnrollments struct{}
-
-func (stubEnrollments) CreateToken(context.Context, CreateEnrollmentTokenRequest) (*EnrollmentToken, string, error) {
-	return nil, "", ErrNotImplemented
-}
-func (stubEnrollments) GetToken(context.Context, string) (*EnrollmentToken, error) {
-	return nil, ErrNotImplemented
-}
-func (stubEnrollments) ListTokens(context.Context, Page) ([]EnrollmentToken, error) {
-	return nil, ErrNotImplemented
-}
-func (stubEnrollments) RevokeToken(context.Context, string) error { return ErrNotImplemented }
-func (stubEnrollments) CheckToken(context.Context, string, Platform) (*EnrollmentToken, error) {
-	return nil, ErrNotImplemented
-}
-func (stubEnrollments) AppleAuthenticate(context.Context, AppleAuthenticate, *x509.Certificate) (*Device, error) {
-	return nil, ErrNotImplemented
-}
-func (stubEnrollments) AppleTokenUpdate(context.Context, string, AppleTokenUpdate) error {
-	return ErrNotImplemented
-}
-func (stubEnrollments) AppleCheckOut(context.Context, string) error { return ErrNotImplemented }
-func (stubEnrollments) WindowsEnroll(context.Context, WindowsEnrollment) (*Device, error) {
-	return nil, ErrNotImplemented
+// now returns the current UTC time truncated to microseconds (the precision
+// every Store guarantees).
+func (b *base) now() time.Time {
+	return b.clock.Now().UTC().Truncate(time.Microsecond)
 }
 
-type stubCommands struct{}
+func (b *base) newID() string { return b.ids.NewID() }
 
-func (stubCommands) Enqueue(context.Context, string, CommandRequest) (*Command, error) {
-	return nil, ErrNotImplemented
-}
-func (stubCommands) Get(context.Context, string) (*Command, error) { return nil, ErrNotImplemented }
-func (stubCommands) List(context.Context, CommandFilter) ([]Command, error) {
-	return nil, ErrNotImplemented
-}
-func (stubCommands) Cancel(context.Context, string) error              { return ErrNotImplemented }
-func (stubCommands) ReportResult(context.Context, CommandResult) error { return ErrNotImplemented }
-func (stubCommands) NextForDevice(context.Context, string, bool) (*Command, error) {
-	return nil, ErrNotImplemented
-}
-func (stubCommands) PendingForDevice(context.Context, string, int) ([]Command, error) {
-	return nil, ErrNotImplemented
-}
-
-type stubProfiles struct{}
-
-func (stubProfiles) Create(context.Context, ProfileInput) (*Profile, error) {
-	return nil, ErrNotImplemented
-}
-func (stubProfiles) Get(context.Context, string) (*Profile, error) { return nil, ErrNotImplemented }
-func (stubProfiles) List(context.Context, ProfileFilter) ([]Profile, error) {
-	return nil, ErrNotImplemented
-}
-func (stubProfiles) Delete(context.Context, string) error           { return ErrNotImplemented }
-func (stubProfiles) Unassign(context.Context, string, string) error { return ErrNotImplemented }
-func (stubProfiles) Update(context.Context, string, ProfileInput) (*Profile, error) {
-	return nil, ErrNotImplemented
-}
-func (stubProfiles) Assign(context.Context, string, string) (*Assignment, error) {
-	return nil, ErrNotImplemented
-}
-func (stubProfiles) ListAssignments(context.Context, AssignmentFilter) ([]Assignment, error) {
-	return nil, ErrNotImplemented
+// audit records an event; failures are logged (the state change already
+// happened and must not be reported as failed).
+func (b *base) audit(ctx context.Context, action, targetType, targetID string, details map[string]string) {
+	e := &AuditEvent{
+		ID:         b.newID(),
+		Time:       b.now(),
+		Actor:      ActorFromContext(ctx),
+		Action:     action,
+		TargetType: targetType,
+		TargetID:   targetID,
+	}
+	if len(details) > 0 {
+		e.Details = make(map[string]string, len(details))
+		for k, v := range details {
+			if v != "" {
+				e.Details[k] = v
+			}
+		}
+		if len(e.Details) == 0 {
+			e.Details = nil
+		}
+	}
+	if err := b.store.AddAuditEvent(ctx, e); err != nil {
+		b.log.Warn("audit event not recorded", "action", action, "target_type", targetType, "target_id", targetID, "err", err)
+	}
 }
 
-type stubAudit struct{}
-
-func (stubAudit) Record(context.Context, AuditEvent) error { return ErrNotImplemented }
-func (stubAudit) List(context.Context, AuditFilter) ([]AuditEvent, error) {
-	return nil, ErrNotImplemented
+// notify wakes the device via its platform's Notifier, if any. Errors are
+// logged only. The call is bounded by notifyTimeout and is not canceled
+// when the caller's context is (the command is already queued).
+func (b *base) notify(ctx context.Context, d *Device) {
+	if d == nil {
+		return
+	}
+	n := b.notifiers[d.Platform]
+	if n == nil {
+		return
+	}
+	nctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), b.notifyTimeout)
+	defer cancel()
+	if err := n.Notify(nctx, d); err != nil {
+		b.log.Warn("device notification failed", "device_id", d.ID, "platform", d.Platform, "err", err)
+	}
 }
 
-type stubAPITokens struct{}
+// wrapInvalid makes sure err matches ErrInvalid (keeps ErrNotImplemented
+// from not-yet-implemented platform packages recognizable).
+func wrapInvalid(what string, err error) error {
+	if err == nil {
+		return nil
+	}
+	if errors.Is(err, ErrInvalid) || errors.Is(err, ErrNotImplemented) {
+		return fmt.Errorf("%s: %w", what, err)
+	}
+	return fmt.Errorf("%s: %w: %v", what, ErrInvalid, err)
+}
 
-func (stubAPITokens) Create(context.Context, string, *time.Time) (*APIToken, string, error) {
-	return nil, "", ErrNotImplemented
+func timePtr(t time.Time) *time.Time { return &t }
+
+// deliverableStatuses are the statuses eligible for delivery.
+var deliverableStatuses = []CommandStatus{CommandQueued, CommandSent, CommandNotNow}
+
+// ---------------------------------------------------------------------------
+// keyedMutex: per-key mutual exclusion (in-process). Used to serialize
+// read-modify-write sequences on one device (command queue, assignments,
+// device row) and enrollment of one identifier.
+
+type keyedMutex struct {
+	mu sync.Mutex
+	m  map[string]*keyedEntry
 }
-func (stubAPITokens) List(context.Context, Page) ([]APIToken, error) { return nil, ErrNotImplemented }
-func (stubAPITokens) Revoke(context.Context, string) error           { return ErrNotImplemented }
-func (stubAPITokens) Authenticate(context.Context, string) (*APIToken, error) {
-	return nil, ErrNotImplemented
+
+type keyedEntry struct {
+	mu   sync.Mutex
+	refs int
 }
+
+// lock acquires the lock for key and returns its release function.
+func (k *keyedMutex) lock(key string) func() {
+	k.mu.Lock()
+	if k.m == nil {
+		k.m = map[string]*keyedEntry{}
+	}
+	e := k.m[key]
+	if e == nil {
+		e = &keyedEntry{}
+		k.m[key] = e
+	}
+	e.refs++
+	k.mu.Unlock()
+
+	e.mu.Lock()
+	return func() {
+		e.mu.Unlock()
+		k.mu.Lock()
+		e.refs--
+		if e.refs == 0 {
+			delete(k.m, key)
+		}
+		k.mu.Unlock()
+	}
+}
+
+func deviceLockKey(id string) string { return "device:" + id }
