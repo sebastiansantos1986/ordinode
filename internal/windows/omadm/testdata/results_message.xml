@@ -1,0 +1,64 @@
+<SyncML xmlns="SYNCML:SYNCML1.2">
+  <SyncHdr>
+    <VerDTD>1.2</VerDTD>
+    <VerProto>DM/1.2</VerProto>
+    <SessionID>1</SessionID>
+    <MsgID>2</MsgID>
+    <Target><LocURI>https://mdm.example.com/ManagementServer/MDM.svc</LocURI></Target>
+    <Source><LocURI>6F2B1A3C9D8E4F7A8B1C2D3E4F5A6B7C</LocURI></Source>
+  </SyncHdr>
+  <SyncBody>
+    <Status>
+      <CmdID>1</CmdID>
+      <MsgRef>1</MsgRef>
+      <CmdRef>0</CmdRef>
+      <Cmd>SyncHdr</Cmd>
+      <Data>200</Data>
+    </Status>
+    <Status>
+      <CmdID>2</CmdID>
+      <MsgRef>1</MsgRef>
+      <CmdRef>5</CmdRef>
+      <Cmd>Get</Cmd>
+      <Data>200</Data>
+    </Status>
+    <Results>
+      <CmdID>3</CmdID>
+      <MsgRef>1</MsgRef>
+      <CmdRef>5</CmdRef>
+      <Item>
+        <Source><LocURI>./DevDetail/SwV</LocURI></Source>
+        <Meta><Format xmlns="syncml:metinf">chr</Format></Meta>
+        <Data>10.0.22631.4460</Data>
+      </Item>
+    </Results>
+    <Results>
+      <CmdID>4</CmdID>
+      <MsgRef>1</MsgRef>
+      <CmdRef>6</CmdRef>
+      <Item>
+        <Source><LocURI>./Vendor/MSFT/Policy/Result/DeviceLock/Config</LocURI></Source>
+        <Meta><Format xmlns="syncml:metinf">xml</Format></Meta>
+        <Data>&lt;Policy name="a"&gt;1&lt;/Policy&gt;</Data>
+      </Item>
+    </Results>
+    <Results>
+      <CmdID>5</CmdID>
+      <MsgRef>1</MsgRef>
+      <CmdRef>7</CmdRef>
+      <Item>
+        <Source><LocURI>./Vendor/MSFT/Raw</LocURI></Source>
+        <Meta><Format xmlns="syncml:metinf">xml</Format></Meta>
+        <Data><Policy name="b"><Value>2</Value></Policy></Data>
+      </Item>
+    </Results>
+    <Atomic>
+      <CmdID>6</CmdID>
+      <Replace>
+        <CmdID>7</CmdID>
+        <Item><Source><LocURI>./DevInfo/Lang</LocURI></Source><Data>de-DE</Data></Item>
+      </Replace>
+    </Atomic>
+    <Final/>
+  </SyncBody>
+</SyncML>

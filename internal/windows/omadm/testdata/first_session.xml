@@ -1,0 +1,68 @@
+<?xml version="1.0" encoding="utf-8"?>
+<SyncML xmlns="SYNCML:SYNCML1.2">
+  <SyncHdr>
+    <VerDTD>1.2</VerDTD>
+    <VerProto>DM/1.2</VerProto>
+    <SessionID>1</SessionID>
+    <MsgID>1</MsgID>
+    <Target>
+      <LocURI>https://mdm.example.com/ManagementServer/MDM.svc</LocURI>
+    </Target>
+    <Source>
+      <LocURI>6F2B1A3C9D8E4F7A8B1C2D3E4F5A6B7C</LocURI>
+    </Source>
+    <Meta>
+      <MaxMsgSize xmlns="syncml:metinf">524288</MaxMsgSize>
+    </Meta>
+  </SyncHdr>
+  <SyncBody>
+    <Alert>
+      <CmdID>1</CmdID>
+      <Data>1201</Data>
+    </Alert>
+    <Alert>
+      <CmdID>2</CmdID>
+      <Data>1224</Data>
+      <Item>
+        <Meta>
+          <Type xmlns="syncml:metinf">com.microsoft/MDM/LoginStatus</Type>
+        </Meta>
+        <Data>user</Data>
+      </Item>
+    </Alert>
+    <Replace>
+      <CmdID>3</CmdID>
+      <Item>
+        <Source>
+          <LocURI>./DevInfo/DevId</LocURI>
+        </Source>
+        <Data>6F2B1A3C9D8E4F7A8B1C2D3E4F5A6B7C</Data>
+      </Item>
+      <Item>
+        <Source>
+          <LocURI>./DevInfo/Man</LocURI>
+        </Source>
+        <Data>Microsoft Corporation</Data>
+      </Item>
+      <Item>
+        <Source>
+          <LocURI>./DevInfo/Mod</LocURI>
+        </Source>
+        <Data>Surface Laptop 5</Data>
+      </Item>
+      <Item>
+        <Source>
+          <LocURI>./DevInfo/DmV</LocURI>
+        </Source>
+        <Data>1.3</Data>
+      </Item>
+      <Item>
+        <Source>
+          <LocURI>./DevInfo/Lang</LocURI>
+        </Source>
+        <Data>en-US</Data>
+      </Item>
+    </Replace>
+    <Final/>
+  </SyncBody>
+</SyncML>
