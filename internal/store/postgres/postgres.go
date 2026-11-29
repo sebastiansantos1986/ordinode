@@ -29,6 +29,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strconv"
 	"strings"
 	"time"
@@ -106,7 +107,11 @@ const (
 )
 
 // mapErr converts driver errors to core sentinels. what describes the
-// operation for the message.
+// operation for the message. Mapped errors (conflict, not found, invalid)
+// carry only the sentinel: driver messages (constraint names, values,
+// SQL) are logged, never returned, because callers may show error text to
+// API clients. Unmapped errors (connection failures, cancellation) are
+// wrapped so that errors.Is(err, context.Canceled) etc. keep working.
 func mapErr(err error, what string) error {
 	if err == nil {
 		return nil
@@ -116,15 +121,22 @@ func mapErr(err error, what string) error {
 	}
 	var st sqlStater
 	if errors.As(err, &st) {
-		switch st.SQLState() {
+		code := st.SQLState()
+		var sentinel error
+		switch code {
 		case stateUniqueViolation:
-			return fmt.Errorf("postgres: %s: %w (%w)", what, core.ErrConflict, err)
+			sentinel = core.ErrConflict
 		case stateForeignKeyViolation:
-			return fmt.Errorf("postgres: %s: referenced entity: %w (%w)", what, core.ErrNotFound, err)
+			sentinel = core.ErrNotFound
 		case stateCheckViolation, stateNotNullViolation, stateInvalidText:
-			return fmt.Errorf("postgres: %s: %w (%w)", what, core.ErrInvalid, err)
+			sentinel = core.ErrInvalid
+		}
+		if sentinel != nil {
+			slog.Debug("postgres: constraint error", "op", what, "sqlstate", code, "err", err)
+			return fmt.Errorf("postgres: %s: %w", what, sentinel)
 		}
 	}
+	slog.Warn("postgres: query failed", "op", what, "err", err)
 	return fmt.Errorf("postgres: %s: %w", what, err)
 }
 

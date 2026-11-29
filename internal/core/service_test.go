@@ -241,8 +241,13 @@ func TestAppleReenrollmentTokenRules(t *testing.T) {
 	tok, _ := e.token(PlatformMacOS, 1)
 	d := e.enrollMac("UDID-1", tok.ID)
 
-	// Same token again (exhausted, but already bound): allowed, not consumed.
+	// Same token again with a new certificate: refused while the device is
+	// enrolled with a valid certificate (takeover protection) ...
 	cert2 := e.issueCert(tok.ID)
+	_, err := e.svc.Enrollments.AppleAuthenticate(ctx, AppleAuthenticate{UDID: "UDID-1"}, cert2)
+	wantErr(t, err, ErrUnauthorized)
+	// ... until an admin allows it. Exhausted but already bound: not consumed.
+	must[*Device](t)(e.svc.AllowReenroll(ctx, d.ID))
 	d2, err := e.svc.Enrollments.AppleAuthenticate(ctx, AppleAuthenticate{UDID: "UDID-1"}, cert2)
 	if err != nil {
 		t.Fatal(err)
@@ -267,6 +272,7 @@ func TestAppleReenrollmentTokenRules(t *testing.T) {
 
 	// The same device with a new token: consumed.
 	tok2, _ := e.token(PlatformMacOS, 1)
+	must[*Device](t)(e.svc.AllowReenroll(ctx, d.ID))
 	if _, err := e.svc.Enrollments.AppleAuthenticate(ctx, AppleAuthenticate{UDID: "UDID-1"}, e.issueCert(tok2.ID)); err != nil {
 		t.Fatal(err)
 	}
@@ -416,8 +422,9 @@ func TestWindowsEnroll(t *testing.T) {
 		t.Fatal("windows device notified via mac notifier")
 	}
 
-	// Re-enroll (same DeviceID, different case): same device, token consumed again,
-	// assigned profile queued again.
+	// Re-enroll (same DeviceID, different case) after admin approval: same
+	// device, token consumed again, assigned profile queued again.
+	must[*Device](t)(e.svc.AllowReenroll(ctx, d.ID))
 	d2 := e.enrollWin("abc-123", secret)
 	if d2.ID != d.ID {
 		t.Fatal("re-enrollment created a new device")

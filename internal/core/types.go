@@ -30,16 +30,35 @@ func (p Platform) Valid() bool { return p == PlatformMacOS || p == PlatformWindo
 //	Windows: WSTEP enrollment success -> enrolled; unenroll alert (1226
 //	         com.microsoft:mdm.unenrollment.userrequest) -> unenrolled
 //
+//	admin unenroll of an enrolled device -> unenrolling (CommandUnenroll
+//	         queued) -> unenrolled when that command is answered, when the
+//	         device checks out / sends the unenroll alert, or after the
+//	         unenroll timeout (Services.Sweep)
+//
 // A device in status unenrolled is rejected by DeviceService.Identify.
 // Re-enrollment (new Authenticate / WSTEP request for the same Identifier)
-// moves it back to pending/enrolled and keeps the same Device.ID.
+// moves it back to pending/enrolled and keeps the same Device.ID. A device
+// that is pending/enrolled/unenrolling and bound to an unrevoked certificate
+// can only be re-enrolled with another certificate after an admin approved
+// it (ReenrollApprover.AllowReenroll); otherwise the attempt is refused with
+// ErrUnauthorized (device takeover protection).
 type DeviceStatus string
 
 const (
-	DeviceStatusPending    DeviceStatus = "pending"
-	DeviceStatusEnrolled   DeviceStatus = "enrolled"
-	DeviceStatusUnenrolled DeviceStatus = "unenrolled"
+	DeviceStatusPending     DeviceStatus = "pending"
+	DeviceStatusEnrolled    DeviceStatus = "enrolled"
+	DeviceStatusUnenrolling DeviceStatus = "unenrolling"
+	DeviceStatusUnenrolled  DeviceStatus = "unenrolled"
 )
+
+// Valid reports whether s is a known device status.
+func (s DeviceStatus) Valid() bool {
+	switch s {
+	case DeviceStatusPending, DeviceStatusEnrolled, DeviceStatusUnenrolling, DeviceStatusUnenrolled:
+		return true
+	}
+	return false
+}
 
 // Device is the current state of a managed device.
 //
@@ -69,6 +88,15 @@ type Device struct {
 
 	Apple   *AppleDeviceState   `json:"apple,omitempty"`
 	Windows *WindowsDeviceState `json:"windows,omitempty"`
+
+	// ReenrollAllowedUntil: an admin approved one re-enrollment of this
+	// device with a new certificate until this time (one-shot; cleared when
+	// used). nil = not approved.
+	ReenrollAllowedUntil *time.Time `json:"reenroll_allowed_until,omitempty"`
+	// UnenrollRequestedAt / UnenrollReason are set while Status is
+	// unenrolling (admin unenroll waiting for the device).
+	UnenrollRequestedAt *time.Time `json:"unenroll_requested_at,omitempty"`
+	UnenrollReason      string     `json:"unenroll_reason,omitempty"`
 
 	EnrolledAt *time.Time `json:"enrolled_at,omitempty"`
 	LastSeenAt *time.Time `json:"last_seen_at,omitempty"`
@@ -286,7 +314,7 @@ const (
 	CommandDeviceInformation CommandType = "DeviceInformation" // Apple DeviceInformation / Win DevDetail+DevInfo Gets
 	CommandInstallProfile    CommandType = "InstallProfile"    // Apple InstallProfile / Win Replace|Add of ProfileItems
 	CommandRemoveProfile     CommandType = "RemoveProfile"     // Apple RemoveProfile / Win Delete of ProfileItems
-	CommandDeviceLock        CommandType = "DeviceLock"        // Apple DeviceLock / Win DeviceLock policy + Reboot
+	CommandDeviceLock        CommandType = "DeviceLock"        // Apple DeviceLock (macOS only: Windows has no remote lock; Enqueue -> ErrInvalid)
 	CommandEraseDevice       CommandType = "EraseDevice"       // Apple EraseDevice / Win RemoteWipe/doWipe
 	CommandRestartDevice     CommandType = "RestartDevice"     // Apple RestartDevice / Win Reboot/RebootNow
 
@@ -398,9 +426,10 @@ type WindowsOpResult struct {
 // are used.
 type CommandRequest struct {
 	Type CommandType `json:"type"`
-	// DeviceLock: optional 6-digit PIN (macOS: required on Macs for Find My
-	// style lock), Message, PhoneNumber. EraseDevice: PIN (macOS; required on
-	// Intel Macs without T2). Ignored on Windows.
+	// DeviceLock (macOS only): required 6-digit PIN, optional Message,
+	// PhoneNumber. EraseDevice: optional PIN (macOS; 6 digits when given;
+	// required on Intel Macs without T2). On Windows PIN, Message and
+	// PhoneNumber must be empty (Enqueue -> ErrInvalid).
 	PIN         string `json:"pin,omitempty"`
 	Message     string `json:"message,omitempty"`
 	PhoneNumber string `json:"phone_number,omitempty"`
@@ -432,7 +461,9 @@ type CommandFilter struct {
 	DeviceID string          `json:"device_id,omitempty"`
 	Statuses []CommandStatus `json:"statuses,omitempty"` // empty = all
 	Type     CommandType     `json:"type,omitempty"`
-	Page     Page            `json:"page"`
+	// ProfileID: only commands with this Command.ProfileID.
+	ProfileID string `json:"profile_id,omitempty"`
+	Page      Page   `json:"page"`
 }
 
 // ---------------------------------------------------------------------------
@@ -544,11 +575,17 @@ type InventorySnapshot struct {
 	EthernetMACs []string `json:"ethernet_macs,omitempty"`
 
 	// Security (nil = not reported).
-	IsSupervised                     *bool `json:"is_supervised,omitempty"`
-	ActivationLockEnabled            *bool `json:"activation_lock_enabled,omitempty"`
-	FileVaultEnabled                 *bool `json:"filevault_enabled,omitempty"` // SecurityInfo FDE_Enabled
-	FirewallEnabled                  *bool `json:"firewall_enabled,omitempty"`  // SecurityInfo FirewallSettings.FirewallEnabled
-	SystemIntegrityProtectionEnabled *bool `json:"sip_enabled,omitempty"`       // SecurityInfo SystemIntegrityProtectionEnabled
+	IsSupervised          *bool `json:"is_supervised,omitempty"`
+	ActivationLockEnabled *bool `json:"activation_lock_enabled,omitempty"`
+	// DiskEncryptionEnabled: full-disk encryption of the system volume
+	// (macOS FileVault: SecurityInfo FDE_Enabled; Windows BitLocker).
+	DiskEncryptionEnabled *bool `json:"disk_encryption_enabled,omitempty"`
+	// Deprecated: use DiskEncryptionEnabled. Populated for macOS only (the
+	// service copies DiskEncryptionEnabled into it for macOS snapshots and
+	// fills DiskEncryptionEnabled from it when a parser only sets this).
+	FileVaultEnabled                 *bool `json:"filevault_enabled,omitempty"`
+	FirewallEnabled                  *bool `json:"firewall_enabled,omitempty"` // SecurityInfo FirewallSettings.FirewallEnabled
+	SystemIntegrityProtectionEnabled *bool `json:"sip_enabled,omitempty"`      // SecurityInfo SystemIntegrityProtectionEnabled
 	PasscodePresent                  *bool `json:"passcode_present,omitempty"`
 
 	InstalledApps []InstalledApp     `json:"installed_apps,omitempty"`
@@ -585,6 +622,8 @@ type InstalledProfile struct {
 // Action vocabulary (dot-separated, lowercase):
 //
 //	device.enrolled device.reenrolled device.unenrolled device.deleted
+//	device.unenrolling device.reenroll_allowed device.takeover_refused
+//	device.certificate_renewed device.push_token_invalid
 //	command.queued command.canceled command.completed command.failed
 //	profile.created profile.updated profile.deleted profile.assigned profile.unassigned
 //	enrollment_token.created enrollment_token.revoked

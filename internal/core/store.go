@@ -36,7 +36,9 @@ type Store interface {
 	CreateDevice(ctx context.Context, d *Device) error
 	GetDevice(ctx context.Context, id string) (*Device, error)
 	// GetDeviceByIdentifier looks up by (platform, identifier). For
-	// PlatformWindows the identifier comparison is case-insensitive.
+	// PlatformWindows the identifier comparison (and the uniqueness rule of
+	// CreateDevice/UpdateDevice) is case-insensitive; for PlatformMacOS both
+	// are exact (case-sensitive).
 	GetDeviceByIdentifier(ctx context.Context, platform Platform, identifier string) (*Device, error)
 	// GetDeviceByCertFingerprint looks up by Device.CertFingerprint (exact).
 	GetDeviceByCertFingerprint(ctx context.Context, fingerprint string) (*Device, error)
@@ -62,6 +64,10 @@ type Store interface {
 	// absent, ErrTokenInvalid if not valid. (Platform is checked by the
 	// service, not here.)
 	ConsumeEnrollmentToken(ctx context.Context, id string, at time.Time) error
+	// ReleaseEnrollmentToken gives back one use consumed by
+	// ConsumeEnrollmentToken (Uses--, never below 0) when the enrollment
+	// that consumed it failed afterwards. ErrNotFound if absent.
+	ReleaseEnrollmentToken(ctx context.Context, id string) error
 
 	// --- Enrollments (history) ---
 
@@ -94,6 +100,11 @@ type Store interface {
 	// UpdateCommand replaces Status, ApplePayload, WindowsOps, Result,
 	// WindowsResults, ErrorMessage, Attempts, UpdatedAt, SentAt, CompletedAt.
 	UpdateCommand(ctx context.Context, c *Command) error
+	// UpdateCommandIfStatus is UpdateCommand applied only if the stored
+	// Status still equals from (compare-and-swap, e.g. so that a command
+	// canceled concurrently cannot flip back to sent). ErrNotFound if absent,
+	// ErrConflict if the stored status differs.
+	UpdateCommandIfStatus(ctx context.Context, c *Command, from CommandStatus) error
 	ListCommands(ctx context.Context, f CommandFilter) ([]Command, error)
 	// NextCommands returns up to limit commands of deviceID whose Status is
 	// in statuses, ordered by Seq ASCENDING (oldest first). limit <= 0 means 1.

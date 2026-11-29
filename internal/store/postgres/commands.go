@@ -3,6 +3,7 @@ package postgres
 import (
 	"context"
 	"database/sql"
+	"fmt"
 	"strconv"
 
 	"mdm/internal/core"
@@ -99,6 +100,38 @@ func (s *Store) UpdateCommand(ctx context.Context, c *core.Command) error {
 		c.ErrorMessage, c.Attempts, ts(c.UpdatedAt), nullTS(c.SentAt), nullTS(c.CompletedAt))
 }
 
+// UpdateCommandIfStatus is a conditional UPDATE ... WHERE id = $1 AND
+// status = $12; when no row matched, a follow-up read tells ErrNotFound
+// apart from ErrConflict.
+func (s *Store) UpdateCommandIfStatus(ctx context.Context, c *core.Command, from core.CommandStatus) error {
+	ops, err := jsonArg(c.WindowsOps, len(c.WindowsOps) == 0)
+	if err != nil {
+		return err
+	}
+	results, err := jsonArg(c.WindowsResults, len(c.WindowsResults) == 0)
+	if err != nil {
+		return err
+	}
+	res, err := s.db.ExecContext(ctx, sqlUpdateCommand+" AND status = $12",
+		c.ID, string(c.Status), nullBytes(c.ApplePayload), ops, nullBytes(c.Result), results,
+		c.ErrorMessage, c.Attempts, ts(c.UpdatedAt), nullTS(c.SentAt), nullTS(c.CompletedAt), string(from))
+	if err != nil {
+		return mapErr(err, "update command")
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return mapErr(err, "update command")
+	}
+	if n > 0 {
+		return nil
+	}
+	var cur string
+	if err := s.db.QueryRowContext(ctx, "SELECT status FROM commands WHERE id = $1", c.ID).Scan(&cur); err != nil {
+		return mapErr(err, "update command")
+	}
+	return fmt.Errorf("postgres: update command: status is %s, not %s: %w", cur, from, core.ErrConflict)
+}
+
 func (s *Store) queryCommands(ctx context.Context, what, q string, args ...any) ([]core.Command, error) {
 	rows, err := s.db.QueryContext(ctx, q, args...)
 	if err != nil {
@@ -124,6 +157,9 @@ func (s *Store) ListCommands(ctx context.Context, f core.CommandFilter) ([]core.
 	statusesIn(&w, "status", f.Statuses)
 	if f.Type != "" {
 		w.add("type = ?", string(f.Type))
+	}
+	if f.ProfileID != "" {
+		w.add("profile_id = ?", f.ProfileID)
 	}
 	q := sqlSelectCommand + w.sql() + " ORDER BY seq DESC" + w.page(f.Page)
 	return s.queryCommands(ctx, "list commands", q, w.args...)

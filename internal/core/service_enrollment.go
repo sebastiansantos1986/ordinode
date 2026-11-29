@@ -150,6 +150,11 @@ func (s *enrollmentService) AppleAuthenticate(ctx context.Context, msg AppleAuth
 	if tokenID == "" {
 		return nil, fmt.Errorf("authenticate: certificate has no enrollment token: %w", ErrTokenInvalid)
 	}
+	// The token must still be usable (not revoked/expired, right platform)
+	// even when no use is consumed (re-authentication with the same token).
+	if err := s.checkTokenStillValid(ctx, tokenID, PlatformMacOS); err != nil {
+		return nil, fmt.Errorf("authenticate: %w", err)
+	}
 
 	unlockIdent := s.locks.lock("ident:" + string(PlatformMacOS) + ":" + identifier)
 	defer unlockIdent()
@@ -174,14 +179,24 @@ func (s *enrollmentService) AppleAuthenticate(ctx context.Context, msg AppleAuth
 	} else if !errors.Is(err, ErrNotFound) {
 		return nil, fmt.Errorf("authenticate: device lookup: %w", err)
 	}
+	now := s.now()
+	var oldCert *Certificate
+	var prev *Device
+	if existing {
+		if oldCert, err = s.checkRebind(ctx, dev, fp, now); err != nil {
+			return nil, err
+		}
+		prev = clonePrev(dev)
+	}
 
+	consumed := false
 	if !existing || dev.EnrollmentTokenID != tokenID {
 		if err := s.consumeToken(ctx, tokenID, PlatformMacOS); err != nil {
 			return nil, err
 		}
+		consumed = true
 	}
 
-	now := s.now()
 	if !existing {
 		dev = &Device{ID: s.newID(), Platform: PlatformMacOS, CreatedAt: now}
 	}
@@ -194,6 +209,8 @@ func (s *enrollmentService) AppleAuthenticate(ctx context.Context, msg AppleAuth
 	setIf(&dev.OSVersion, msg.OSVersion)
 	dev.EnrollmentTokenID = tokenID
 	dev.CertFingerprint = fp
+	dev.ReenrollAllowedUntil = nil
+	dev.UnenrollRequestedAt, dev.UnenrollReason = nil, ""
 	if dev.Apple == nil {
 		dev.Apple = &AppleDeviceState{}
 	}
@@ -209,26 +226,152 @@ func (s *enrollmentService) AppleAuthenticate(ctx context.Context, msg AppleAuth
 	a.TokenUpdatedAt = nil
 	dev.UpdatedAt = now
 
+	if err := s.storeEnrollment(ctx, dev, prev, fp, now); err != nil {
+		if consumed {
+			s.releaseToken(ctx, tokenID)
+		}
+		return nil, fmt.Errorf("authenticate: %w", err)
+	}
+	s.revokeOldCert(ctx, dev.ID, oldCert)
+	action := "device.enrolled"
 	if existing {
+		action = "device.reenrolled"
+	}
+	details := map[string]string{
+		"platform": string(PlatformMacOS), "stage": "authenticate", "status": string(DeviceStatusPending),
+		"previous_status": string(prevStatus), "enrollment_token_id": tokenID,
+	}
+	if oldCert != nil {
+		details["revoked_certificate"] = oldCert.Serial
+	}
+	s.audit(ctx, action, "device", dev.ID, details)
+	return dev, nil
+}
+
+// checkTokenStillValid checks that the token exists, is not revoked or
+// expired and fits platform. Exhaustion is not checked (consumeToken does
+// that when a use is taken).
+func (s *enrollmentService) checkTokenStillValid(ctx context.Context, tokenID string, platform Platform) error {
+	t, err := s.store.GetEnrollmentToken(ctx, tokenID)
+	if err != nil {
+		if errors.Is(err, ErrNotFound) {
+			return ErrTokenInvalid
+		}
+		return fmt.Errorf("enrollment token: lookup: %w", err)
+	}
+	now := s.now()
+	switch {
+	case t.RevokedAt != nil:
+		return fmt.Errorf("enrollment token %s revoked: %w", t.ID, ErrTokenInvalid)
+	case t.ExpiresAt != nil && !now.Before(*t.ExpiresAt):
+		return fmt.Errorf("enrollment token %s expired: %w", t.ID, ErrTokenInvalid)
+	case t.Platform != "" && t.Platform != platform:
+		return fmt.Errorf("enrollment token %s is for %s: %w", t.ID, t.Platform, ErrTokenInvalid)
+	}
+	return nil
+}
+
+// releaseToken gives back a use consumed by a failed enrollment.
+func (b *base) releaseToken(ctx context.Context, tokenID string) {
+	if err := b.store.ReleaseEnrollmentToken(context.WithoutCancel(ctx), tokenID); err != nil {
+		b.log.Error("enrollment failed and the consumed token use could not be given back", "enrollment_token_id", tokenID, "err", err)
+	}
+}
+
+// checkRebind decides whether the existing device dev may be bound to the
+// new certificate newFP. A device that is pending/enrolled/unenrolling and
+// bound to another certificate that is still valid (issued by us, not
+// revoked, not expired) is only rebound with an unexpired admin approval
+// (AllowReenroll); otherwise ErrUnauthorized (device takeover protection).
+// Returns the old certificate to revoke once the rebind succeeded (nil if
+// none). Caller holds the device lock.
+func (b *base) checkRebind(ctx context.Context, dev *Device, newFP string, now time.Time) (*Certificate, error) {
+	if dev.CertFingerprint == "" || dev.CertFingerprint == newFP {
+		return nil, nil
+	}
+	switch dev.Status {
+	case DeviceStatusPending, DeviceStatusEnrolled, DeviceStatusUnenrolling:
+	default:
+		return nil, nil
+	}
+	old, err := b.store.GetCertificateByFingerprint(ctx, dev.CertFingerprint)
+	if errors.Is(err, ErrNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("enroll: certificate lookup: %w", err)
+	}
+	if old.RevokedAt != nil || (!old.NotAfter.IsZero() && !now.Before(old.NotAfter)) {
+		return nil, nil
+	}
+	if dev.ReenrollAllowedUntil != nil && now.Before(*dev.ReenrollAllowedUntil) {
+		return old, nil
+	}
+	b.log.Warn("re-enrollment of a device bound to another valid certificate refused (possible device takeover)",
+		"device_id", dev.ID, "platform", dev.Platform, "identifier", dev.Identifier, "status", dev.Status)
+	b.audit(ctx, "device.takeover_refused", "device", dev.ID, map[string]string{
+		"platform": string(dev.Platform), "identifier": dev.Identifier, "status": string(dev.Status),
+		"new_cert_fingerprint": newFP,
+	})
+	return nil, fmt.Errorf("enroll: device %s is %s with another valid certificate; an admin must allow re-enrollment: %w",
+		dev.ID, dev.Status, ErrUnauthorized)
+}
+
+// revokeOldCert revokes the certificate a re-enrolled device used before.
+// Failures are logged: the enrollment itself succeeded.
+func (b *base) revokeOldCert(ctx context.Context, deviceID string, c *Certificate) {
+	if c == nil {
+		return
+	}
+	if err := b.store.RevokeCertificate(ctx, c.Serial, b.now()); err != nil && !errors.Is(err, ErrNotFound) {
+		b.log.Error("old certificate of re-enrolled device not revoked", "device_id", deviceID, "serial", c.Serial, "err", err)
+	}
+}
+
+// clonePrev copies the device row so that a failed enrollment can restore it.
+func clonePrev(d *Device) *Device {
+	n := *d
+	if d.Apple != nil {
+		a := *d.Apple
+		a.Token = append([]byte(nil), d.Apple.Token...)
+		a.UnlockToken = append([]byte(nil), d.Apple.UnlockToken...)
+		n.Apple = &a
+	}
+	if d.Windows != nil {
+		w := *d.Windows
+		n.Windows = &w
+	}
+	return &n
+}
+
+// storeEnrollment writes dev (create when prev == nil, else update), binds
+// the certificate and records the enrollment. On failure it undoes what it
+// can: a new device is deleted, an existing one is restored to prev.
+func (s *enrollmentService) storeEnrollment(ctx context.Context, dev, prev *Device, fp string, now time.Time) error {
+	var err error
+	if prev != nil {
 		err = s.store.UpdateDevice(ctx, dev)
 	} else {
 		err = s.store.CreateDevice(ctx, dev)
 	}
 	if err != nil {
-		return nil, fmt.Errorf("authenticate: store device: %w", err)
+		return fmt.Errorf("store device: %w", err)
 	}
 	if err := s.startEnrollment(ctx, dev, fp, now); err != nil {
-		return nil, err
+		cctx := context.WithoutCancel(ctx)
+		var uerr error
+		if prev != nil {
+			prev.UpdatedAt = now
+			uerr = s.store.UpdateDevice(cctx, prev)
+		} else {
+			uerr = s.store.DeleteDevice(cctx, dev.ID)
+		}
+		if uerr != nil {
+			s.log.Error("failed enrollment not rolled back", "device_id", dev.ID, "err", uerr)
+		}
+		return err
 	}
-	action := "device.enrolled"
-	if existing {
-		action = "device.reenrolled"
-	}
-	s.audit(ctx, action, "device", dev.ID, map[string]string{
-		"platform": string(PlatformMacOS), "stage": "authenticate", "status": string(DeviceStatusPending),
-		"previous_status": string(prevStatus), "enrollment_token_id": tokenID,
-	})
-	return dev, nil
+	return nil
 }
 
 // startEnrollment binds the certificate, ends previous enrollments and
@@ -291,7 +434,9 @@ func (s *enrollmentService) AppleTokenUpdate(ctx context.Context, deviceID strin
 	}
 	a.AwaitingConfiguration = msg.AwaitingConfiguration
 	a.TokenUpdatedAt = timePtr(now)
-	first := dev.Status != DeviceStatusEnrolled
+	// Only a pending device becomes enrolled; an unenrolling device keeps
+	// its status (it still needs push to receive CommandUnenroll).
+	first := dev.Status == DeviceStatusPending
 	if first {
 		dev.Status = DeviceStatusEnrolled
 		dev.EnrolledAt = timePtr(now)
@@ -325,29 +470,63 @@ func (s *enrollmentService) AppleCheckOut(ctx context.Context, deviceID string) 
 	if dev.Platform != PlatformMacOS {
 		return fmt.Errorf("checkout: device %s is not macOS: %w", deviceID, ErrInvalid)
 	}
-	return s.unenrollLocked(ctx, dev, "checkout")
+	_, err = s.unenrollLocked(ctx, dev, UnenrollReasonCheckout)
+	return err
 }
 
 // WindowsEnroll implements EnrollmentService.
-func (s *enrollmentService) WindowsEnroll(ctx context.Context, e WindowsEnrollment) (*Device, error) {
-	if e.DeviceID == "" {
-		return nil, fmt.Errorf("windows enroll: DeviceID required: %w", ErrInvalid)
-	}
+func (s *enrollmentService) WindowsEnroll(ctx context.Context, e WindowsEnrollment) (dev *Device, err error) {
 	if len(e.CertDER) == 0 {
 		return nil, fmt.Errorf("windows enroll: certificate required: %w", ErrInvalid)
+	}
+	fp := CertFingerprint(e.CertDER)
+	// The certificate was issued for this enrollment only: if the enrollment
+	// fails it must not stay usable.
+	defer func() {
+		if err != nil {
+			s.discardCertificate(ctx, fp)
+		}
+	}()
+	if e.DeviceID == "" {
+		return nil, fmt.Errorf("windows enroll: DeviceID required: %w", ErrInvalid)
 	}
 	tok, err := s.CheckToken(ctx, e.TokenSecret, PlatformWindows)
 	if err != nil {
 		return nil, err
 	}
-	fp := CertFingerprint(e.CertDER)
-
-	dev, err := s.windowsEnrollLocked(ctx, e, tok, fp)
+	dev, err = s.windowsEnrollLocked(ctx, e, tok, fp)
 	if err != nil {
 		return nil, err
 	}
 	s.notify(ctx, dev)
 	return dev, nil
+}
+
+// discardCertificate revokes the certificate with fingerprint fp unless a
+// device currently uses it. Errors are logged.
+func (b *base) discardCertificate(ctx context.Context, fp string) {
+	ctx = context.WithoutCancel(ctx)
+	c, err := b.store.GetCertificateByFingerprint(ctx, fp)
+	if err != nil {
+		if !errors.Is(err, ErrNotFound) {
+			b.log.Warn("discard certificate: lookup failed", "fingerprint", fp, "err", err)
+		}
+		return
+	}
+	if c.RevokedAt != nil {
+		return
+	}
+	if _, err := b.store.GetDeviceByCertFingerprint(ctx, fp); err == nil {
+		return
+	} else if !errors.Is(err, ErrNotFound) {
+		b.log.Warn("discard certificate: device lookup failed", "fingerprint", fp, "err", err)
+		return
+	}
+	if err := b.store.RevokeCertificate(ctx, c.Serial, b.now()); err != nil {
+		b.log.Warn("discard certificate: revoke failed", "serial", c.Serial, "err", err)
+		return
+	}
+	b.log.Info("certificate of failed enrollment revoked", "serial", c.Serial)
 }
 
 // windowsEnrollLocked does the work of WindowsEnroll under the identifier
@@ -380,6 +559,14 @@ func (s *enrollmentService) windowsEnrollLocked(ctx context.Context, e WindowsEn
 	} else if !errors.Is(err, ErrNotFound) {
 		return nil, fmt.Errorf("windows enroll: device lookup: %w", err)
 	}
+	var oldCert *Certificate
+	var prev *Device
+	if existing {
+		if oldCert, err = s.checkRebind(ctx, dev, fp, now); err != nil {
+			return nil, err
+		}
+		prev = clonePrev(dev)
+	}
 	if err := s.consumeToken(ctx, tok.ID, PlatformWindows); err != nil {
 		return nil, err
 	}
@@ -391,6 +578,8 @@ func (s *enrollmentService) windowsEnrollLocked(ctx context.Context, e WindowsEn
 	dev.EnrollmentTokenID = tok.ID
 	dev.CertFingerprint = fp
 	dev.EnrolledAt = timePtr(now)
+	dev.ReenrollAllowedUntil = nil
+	dev.UnenrollRequestedAt, dev.UnenrollReason = nil, ""
 	dev.Apple = nil
 	if dev.Windows == nil {
 		dev.Windows = &WindowsDeviceState{}
@@ -402,25 +591,23 @@ func (s *enrollmentService) windowsEnrollLocked(ctx context.Context, e WindowsEn
 	setIf(&w.OSEdition, e.OSEdition)
 	setIf(&w.EnrolledUser, e.Username)
 	dev.UpdatedAt = now
-	if existing {
-		err = s.store.UpdateDevice(ctx, dev)
-	} else {
-		err = s.store.CreateDevice(ctx, dev)
+	if err := s.storeEnrollment(ctx, dev, prev, fp, now); err != nil {
+		s.releaseToken(ctx, tok.ID)
+		return nil, fmt.Errorf("windows enroll: %w", err)
 	}
-	if err != nil {
-		return nil, fmt.Errorf("windows enroll: store device: %w", err)
-	}
-	if err := s.startEnrollment(ctx, dev, fp, now); err != nil {
-		return nil, err
-	}
+	s.revokeOldCert(ctx, dev.ID, oldCert)
 	action := "device.enrolled"
 	if existing {
 		action = "device.reenrolled"
 	}
-	s.audit(ctx, action, "device", dev.ID, map[string]string{
+	details := map[string]string{
 		"platform": string(PlatformWindows), "status": string(DeviceStatusEnrolled),
 		"previous_status": string(prevStatus), "enrollment_token_id": tok.ID,
-	})
+	}
+	if oldCert != nil {
+		details["revoked_certificate"] = oldCert.Serial
+	}
+	s.audit(ctx, action, "device", dev.ID, details)
 	s.enqueueInitial(ctx, dev)
 	return dev, nil
 }

@@ -112,6 +112,12 @@ RETURNING id`, id, ts(at)).Scan(&got)
 	return fmt.Errorf("postgres: consume enrollment token %q: %w", id, core.ErrTokenInvalid)
 }
 
+// ReleaseEnrollmentToken gives back one consumed use (never below 0).
+func (s *Store) ReleaseEnrollmentToken(ctx context.Context, id string) error {
+	return s.execOne(ctx, "release enrollment token",
+		"UPDATE enrollment_tokens SET uses = GREATEST(uses - 1, 0) WHERE id = $1", id)
+}
+
 // --- Enrollments ---------------------------------------------------------------
 
 var enrollmentCols = []string{

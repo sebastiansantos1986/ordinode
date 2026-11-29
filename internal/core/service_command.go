@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"strconv"
 )
 
 type commandService struct{ *base }
@@ -101,27 +100,44 @@ func (b *base) queueProfileRemove(ctx context.Context, dev *Device, p *Profile) 
 // cancelQueuedProfileCommands cancels InstallProfile/RemoveProfile commands
 // of profileID on deviceID that are still queued (never delivered).
 func (b *base) cancelQueuedProfileCommands(ctx context.Context, deviceID, profileID string) {
-	cmds, err := b.store.NextCommands(ctx, deviceID, []CommandStatus{CommandQueued}, MaxPageLimit)
-	if err != nil {
-		b.log.Warn("list queued commands failed", "device_id", deviceID, "err", err)
+	if profileID == "" {
 		return
 	}
-	for i := range cmds {
-		c := &cmds[i]
-		if c.ProfileID != profileID || (c.Type != CommandInstallProfile && c.Type != CommandRemoveProfile) {
-			continue
+	for {
+		cmds, err := b.store.ListCommands(ctx, CommandFilter{
+			DeviceID: deviceID, ProfileID: profileID, Statuses: []CommandStatus{CommandQueued},
+			Page: Page{Limit: MaxPageLimit},
+		})
+		if err != nil {
+			b.log.Warn("list queued commands failed", "device_id", deviceID, "err", err)
+			return
 		}
-		b.cancelCommand(ctx, c, "superseded")
+		canceled := 0
+		for i := range cmds {
+			c := &cmds[i]
+			if c.ProfileID != profileID || (c.Type != CommandInstallProfile && c.Type != CommandRemoveProfile) {
+				continue
+			}
+			if b.cancelCommand(ctx, c, "superseded") == nil {
+				canceled++
+			}
+		}
+		// Canceled commands drop out of the filter; another page only if a
+		// full page was entirely canceled.
+		if len(cmds) < MaxPageLimit || canceled < len(cmds) {
+			return
+		}
 	}
 }
 
 // cancelCommand marks c canceled and audits. Caller holds the device lock.
 func (b *base) cancelCommand(ctx context.Context, c *Command, reason string) error {
 	now := b.now()
+	from := c.Status
 	c.Status = CommandCanceled
 	c.UpdatedAt = now
 	c.CompletedAt = timePtr(now)
-	if err := b.store.UpdateCommand(ctx, c); err != nil {
+	if err := b.store.UpdateCommandIfStatus(ctx, c, from); err != nil {
 		b.log.Warn("cancel command failed", "command_id", c.ID, "err", err)
 		return fmt.Errorf("command: cancel: %w", err)
 	}
@@ -167,9 +183,21 @@ func (s *commandService) Enqueue(ctx context.Context, deviceID string, req Comma
 		unlock()
 		return nil, fmt.Errorf("command: device: %w", err)
 	}
-	if dev.Status != DeviceStatusEnrolled {
+	switch {
+	case dev.Status == DeviceStatusUnenrolling && req.Type == CommandUnenroll:
+		def := s.unenrollRequest(dev)
+		if req.ProfileIdentifier == "" {
+			req.ProfileIdentifier = def.ProfileIdentifier
+		}
+	case dev.Status == DeviceStatusUnenrolling:
+		unlock()
+		return nil, fmt.Errorf("command: device %s is unenrolling: %w", dev.ID, ErrConflict)
+	case dev.Status != DeviceStatusEnrolled:
 		unlock()
 		return nil, fmt.Errorf("command: device %s is %s, not enrolled: %w", dev.ID, dev.Status, ErrConflict)
+	case req.Type == CommandUnenroll:
+		unlock()
+		return nil, fmt.Errorf("command: use the device unenroll action to unenroll: %w", ErrInvalid)
 	}
 	if err := validateCommandRequest(dev.Platform, req); err != nil {
 		unlock()
@@ -203,15 +231,22 @@ func (s *commandService) Enqueue(ctx context.Context, deviceID string, req Comma
 // validateCommandRequest does platform-independent argument checks; the
 // PlatformCommands implementation does the rest.
 func validateCommandRequest(p Platform, req CommandRequest) error {
+	if p == PlatformWindows {
+		if req.Type == CommandDeviceLock {
+			return fmt.Errorf("command: remote lock is not supported on Windows devices: %w", ErrInvalid)
+		}
+		if req.PIN != "" || req.Message != "" || req.PhoneNumber != "" {
+			return fmt.Errorf("command: pin, message and phone_number are not supported on Windows devices: %w", ErrInvalid)
+		}
+	}
 	switch req.Type {
-	case CommandDeviceLock, CommandEraseDevice:
-		if p == PlatformMacOS && req.PIN != "" {
-			if len(req.PIN) != 6 {
-				return fmt.Errorf("command: PIN must be 6 digits: %w", ErrInvalid)
-			}
-			if _, err := strconv.ParseUint(req.PIN, 10, 32); err != nil {
-				return fmt.Errorf("command: PIN must be 6 digits: %w", ErrInvalid)
-			}
+	case CommandDeviceLock:
+		if p == PlatformMacOS && !sixDigits(req.PIN) {
+			return fmt.Errorf("command: DeviceLock requires a 6-digit PIN: %w", ErrInvalid)
+		}
+	case CommandEraseDevice:
+		if p == PlatformMacOS && req.PIN != "" && !sixDigits(req.PIN) {
+			return fmt.Errorf("command: PIN must be 6 digits: %w", ErrInvalid)
 		}
 	case CommandInstallProfile:
 		if req.ProfileID == "" {
@@ -240,6 +275,19 @@ func validateCommandRequest(p Platform, req CommandRequest) error {
 		}
 	}
 	return nil
+}
+
+// sixDigits reports whether pin is exactly six ASCII digits.
+func sixDigits(pin string) bool {
+	if len(pin) != 6 {
+		return false
+	}
+	for i := 0; i < len(pin); i++ {
+		if pin[i] < '0' || pin[i] > '9' {
+			return false
+		}
+	}
+	return true
 }
 
 // Get implements CommandService.
@@ -274,11 +322,12 @@ func (s *commandService) Cancel(ctx context.Context, id string) error {
 // markSent records a delivery. Caller holds the device lock.
 func (b *base) markSent(ctx context.Context, c *Command) error {
 	now := b.now()
+	from := c.Status
 	c.Status = CommandSent
 	c.Attempts++
 	c.SentAt = timePtr(now)
 	c.UpdatedAt = now
-	if err := b.store.UpdateCommand(ctx, c); err != nil {
+	if err := b.store.UpdateCommandIfStatus(ctx, c, from); err != nil {
 		return fmt.Errorf("command: mark sent: %w", err)
 	}
 	return nil
@@ -351,6 +400,7 @@ func (s *commandService) ReportResult(ctx context.Context, res CommandResult) er
 		return nil // duplicate report
 	}
 	now := s.now()
+	from := c.Status
 	c.UpdatedAt = now
 	if res.Raw != nil {
 		c.Result = append([]byte(nil), res.Raw...)
@@ -361,13 +411,19 @@ func (s *commandService) ReportResult(ctx context.Context, res CommandResult) er
 	c.ErrorMessage = res.ErrorMessage
 	c.Status = res.Status
 	if res.Status == CommandNotNow {
-		if err := s.store.UpdateCommand(ctx, c); err != nil {
+		if err := s.store.UpdateCommandIfStatus(ctx, c, from); err != nil {
+			if errors.Is(err, ErrConflict) {
+				return nil // became terminal meanwhile (e.g. canceled)
+			}
 			return fmt.Errorf("command: result: %w", err)
 		}
 		return nil
 	}
 	c.CompletedAt = timePtr(now)
-	if err := s.store.UpdateCommand(ctx, c); err != nil {
+	if err := s.store.UpdateCommandIfStatus(ctx, c, from); err != nil {
+		if errors.Is(err, ErrConflict) {
+			return nil // became terminal meanwhile (e.g. canceled)
+		}
 		return fmt.Errorf("command: result: %w", err)
 	}
 
@@ -381,6 +437,9 @@ func (s *commandService) ReportResult(ctx context.Context, res CommandResult) er
 	}
 	if c.ProfileID != "" && c.Type == CommandInstallProfile {
 		s.updateAssignmentFromResult(ctx, c)
+	}
+	if c.Type == CommandUnenroll {
+		s.finishUnenrollAfterCommand(ctx, c)
 	}
 	return nil
 }
@@ -400,6 +459,7 @@ func (s *commandService) ingestResult(ctx context.Context, c *Command) {
 	if snap == nil {
 		return
 	}
+	normalizeDiskEncryption(c.Platform, snap)
 	snap.ID = s.newID()
 	snap.DeviceID = c.DeviceID
 	snap.CommandID = c.ID
@@ -465,5 +525,24 @@ func (s *commandService) updateAssignmentFromResult(ctx context.Context, c *Comm
 	a.UpdatedAt = s.now()
 	if err := s.store.UpdateAssignment(ctx, a); err != nil {
 		s.log.Warn("assignment update failed", "profile_id", a.ProfileID, "device_id", a.DeviceID, "err", err)
+	}
+}
+
+// normalizeDiskEncryption keeps DiskEncryptionEnabled and the deprecated
+// FileVaultEnabled consistent: DiskEncryptionEnabled is always filled;
+// FileVaultEnabled only on macOS (a Windows parser that still reports
+// BitLocker in FileVaultEnabled is moved over).
+func normalizeDiskEncryption(p Platform, snap *InventorySnapshot) {
+	if snap.DiskEncryptionEnabled == nil && snap.FileVaultEnabled != nil {
+		v := *snap.FileVaultEnabled
+		snap.DiskEncryptionEnabled = &v
+	}
+	if p == PlatformMacOS {
+		if snap.FileVaultEnabled == nil && snap.DiskEncryptionEnabled != nil {
+			v := *snap.DiskEncryptionEnabled
+			snap.FileVaultEnabled = &v
+		}
+	} else {
+		snap.FileVaultEnabled = nil
 	}
 }

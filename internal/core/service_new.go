@@ -1,6 +1,7 @@
 package core
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -23,6 +24,19 @@ func NewServices(deps Deps) (*Services, error) {
 		platforms:     map[Platform]PlatformCommands{},
 		notifiers:     map[Platform]Notifier{},
 		notifyTimeout: deps.NotifyTimeout,
+
+		appleProfileIdentifier: deps.AppleEnrollmentProfileIdentifier,
+		unenrollTimeout:        deps.UnenrollTimeout,
+		reenrollWindow:         deps.ReenrollWindow,
+	}
+	if b.appleProfileIdentifier == "" {
+		b.appleProfileIdentifier = DefaultAppleEnrollmentProfileIdentifier
+	}
+	if b.unenrollTimeout <= 0 {
+		b.unenrollTimeout = 72 * time.Hour
+	}
+	if b.reenrollWindow <= 0 {
+		b.reenrollWindow = 24 * time.Hour
 	}
 	if b.clock == nil {
 		b.clock = SystemClock{}
@@ -67,6 +81,10 @@ type base struct {
 	notifiers     map[Platform]Notifier
 	notifyTimeout time.Duration
 	locks         keyedMutex
+
+	appleProfileIdentifier string
+	unenrollTimeout        time.Duration
+	reenrollWindow         time.Duration
 }
 
 // now returns the current UTC time truncated to microseconds (the precision
@@ -117,9 +135,45 @@ func (b *base) notify(ctx context.Context, d *Device) {
 	}
 	nctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), b.notifyTimeout)
 	defer cancel()
-	if err := n.Notify(nctx, d); err != nil {
-		b.log.Warn("device notification failed", "device_id", d.ID, "platform", d.Platform, "err", err)
+	err := n.Notify(nctx, d)
+	if err == nil {
+		return
 	}
+	var ti interface{ TokenInvalid() bool }
+	if errors.As(err, &ti) && ti.TokenInvalid() {
+		b.log.Warn("push token rejected as invalid; clearing it", "device_id", d.ID, "platform", d.Platform, "err", err)
+		b.clearPushToken(context.WithoutCancel(ctx), d)
+		return
+	}
+	b.log.Warn("device notification failed", "device_id", d.ID, "platform", d.Platform, "err", err)
+}
+
+// clearPushToken forgets the APNs token of d after the push service
+// reported it invalid, so that no further pushes are attempted until the
+// device sends a new TokenUpdate. The caller must NOT hold the device lock.
+// A token that changed in the meantime (new TokenUpdate) is kept.
+func (b *base) clearPushToken(ctx context.Context, d *Device) {
+	if d.Apple == nil {
+		return
+	}
+	unlock := b.locks.lock(deviceLockKey(d.ID))
+	defer unlock()
+	cur, err := b.store.GetDevice(ctx, d.ID)
+	if err != nil {
+		b.log.Warn("clear push token: device lookup failed", "device_id", d.ID, "err", err)
+		return
+	}
+	if cur.Apple == nil || len(cur.Apple.Token) == 0 || !bytes.Equal(cur.Apple.Token, d.Apple.Token) {
+		return
+	}
+	cur.Apple.Token = nil
+	cur.Apple.PushMagic = ""
+	cur.UpdatedAt = b.now()
+	if err := b.store.UpdateDevice(ctx, cur); err != nil {
+		b.log.Warn("clear push token failed", "device_id", d.ID, "err", err)
+		return
+	}
+	b.audit(ctx, "device.push_token_invalid", "device", d.ID, map[string]string{"platform": string(cur.Platform)})
 }
 
 // wrapInvalid makes sure err matches ErrInvalid (keeps ErrNotImplemented

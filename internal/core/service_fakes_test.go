@@ -53,6 +53,7 @@ type fakeStore struct {
 	audit        []*AuditEvent
 	apiTokens    map[string]*APIToken
 	failCreateCm bool
+	failEnroll   bool // CreateEnrollment fails
 }
 
 func newFakeStore() *fakeStore {
@@ -280,9 +281,25 @@ func (s *fakeStore) ConsumeEnrollmentToken(_ context.Context, id string, at time
 	return nil
 }
 
+func (s *fakeStore) ReleaseEnrollmentToken(_ context.Context, id string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	t, ok := s.tokens[id]
+	if !ok {
+		return nf("token")
+	}
+	if t.Uses > 0 {
+		t.Uses--
+	}
+	return nil
+}
+
 func (s *fakeStore) CreateEnrollment(_ context.Context, e *Enrollment) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.failEnroll {
+		return errors.New("enrollment insert failed")
+	}
 	c := clone(*e)
 	s.enrollments = append(s.enrollments, &c)
 	return nil
@@ -425,6 +442,22 @@ func (s *fakeStore) UpdateCommand(_ context.Context, c *Command) error {
 	return nil
 }
 
+func (s *fakeStore) UpdateCommandIfStatus(_ context.Context, c *Command, from CommandStatus) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	o, ok := s.commands[c.ID]
+	if !ok {
+		return nf("command")
+	}
+	if o.Status != from {
+		return fmt.Errorf("command is %s: %w", o.Status, ErrConflict)
+	}
+	cc := clone(*c)
+	cc.Seq, cc.DeviceID, cc.CreatedAt = o.Seq, o.DeviceID, o.CreatedAt
+	s.commands[c.ID] = &cc
+	return nil
+}
+
 func (s *fakeStore) sortedCommands(deviceID string, statuses []CommandStatus) []Command {
 	var out []Command
 	for _, c := range s.commands {
@@ -447,7 +480,7 @@ func (s *fakeStore) ListCommands(_ context.Context, f CommandFilter) ([]Command,
 	slices.Reverse(all)
 	var out []Command
 	for _, c := range all {
-		if f.Type == "" || c.Type == f.Type {
+		if (f.Type == "" || c.Type == f.Type) && (f.ProfileID == "" || c.ProfileID == f.ProfileID) {
 			out = append(out, c)
 		}
 	}
@@ -735,7 +768,7 @@ func (f *fakePlatform) BuildCommand(cmd *Command, req CommandRequest, profile *P
 		if profile != nil {
 			ident = profile.Identifier
 		}
-		if req.Type == CommandRemoveProfile && ident == "" {
+		if (req.Type == CommandRemoveProfile || req.Type == CommandUnenroll) && ident == "" {
 			ident = req.ProfileIdentifier
 		}
 		cmd.ApplePayload = []byte(fmt.Sprintf("uuid=%s type=%s pin=%s ident=%s", cmd.ID, req.Type, req.PIN, ident))

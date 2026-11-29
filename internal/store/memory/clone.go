@@ -89,6 +89,8 @@ func cloneDevice(d *core.Device) *core.Device {
 		w := *d.Windows
 		n.Windows = &w
 	}
+	n.ReenrollAllowedUntil = utcPtr(d.ReenrollAllowedUntil)
+	n.UnenrollRequestedAt = utcPtr(d.UnenrollRequestedAt)
 	n.EnrolledAt = utcPtr(d.EnrolledAt)
 	n.LastSeenAt = utcPtr(d.LastSeenAt)
 	n.CreatedAt = utc(d.CreatedAt)
@@ -164,6 +166,7 @@ func cloneSnapshot(s *core.InventorySnapshot) *core.InventorySnapshot {
 	n.EthernetMACs = cloneStrings(s.EthernetMACs)
 	n.IsSupervised = clonePBool(s.IsSupervised)
 	n.ActivationLockEnabled = clonePBool(s.ActivationLockEnabled)
+	n.DiskEncryptionEnabled = clonePBool(s.DiskEncryptionEnabled)
 	n.FileVaultEnabled = clonePBool(s.FileVaultEnabled)
 	n.FirewallEnabled = clonePBool(s.FirewallEnabled)
 	n.SystemIntegrityProtectionEnabled = clonePBool(s.SystemIntegrityProtectionEnabled)

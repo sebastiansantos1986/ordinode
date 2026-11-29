@@ -93,7 +93,7 @@ func (s *Store) checkDeviceUnique(d *core.Device) error {
 		if o.ID == d.ID {
 			continue
 		}
-		if o.Platform == d.Platform && strings.EqualFold(o.Identifier, d.Identifier) {
+		if o.Platform == d.Platform && sameIdentifier(d.Platform, o.Identifier, d.Identifier) {
 			return conflict("device (platform, identifier) already exists")
 		}
 		if d.CertFingerprint != "" && o.CertFingerprint == d.CertFingerprint {
@@ -101,6 +101,15 @@ func (s *Store) checkDeviceUnique(d *core.Device) error {
 		}
 	}
 	return nil
+}
+
+// sameIdentifier compares device identifiers: case-insensitively on
+// Windows, exactly elsewhere (matches the Postgres unique indexes).
+func sameIdentifier(p core.Platform, a, b string) bool {
+	if p == core.PlatformWindows {
+		return strings.EqualFold(a, b)
+	}
+	return a == b
 }
 
 func (s *Store) CreateDevice(ctx context.Context, d *core.Device) error {
@@ -142,7 +151,7 @@ func (s *Store) GetDeviceByIdentifier(ctx context.Context, platform core.Platfor
 		if d.Platform != platform {
 			continue
 		}
-		if d.Identifier == identifier || (platform == core.PlatformWindows && strings.EqualFold(d.Identifier, identifier)) {
+		if sameIdentifier(platform, d.Identifier, identifier) {
 			return cloneDevice(d), nil
 		}
 	}
@@ -382,6 +391,22 @@ func (s *Store) ConsumeEnrollmentToken(ctx context.Context, id string, at time.T
 	return nil
 }
 
+func (s *Store) ReleaseEnrollmentToken(ctx context.Context, id string) error {
+	if err := ctxErr(ctx); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	t, ok := s.tokens[id]
+	if !ok {
+		return notFound("enrollment token", id)
+	}
+	if t.Uses > 0 {
+		t.Uses--
+	}
+	return nil
+}
+
 // --- Enrollments -----------------------------------------------------------
 
 func (s *Store) CreateEnrollment(ctx context.Context, e *core.Enrollment) error {
@@ -585,6 +610,29 @@ func (s *Store) UpdateCommand(ctx context.Context, c *core.Command) error {
 	if !ok {
 		return notFound("command", c.ID)
 	}
+	s.replaceCommand(old, c)
+	return nil
+}
+
+func (s *Store) UpdateCommandIfStatus(ctx context.Context, c *core.Command, from core.CommandStatus) error {
+	if err := ctxErr(ctx); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	old, ok := s.commands[c.ID]
+	if !ok {
+		return notFound("command", c.ID)
+	}
+	if old.Status != from {
+		return fmt.Errorf("memory: command %q is %s, not %s: %w", c.ID, old.Status, from, core.ErrConflict)
+	}
+	s.replaceCommand(old, c)
+	return nil
+}
+
+// replaceCommand stores the mutable fields of c over old. Caller holds mu.
+func (s *Store) replaceCommand(old, c *core.Command) {
 	n := cloneCommand(c)
 	n.Seq = old.Seq
 	n.DeviceID = old.DeviceID
@@ -593,7 +641,6 @@ func (s *Store) UpdateCommand(ctx context.Context, c *core.Command) error {
 	n.ProfileID = old.ProfileID
 	n.CreatedAt = old.CreatedAt
 	s.commands[c.ID] = n
-	return nil
 }
 
 func statusIn(st core.CommandStatus, list []core.CommandStatus) bool {
@@ -620,6 +667,9 @@ func (s *Store) ListCommands(ctx context.Context, f core.CommandFilter) ([]core.
 			continue
 		}
 		if f.Type != "" && c.Type != f.Type {
+			continue
+		}
+		if f.ProfileID != "" && c.ProfileID != f.ProfileID {
 			continue
 		}
 		if !statusIn(c.Status, f.Statuses) {

@@ -22,9 +22,15 @@
 ## Decisions and contract observations
 
 - `migrations/0001_init.sql` is unchanged. It matched the Store contract.
-- The unique index `devices (platform, lower(identifier))` makes identifiers
-  case-insensitively unique on **macOS too**. Lookups stay exact on macOS and
-  case-insensitive on Windows, as documented. The memory store does the same.
+- `0002_unenrolling_reenroll.sql` replaces the `devices (platform,
+  lower(identifier))` index by two partial unique indexes: exact
+  `identifier` for macOS, `lower(identifier)` for Windows, matching the
+  lookups. The memory store does the same. It also adds the `unenrolling`
+  status, `reenroll_allowed_until`, `unenroll_requested_at`,
+  `unenroll_reason` and an index for `CommandFilter.ProfileID`.
+- `UpdateCommandIfStatus` is `UPDATE ... WHERE id = $1 AND status = $12`.
+- `mapErr` returns only the sentinel for constraint errors (driver text is
+  logged at debug level) so constraint names never reach API clients.
 - `NextCommands` with an empty `statuses` slice returns every status. This
   matches `CommandFilter.Statuses`; the contract does not say.
 - `NextCommands` is a plain ordered read with no `FOR UPDATE`. The Store API has

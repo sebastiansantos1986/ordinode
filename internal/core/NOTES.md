@@ -37,14 +37,37 @@ helpers), `service_audit.go`, `service_apitoken.go`, `service_enrollment.go`,
 * `Enqueue` with a `profile_id` that does not exist -> `ErrInvalid` (bad
   request body), not `ErrNotFound`. `Enqueue(InstallProfile)` of an assigned
   profile also re-points the assignment (pending, LastCommandID).
-* macOS PIN (DeviceLock/EraseDevice) must be 6 digits when given; ignored on
-  Windows.
+* macOS DeviceLock requires a 6-digit PIN; EraseDevice PIN is optional (6
+  digits when given). Windows: DeviceLock is rejected (no real remote lock),
+  PIN/Message/PhoneNumber must be empty.
 * Audit: Apple Authenticate writes `device.enrolled` (new) or
   `device.reenrolled` (existing) with detail `stage=authenticate`; the first
   TokenUpdate writes `device.enrolled` with `stage=token_update`. Audit write
   failures are logged, not returned.
 * Unenroll/CheckOut also clear Apple push credentials (the MDM profile is
   gone). Assignments are kept, so re-enrollment reinstalls assigned profiles.
+* Admin unenroll of an enrolled device is graceful: queue canceled,
+  CommandUnenroll queued (Apple: ProfileIdentifier =
+  Deps.AppleEnrollmentProfileIdentifier), status `unenrolling`; finished on
+  the command's ack/error, CheckOut/alert, a second Unenroll, or
+  `Services.Sweep` after Deps.UnenrollTimeout (72h). A platform that does not
+  list CommandUnenroll falls back to the immediate unenroll.
+* Takeover protection: re-enrolling a pending/enrolled/unenrolling device
+  bound to another valid (unrevoked, unexpired) certificate is refused
+  (`device.takeover_refused`) unless `AllowReenroll` set
+  Device.ReenrollAllowedUntil (Deps.ReenrollWindow, 24h; cleared on use). The
+  old certificate is revoked on the approved re-enrollment.
+* Enrollment failures after the token use was consumed give the use back
+  (Store.ReleaseEnrollmentToken), delete a just-created device or restore
+  the previous row; WindowsEnroll also revokes the unbound certificate it
+  was given.
+* APNs errors with `TokenInvalid() == true` clear Token/PushMagic
+  (`device.push_token_invalid`); the next TokenUpdate restores push.
+* Command status changes use Store.UpdateCommandIfStatus (compare-and-swap);
+  a result for a command canceled meanwhile is a no-op.
+* Inventory: DiskEncryptionEnabled is the platform-neutral field;
+  FileVaultEnabled is kept as a deprecated alias for macOS only (normalized
+  in ingestResult).
 * Timestamps are truncated to microseconds before being stored.
 
 ## Contract problems found

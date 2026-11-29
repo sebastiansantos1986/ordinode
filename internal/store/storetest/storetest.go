@@ -21,8 +21,9 @@
 //     (enrollments, commands, assignments, inventory snapshots). Certificates
 //     and audit events have no such reference.
 //   - GetDeviceByCertFingerprint("") -> ErrNotFound (empty means "none").
-//   - Device identifiers are unique per platform case-insensitively; lookups
-//     are case-insensitive for Windows and exact for macOS.
+//   - Windows device identifiers are unique and looked up
+//     case-insensitively; macOS identifiers exactly (case-sensitively).
+//   - UpdateCommandIfStatus with a stale `from` -> ErrConflict, row unchanged.
 //   - The Apple sub-struct is returned non-nil iff Platform is macOS and the
 //     Windows sub-struct non-nil iff Platform is Windows; the other is dropped.
 //   - "ordered by X, then ID" means ID ascending as the tie breaker.
@@ -284,30 +285,31 @@ func assignment(profileID, deviceID string, created time.Time) *core.Assignment 
 
 func snapshot(id, deviceID string, collected time.Time) *core.InventorySnapshot {
 	return &core.InventorySnapshot{
-		ID:                id,
-		DeviceID:          deviceID,
-		CommandID:         "cmd-" + id,
-		Source:            core.CommandDeviceInformation,
-		CollectedAt:       collected,
-		DeviceName:        "Mac",
-		SerialNumber:      "C02",
-		Manufacturer:      "Apple",
-		Model:             "Mac14,2",
-		ModelName:         "MacBook Air",
-		OSName:            "macOS",
-		OSVersion:         "14.4",
-		BuildVersion:      "23E214",
-		StorageTotalBytes: 500_000_000_000,
-		StorageFreeBytes:  123_000_000_000,
-		MemoryBytes:       16 << 30,
-		WiFiMAC:           "aa:bb:cc:dd:ee:ff",
-		BluetoothMAC:      "aa:bb:cc:dd:ee:00",
-		EthernetMACs:      []string{"11:22:33:44:55:66"},
-		IsSupervised:      pbool(false),
-		FileVaultEnabled:  pbool(true),
-		InstalledApps:     []core.InstalledApp{{Name: "Safari", Identifier: "com.apple.Safari", Version: "17.4", ShortVersion: "17.4", SizeBytes: 1234}},
-		Profiles:          []core.InstalledProfile{{Identifier: "com.example.p", DisplayName: "P", UUID: "u", Version: 1, IsManaged: true}},
-		Extra:             map[string]string{"IMEI": "", "Key": "Value"},
+		ID:                    id,
+		DeviceID:              deviceID,
+		CommandID:             "cmd-" + id,
+		Source:                core.CommandDeviceInformation,
+		CollectedAt:           collected,
+		DeviceName:            "Mac",
+		SerialNumber:          "C02",
+		Manufacturer:          "Apple",
+		Model:                 "Mac14,2",
+		ModelName:             "MacBook Air",
+		OSName:                "macOS",
+		OSVersion:             "14.4",
+		BuildVersion:          "23E214",
+		StorageTotalBytes:     500_000_000_000,
+		StorageFreeBytes:      123_000_000_000,
+		MemoryBytes:           16 << 30,
+		WiFiMAC:               "aa:bb:cc:dd:ee:ff",
+		BluetoothMAC:          "aa:bb:cc:dd:ee:00",
+		EthernetMACs:          []string{"11:22:33:44:55:66"},
+		IsSupervised:          pbool(false),
+		FileVaultEnabled:      pbool(true),
+		DiskEncryptionEnabled: pbool(true),
+		InstalledApps:         []core.InstalledApp{{Name: "Safari", Identifier: "com.apple.Safari", Version: "17.4", ShortVersion: "17.4", SizeBytes: 1234}},
+		Profiles:              []core.InstalledProfile{{Identifier: "com.example.p", DisplayName: "P", UUID: "u", Version: 1, IsManaged: true}},
+		Extra:                 map[string]string{"IMEI": "", "Key": "Value"},
 	}
 }
 

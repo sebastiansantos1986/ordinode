@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"strings"
+	"time"
 )
 
 type deviceService struct{ *base }
@@ -19,9 +21,7 @@ func (s *deviceService) List(ctx context.Context, f DeviceFilter) ([]Device, err
 	if f.Platform != "" && !f.Platform.Valid() {
 		return nil, fmt.Errorf("device: unknown platform %q: %w", f.Platform, ErrInvalid)
 	}
-	switch f.Status {
-	case "", DeviceStatusPending, DeviceStatusEnrolled, DeviceStatusUnenrolled:
-	default:
+	if f.Status != "" && !f.Status.Valid() {
 		return nil, fmt.Errorf("device: unknown status %q: %w", f.Status, ErrInvalid)
 	}
 	f.Page = f.Page.Normalize()
@@ -109,22 +109,80 @@ func (s *deviceService) Identify(ctx context.Context, platform Platform, fingerp
 // Unenroll implements DeviceService.
 func (s *deviceService) Unenroll(ctx context.Context, id string, reason string) error {
 	unlock := s.locks.lock(deviceLockKey(id))
-	defer unlock()
 	dev, err := s.store.GetDevice(ctx, id)
+	if err != nil {
+		unlock()
+		return err
+	}
+	notifyDev, err := s.unenrollLocked(ctx, dev, reason)
+	unlock()
 	if err != nil {
 		return err
 	}
-	return s.unenrollLocked(ctx, dev, reason)
+	s.notify(ctx, notifyDev)
+	return nil
 }
 
 // unenrollLocked does the work of Unenroll. Caller holds the device lock.
-func (b *base) unenrollLocked(ctx context.Context, dev *Device, reason string) error {
+// When it starts a graceful unenroll (CommandUnenroll queued) it returns the
+// device, which the caller must notify after releasing the lock.
+func (b *base) unenrollLocked(ctx context.Context, dev *Device, reason string) (*Device, error) {
 	if reason == "" {
-		reason = "unenrolled"
+		reason = UnenrollReasonAdmin
+	}
+	deviceReported := reason == UnenrollReasonCheckout || reason == UnenrollReasonAlert
+	if deviceReported || dev.Status != DeviceStatusEnrolled || !supports(b.platforms[dev.Platform], CommandUnenroll) {
+		return nil, b.finishUnenrollLocked(ctx, dev, reason)
+	}
+	// Graceful: tell the device to remove management (and with it every
+	// managed profile/setting) before forgetting it.
+	if err := b.cancelDeliverable(ctx, dev.ID, "unenrolling"); err != nil {
+		return nil, err
+	}
+	cmd, err := b.buildAndStore(ctx, dev, b.unenrollRequest(dev), nil)
+	if err != nil {
+		b.log.Warn("unenroll command not queued; unenrolling without it", "device_id", dev.ID, "err", err)
+		return nil, b.finishUnenrollLocked(ctx, dev, reason)
+	}
+	now := b.now()
+	prev := dev.Status
+	dev.Status = DeviceStatusUnenrolling
+	dev.UnenrollRequestedAt = timePtr(now)
+	dev.UnenrollReason = reason
+	dev.UpdatedAt = now
+	if err := b.store.UpdateDevice(ctx, dev); err != nil {
+		if cerr := b.cancelCommand(ctx, cmd, "unenroll failed"); cerr != nil {
+			b.log.Warn("unenroll command not canceled", "command_id", cmd.ID, "err", cerr)
+		}
+		return nil, fmt.Errorf("device: unenroll: %w", err)
+	}
+	b.audit(ctx, "device.unenrolling", "device", dev.ID, map[string]string{
+		"reason": reason, "previous_status": string(prev), "command_id": cmd.ID,
+	})
+	return dev, nil
+}
+
+// unenrollRequest is the CommandUnenroll request for dev.
+func (b *base) unenrollRequest(dev *Device) CommandRequest {
+	req := CommandRequest{Type: CommandUnenroll}
+	if dev.Platform == PlatformMacOS {
+		req.ProfileIdentifier = b.appleProfileIdentifier
+	}
+	return req
+}
+
+// finishUnenrollLocked marks the device unenrolled, ends its enrollment,
+// cancels its queue and revokes its certificates. Caller holds the device
+// lock.
+func (b *base) finishUnenrollLocked(ctx context.Context, dev *Device, reason string) error {
+	if reason == "" {
+		reason = UnenrollReasonAdmin
 	}
 	now := b.now()
 	prev := dev.Status
 	dev.Status = DeviceStatusUnenrolled
+	dev.UnenrollRequestedAt, dev.UnenrollReason = nil, ""
+	dev.ReenrollAllowedUntil = nil
 	dev.UpdatedAt = now
 	if dev.Apple != nil {
 		// The push credentials die with the MDM profile.
@@ -147,6 +205,156 @@ func (b *base) unenrollLocked(ctx context.Context, dev *Device, reason string) e
 	b.audit(ctx, "device.unenrolled", "device", dev.ID, map[string]string{
 		"reason": reason, "previous_status": string(prev),
 	})
+	return nil
+}
+
+// finishUnenrollAfterCommand completes a graceful unenroll once its
+// CommandUnenroll got an answer. Caller holds the device lock.
+func (b *base) finishUnenrollAfterCommand(ctx context.Context, c *Command) {
+	dev, err := b.store.GetDevice(ctx, c.DeviceID)
+	if err != nil {
+		b.log.Warn("unenroll: device lookup failed", "device_id", c.DeviceID, "err", err)
+		return
+	}
+	if dev.Status != DeviceStatusUnenrolling {
+		return
+	}
+	reason := dev.UnenrollReason
+	if err := b.finishUnenrollLocked(ctx, dev, reason); err != nil {
+		b.log.Warn("unenroll not finished", "device_id", dev.ID, "err", err)
+	}
+}
+
+// Sweep implements Sweeper.
+func (s *deviceService) Sweep(ctx context.Context, now time.Time) error {
+	cutoff := now.Add(-s.unenrollTimeout)
+	var due []string
+	for off := 0; ; off += MaxPageLimit {
+		devs, err := s.store.ListDevices(ctx, DeviceFilter{Status: DeviceStatusUnenrolling, Page: Page{Limit: MaxPageLimit, Offset: off}})
+		if err != nil {
+			return fmt.Errorf("device: sweep: %w", err)
+		}
+		for _, d := range devs {
+			if d.UnenrollRequestedAt == nil || !d.UnenrollRequestedAt.After(cutoff) {
+				due = append(due, d.ID)
+			}
+		}
+		if len(devs) < MaxPageLimit {
+			break
+		}
+	}
+	var errs []error
+	for _, id := range due {
+		if err := s.sweepOne(ctx, id, cutoff); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
+}
+
+func (s *deviceService) sweepOne(ctx context.Context, id string, cutoff time.Time) error {
+	unlock := s.locks.lock(deviceLockKey(id))
+	defer unlock()
+	dev, err := s.store.GetDevice(ctx, id)
+	if err != nil {
+		if errors.Is(err, ErrNotFound) {
+			return nil
+		}
+		return fmt.Errorf("device: sweep %s: %w", id, err)
+	}
+	if dev.Status != DeviceStatusUnenrolling || (dev.UnenrollRequestedAt != nil && dev.UnenrollRequestedAt.After(cutoff)) {
+		return nil
+	}
+	s.log.Info("unenroll timed out without an answer from the device; finishing it", "device_id", id)
+	reason := dev.UnenrollReason
+	if reason == "" {
+		reason = UnenrollReasonAdmin
+	}
+	return s.finishUnenrollLocked(ctx, dev, reason+"_timeout")
+}
+
+// AllowReenroll implements ReenrollApprover.
+func (s *deviceService) AllowReenroll(ctx context.Context, deviceID string) (*Device, error) {
+	unlock := s.locks.lock(deviceLockKey(deviceID))
+	defer unlock()
+	dev, err := s.store.GetDevice(ctx, deviceID)
+	if err != nil {
+		return nil, err
+	}
+	now := s.now()
+	until := now.Add(s.reenrollWindow)
+	dev.ReenrollAllowedUntil = &until
+	dev.UpdatedAt = now
+	if err := s.store.UpdateDevice(ctx, dev); err != nil {
+		return nil, fmt.Errorf("device: allow re-enroll: %w", err)
+	}
+	s.audit(ctx, "device.reenroll_allowed", "device", dev.ID, map[string]string{
+		"platform": string(dev.Platform), "until": until.Format(time.RFC3339),
+	})
+	return dev, nil
+}
+
+// UpdateWindowsDevInfo implements WindowsDevInfoUpdater.
+func (s *deviceService) UpdateWindowsDevInfo(ctx context.Context, deviceID string, info map[string]string) error {
+	if len(info) == 0 {
+		return nil
+	}
+	unlock := s.locks.lock(deviceLockKey(deviceID))
+	defer unlock()
+	dev, err := s.store.GetDevice(ctx, deviceID)
+	if err != nil {
+		return err
+	}
+	if dev.Platform != PlatformWindows {
+		return fmt.Errorf("device: %s is not a Windows device: %w", deviceID, ErrInvalid)
+	}
+	extra := make(map[string]string, len(info))
+	node := map[string]string{}
+	for k, v := range info {
+		k = strings.TrimSpace(k)
+		if k == "" {
+			continue
+		}
+		name := k
+		if i := strings.LastIndex(k, "/"); i >= 0 {
+			name = k[i+1:]
+		} else {
+			k = "./DevInfo/" + k
+		}
+		extra[k] = v
+		node[name] = v
+	}
+	// Skip identical repeats (DevInfo is sent at the start of every session).
+	if last, err := s.store.ListInventorySnapshots(ctx, deviceID, Page{Limit: 20}); err == nil {
+		for _, sn := range last {
+			if sn.CommandID == "" && sn.Source == CommandDeviceInformation && maps.Equal(sn.Extra, extra) {
+				return nil
+			}
+			if sn.CommandID == "" && sn.Source == CommandDeviceInformation {
+				break
+			}
+		}
+	}
+	now := s.now()
+	snap := &InventorySnapshot{
+		ID:           s.newID(),
+		DeviceID:     deviceID,
+		Source:       CommandDeviceInformation,
+		CollectedAt:  now,
+		Manufacturer: node["Man"],
+		Model:        node["Mod"],
+		Extra:        extra,
+	}
+	if err := s.store.AddInventorySnapshot(ctx, snap); err != nil {
+		return fmt.Errorf("device: devinfo snapshot: %w", err)
+	}
+	if m := node["Mod"]; m != "" && dev.Model != m {
+		dev.Model = m
+		dev.UpdatedAt = now
+		if err := s.store.UpdateDevice(ctx, dev); err != nil {
+			return fmt.Errorf("device: devinfo update: %w", err)
+		}
+	}
 	return nil
 }
 

@@ -16,12 +16,19 @@ var deviceCols = []string{
 	"apple_udid", "apple_enrollment_id", "apple_topic", "apple_product_name", "apple_build_version",
 	"apple_token", "apple_push_magic", "apple_unlock_token", "apple_awaiting_configuration", "apple_token_updated_at",
 	"windows_hw_dev_id", "windows_enrollment_type", "windows_device_type", "windows_os_edition", "windows_enrolled_user",
+	"reenroll_allowed_until", "unenroll_requested_at", "unenroll_reason", // 0002
 	"enrolled_at", "last_seen_at", "created_at", "updated_at",
 }
 
+// Positions in deviceCols / deviceArgs.
+var (
+	deviceCreatedAtIdx = len(deviceCols) - 2
+	deviceUpdatedAtIdx = len(deviceCols) - 1
+)
+
 // deviceUpdateCols are the columns UpdateDevice replaces (all but id,
-// platform and created_at).
-var deviceUpdateCols = deviceCols[2:27]
+// platform and created_at; updated_at is appended last).
+var deviceUpdateCols = deviceCols[2:deviceCreatedAtIdx]
 
 var (
 	sqlInsertDevice = insertSQL("devices", deviceCols)
@@ -58,6 +65,7 @@ func deviceArgs(d *core.Device) []any {
 		a.UDID, a.EnrollmentID, a.Topic, a.ProductName, a.BuildVersion,
 		nullBytes(a.Token), a.PushMagic, nullBytes(a.UnlockToken), a.AwaitingConfiguration, nullTS(a.TokenUpdatedAt),
 		w.HWDevID, w.EnrollmentType, w.DeviceType, w.OSEdition, w.EnrolledUser,
+		nullTS(d.ReenrollAllowedUntil), nullTS(d.UnenrollRequestedAt), d.UnenrollReason,
 		nullTS(d.EnrolledAt), nullTS(d.LastSeenAt), ts(d.CreatedAt), ts(d.UpdatedAt),
 	}
 }
@@ -71,6 +79,7 @@ func scanDevice(r rowScanner) (*core.Device, error) {
 		a                          core.AppleDeviceState
 		w                          core.WindowsDeviceState
 		tokUpd, enrolled, lastSeen sql.NullTime
+		reenroll, unenrollReq      sql.NullTime
 	)
 	err := r.Scan(
 		&d.ID, &platform, &status, &d.Identifier, &d.SerialNumber, &d.DeviceName, &d.Model, &d.OSVersion,
@@ -78,6 +87,7 @@ func scanDevice(r rowScanner) (*core.Device, error) {
 		&a.UDID, &a.EnrollmentID, &a.Topic, &a.ProductName, &a.BuildVersion,
 		&a.Token, &a.PushMagic, &a.UnlockToken, &a.AwaitingConfiguration, &tokUpd,
 		&w.HWDevID, &w.EnrollmentType, &w.DeviceType, &w.OSEdition, &w.EnrolledUser,
+		&reenroll, &unenrollReq, &d.UnenrollReason,
 		&enrolled, &lastSeen, &d.CreatedAt, &d.UpdatedAt,
 	)
 	if err != nil {
@@ -85,6 +95,8 @@ func scanDevice(r rowScanner) (*core.Device, error) {
 	}
 	d.Platform = core.Platform(platform)
 	d.Status = core.DeviceStatus(status)
+	d.ReenrollAllowedUntil = timePtr(reenroll)
+	d.UnenrollRequestedAt = timePtr(unenrollReq)
 	d.EnrolledAt = timePtr(enrolled)
 	d.LastSeenAt = timePtr(lastSeen)
 	d.CreatedAt = d.CreatedAt.UTC()
@@ -118,9 +130,10 @@ func (s *Store) GetDevice(ctx context.Context, id string) (*core.Device, error) 
 
 func (s *Store) GetDeviceByIdentifier(ctx context.Context, platform core.Platform, identifier string) (*core.Device, error) {
 	if platform == core.PlatformWindows {
-		// Matches the unique index devices (platform, lower(identifier)).
+		// Matches the unique index devices_windows_identifier_key (lower(identifier)).
 		return s.getDevice(ctx, "get device by identifier", "platform = $1 AND lower(identifier) = lower($2)", string(platform), identifier)
 	}
+	// Exact, like devices_macos_identifier_key.
 	return s.getDevice(ctx, "get device by identifier", "platform = $1 AND identifier = $2", string(platform), identifier)
 }
 
@@ -146,8 +159,8 @@ func (s *Store) UpdateDevice(ctx context.Context, d *core.Device) error {
 	n := *d
 	n.Platform = core.Platform(platform)
 	all := deviceArgs(&n)
-	args := append([]any{d.ID}, all[2:27]...)
-	args = append(args, all[28]) // updated_at
+	args := append([]any{d.ID}, all[2:deviceCreatedAtIdx]...)
+	args = append(args, all[deviceUpdatedAtIdx])
 	res, err := tx.ExecContext(ctx, sqlUpdateDevice, args...)
 	if err != nil {
 		return mapErr(err, "update device")

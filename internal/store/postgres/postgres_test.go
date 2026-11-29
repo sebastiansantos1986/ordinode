@@ -128,8 +128,8 @@ func TestMapErr(t *testing.T) {
 		if !errors.Is(got, c.want) {
 			t.Errorf("mapErr(%v) = %v, want %v", c.in, got, c.want)
 		}
-		if c.in != sql.ErrNoRows && !errors.Is(got, c.in) {
-			t.Errorf("mapErr(%v) lost the cause", c.in)
+		if strings.Contains(got.Error(), "pg error") {
+			t.Errorf("mapErr(%v) = %q exposes the driver message", c.in, got)
 		}
 	}
 	other := errors.New("boom")
@@ -244,7 +244,7 @@ func TestSQLBuilders(t *testing.T) {
 	if got != want || len(w.args) != 7 {
 		t.Fatalf("got %q (%d args)", got, len(w.args))
 	}
-	if !strings.Contains(sqlUpdateDevice, "updated_at = $27 WHERE id = $1") || strings.Contains(sqlUpdateDevice, "created_at") || strings.Contains(sqlUpdateDevice, "platform =") {
+	if !strings.Contains(sqlUpdateDevice, "updated_at = $30 WHERE id = $1") || strings.Contains(sqlUpdateDevice, "created_at") || strings.Contains(sqlUpdateDevice, "platform =") {
 		t.Fatal(sqlUpdateDevice)
 	}
 	if strings.Contains(sqlInsertCommand, "seq,") || !strings.HasSuffix(sqlInsertCommand, "RETURNING seq") {
