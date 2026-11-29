@@ -1,4 +1,4 @@
-package main
+package server
 
 import (
 	"bytes"
@@ -62,7 +62,7 @@ func buildHandler(a app) (http.Handler, error) {
 			}
 			return t.ID, nil
 		}),
-		Log: a.log.With("component", "scep"),
+		Log: a.log, // the package adds component=scep
 	})
 	if err != nil {
 		return nil, fmt.Errorf("scep: %w", err)
@@ -74,7 +74,7 @@ func buildHandler(a app) (http.Handler, error) {
 		Devices: a.svcs.Devices, Enrollments: a.svcs.Enrollments, Commands: a.svcs.Commands,
 		CA: a.ca, ClientCerts: certs, ServerURL: cfg.ServerURL, Topic: a.topic,
 		Organization: cfg.OrgName, SignProfiles: cfg.SignProfiles && a.signer == nil, IncludeRootCA: true,
-		Log: a.log.With("component", "apple"),
+		Log: a.log, // the package adds component=apple-mdm
 	})
 	if err != nil {
 		return nil, fmt.Errorf("apple mdm: %w", err)
@@ -93,7 +93,7 @@ func buildHandler(a app) (http.Handler, error) {
 	winEnroll, err := enroll.New(enroll.Config{
 		Enrollments: a.svcs.Enrollments, CA: a.ca, ServerURL: cfg.ServerURL,
 		ProviderID: cfg.WindowsProviderID, Organization: cfg.OrgName,
-		PollIntervalMinutes: cfg.WindowsPollMinutes, Log: a.log.With("component", "windows-enroll"),
+		PollIntervalMinutes: cfg.WindowsPollMinutes, Log: a.log, // the package adds component
 	})
 	if err != nil {
 		return nil, fmt.Errorf("windows enrollment: %w", err)
@@ -102,7 +102,7 @@ func buildHandler(a app) (http.Handler, error) {
 
 	omaSrv, err := omadm.New(omadm.Config{
 		Devices: a.svcs.Devices, Commands: a.svcs.Commands, CA: a.ca,
-		ClientCerts: certs, ServerURL: cfg.ServerURL, Log: a.log.With("component", "omadm"),
+		ClientCerts: certs, ServerURL: cfg.ServerURL, Log: a.log, // the package adds component=omadm
 	})
 	if err != nil {
 		return nil, fmt.Errorf("windows omadm: %w", err)

@@ -1,0 +1,201 @@
+package e2e
+
+import (
+	"io/fs"
+	"net/http"
+	"regexp"
+	"sort"
+	"strings"
+	"testing"
+
+	"mdm/internal/core"
+	"mdm/web"
+)
+
+// uiCall is one API call site found in app.js.
+type uiCall struct {
+	Method string
+	Path   string // with {param} placeholders for dynamic segments
+}
+
+var (
+	// api('METHOD', <path expr>  |  get(<path expr>
+	reCall = regexp.MustCompile(`(?:\bapi\(\s*'([A-Z]+)'\s*,\s*|\bget\(\s*)('[^']*'(?:\s*\+\s*(?:enc\([^()]*\)|[A-Za-z_][\w.]*|'[^']*'))*)`)
+	rePart = regexp.MustCompile(`'[^']*'|enc\([^()]*\)|[A-Za-z_][\w.]*`)
+)
+
+// uiAPICalls extracts every API call from app.js. Dynamic parts become
+// {param}.
+func uiAPICalls(t *testing.T, js string) []uiCall {
+	seen := map[uiCall]bool{}
+	var out []uiCall
+	for _, m := range reCall.FindAllStringSubmatch(js, -1) {
+		method := m[1]
+		if method == "" {
+			method = "GET"
+		}
+		var b strings.Builder
+		for _, p := range rePart.FindAllString(m[2], -1) {
+			if strings.HasPrefix(p, "'") {
+				b.WriteString(strings.Trim(p, "'"))
+			} else {
+				b.WriteString("{param}")
+			}
+		}
+		c := uiCall{Method: method, Path: b.String()}
+		if !strings.HasPrefix(c.Path, "/") {
+			continue // get('name') of URL/hash parameters, not an API call
+		}
+		if !seen[c] {
+			seen[c] = true
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+func TestUI(t *testing.T) {
+	e := newEnv(t)
+
+	// Static assets.
+	st, hdr, body := e.do(e.client, "GET", e.baseURL+"/ui/", "", nil, nil)
+	if st != 200 || !strings.Contains(strings.ToLower(string(body)), "<!doctype html>") {
+		t.Fatalf("/ui/: %d", st)
+	}
+	if !strings.Contains(hdr.Get("Content-Security-Policy"), "default-src 'self'") {
+		t.Errorf("CSP %q", hdr.Get("Content-Security-Policy"))
+	}
+	for _, asset := range []struct{ path, ctype string }{
+		{"app.js", "javascript"}, {"style.css", "text/css"}, {"favicon.svg", "image/svg+xml"},
+	} {
+		if !strings.Contains(string(body), asset.path) {
+			t.Errorf("index.html does not reference %s", asset.path)
+		}
+		st, hdr, _ := e.do(e.client, "GET", e.baseURL+"/ui/"+asset.path, "", nil, nil)
+		if st != 200 || !strings.Contains(hdr.Get("Content-Type"), asset.ctype) {
+			t.Errorf("/ui/%s: %d %q", asset.path, st, hdr.Get("Content-Type"))
+		}
+	}
+	jsBytes, err := fs.ReadFile(web.FS(), "app.js")
+	if err != nil {
+		jsBytes, err = fs.ReadFile(web.FS(), "static/app.js")
+	}
+	must(t, err)
+	st, _, served := e.do(e.client, "GET", e.baseURL+"/ui/app.js", "", nil, nil)
+	if st != 200 || string(served) != string(jsBytes) {
+		t.Fatalf("served app.js differs from the embedded one")
+	}
+	js := string(jsBytes)
+	if !strings.Contains(js, "'api/v1'") && !strings.Contains(js, "api/v1") {
+		t.Fatal("app.js does not use /api/v1")
+	}
+
+	calls := uiAPICalls(t, js)
+	t.Logf("app.js API calls: %v", calls)
+	if len(calls) < 20 {
+		t.Fatalf("only %d API calls found in app.js: %v", len(calls), calls)
+	}
+
+	// Real entities so that every {param} resolves to something that exists.
+	_, md := enrollMac(t, e)
+	_, wd := enrollWindows(t, e)
+	var prof core.Profile
+	e.mustAPI(201, "POST", "/profiles", core.ProfileInput{Name: "UI test", Platform: core.PlatformWindows,
+		WindowsItems: []core.ProfileItem{{LocURI: "./Device/Vendor/MSFT/Policy/Config/Browser/AllowCookies", Format: "int", Data: "0"}}}, &prof)
+	var cmds list[core.Command]
+	e.mustAPI(200, "GET", "/commands?limit=1", nil, &cmds)
+	if len(cmds.Items) == 0 {
+		t.Fatal("no commands")
+	}
+	tok := e.createToken(core.PlatformWindows, 0)
+	var apiTok struct {
+		Token core.APIToken `json:"token"`
+	}
+	e.mustAPI(201, "POST", "/api-tokens", map[string]any{"name": "ui", "expires_at": nil}, &apiTok)
+
+	// Resolve placeholders by the preceding collection name.
+	ids := map[string]string{
+		"devices": wd.ID, "profiles": prof.ID, "commands": cmds.Items[0].ID,
+		"enrollment-tokens": tok.Token.ID, "api-tokens": apiTok.Token.ID, "assignments": wd.ID,
+	}
+	resolve := func(p string) string {
+		segs := strings.Split(p, "/")
+		for i, s := range segs {
+			if s == "{param}" && i > 0 {
+				id, ok := ids[segs[i-1]]
+				if !ok {
+					t.Errorf("cannot resolve parameter in %s", p)
+				}
+				segs[i] = id
+			}
+		}
+		return strings.Join(segs, "/")
+	}
+	// Plausible bodies (the UI's own shapes).
+	bodies := map[string]any{
+		"POST /devices/{param}/commands": map[string]any{"type": "DeviceInformation"},
+		"POST /profiles": map[string]any{"name": "UI new", "description": "", "platform": "windows",
+			"windows_items": []any{map[string]any{"loc_uri": "./Device/Vendor/MSFT/Policy/Config/Browser/AllowCookies", "format": "int", "data": "1"}}},
+		"PUT /profiles/{param}": map[string]any{"name": "UI test", "description": "x",
+			"windows_items": []any{map[string]any{"loc_uri": "./Device/Vendor/MSFT/Policy/Config/Browser/AllowCookies", "format": "int", "data": "2"}}},
+		"POST /enrollment-tokens": map[string]any{"description": "ui", "platform": "macos", "max_uses": 0},
+		"POST /api-tokens":        map[string]any{"name": "ui2", "expires_at": nil},
+	}
+	// Destructive calls last, deletes of the device very last.
+	sort.SliceStable(calls, func(i, j int) bool { return rank(calls[i]) < rank(calls[j]) })
+	_ = md
+	for _, c := range calls {
+		key := c.Method + " " + c.Path
+		path := resolve(c.Path)
+		var st int
+		var b []byte
+		if body, ok := bodies[key]; ok {
+			st, b = e.api(c.Method, path, body, nil)
+		} else if c.Method == "POST" || c.Method == "PUT" {
+			// The UI sends these without a body.
+			st, _, b = e.do(e.client, c.Method, e.baseURL+"/api/v1"+path, "", nil,
+				http.Header{"Authorization": {"Bearer " + adminToken}, "Accept": {"application/json"}})
+		} else {
+			st, b = e.api(c.Method, path, nil, nil)
+		}
+		if st == 404 || st == 405 || st >= 500 || st == 400 || st == 415 {
+			t.Errorf("UI call %s (%s): %d %s", key, path, st, b)
+		}
+		// The query parameters the UI uses are accepted too.
+		if c.Method == "GET" {
+			for _, q := range uiQueries[c.Path] {
+				if st, b := e.api("GET", path+"?"+q, nil, nil); st != 200 {
+					t.Errorf("UI query %s?%s: %d %s", c.Path, q, st, b)
+				}
+			}
+		}
+	}
+}
+
+// Query strings the UI builds (see qs() calls in app.js).
+var uiQueries = map[string][]string{
+	"/commands":                  {"status=queued&status=sent&status=notnow&limit=500", "status=acknowledged&type=DeviceLock&limit=50&offset=50"},
+	"/devices":                   {"platform=windows&search=DESKTOP&limit=50", "limit=500", "platform=macos&limit=50&offset=50"},
+	"/devices/{param}/inventory": {"limit=25"},
+	"/devices/{param}/commands":  {"limit=50"},
+	"/profiles":                  {"platform=windows&limit=500"},
+	"/audit":                     {"action=command.queued&limit=500", "target_type=device&actor=api:bootstrap&limit=100&offset=100"},
+	"/enrollment-tokens":         {"limit=500"},
+	"/api-tokens":                {"limit=500"},
+}
+
+func rank(c uiCall) int {
+	switch {
+	case c.Method == "DELETE" && c.Path == "/devices/{param}":
+		return 5
+	case c.Method == "POST" && strings.HasSuffix(c.Path, "/unenroll"):
+		return 4
+	case c.Method == "DELETE" && strings.Count(c.Path, "/") == 2:
+		return 3 // parent deletes after sub-resource deletes
+	case c.Method == "DELETE":
+		return 2
+	case c.Method != "GET":
+		return 1
+	}
+	return 0
+}

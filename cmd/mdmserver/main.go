@@ -12,8 +12,6 @@ package main
 
 import (
 	"context"
-	"crypto/tls"
-	"crypto/x509"
 	"errors"
 	"flag"
 	"fmt"
@@ -27,14 +25,9 @@ import (
 	"syscall"
 	"time"
 
-	"mdm/internal/apple/apns"
-	"mdm/internal/apple/commands"
 	"mdm/internal/config"
 	"mdm/internal/core"
-	"mdm/internal/pki"
-	"mdm/internal/store/memory"
-	"mdm/internal/store/postgres"
-	"mdm/internal/windows/omadm"
+	"mdm/internal/server"
 )
 
 // version is set with -ldflags "-X main.version=...".
@@ -80,56 +73,16 @@ func run(ctx context.Context, args []string, getenv func(string) string, stdout,
 	log.Info("starting mdmserver", "version", version, "config", cfg)
 	warnConfig(cfg, log)
 
-	store, err := openStore(ctx, cfg)
+	app, err := server.New(ctx, cfg, server.Options{Log: log, Version: version})
 	if err != nil {
 		return err
 	}
 	defer func() {
-		if err := store.Close(); err != nil && !errors.Is(err, core.ErrNotImplemented) {
+		if err := app.Close(); err != nil {
 			log.Warn("closing store", "err", err)
 		}
 	}()
-
-	ca, err := pki.LoadOrCreate(pki.Config{Dir: cfg.CADir, Organization: cfg.OrgName}, store)
-	if err != nil {
-		return fmt.Errorf("certificate authority (%s): %w", cfg.CADir, err)
-	}
-
-	topic, notifiers, err := setupAPNs(cfg, log)
-	if err != nil {
-		return err
-	}
-
-	svcs, err := core.NewServices(core.Deps{
-		Store: store,
-		Log:   log,
-		Platforms: map[core.Platform]core.PlatformCommands{
-			core.PlatformMacOS:   commands.NewPlatform(),
-			core.PlatformWindows: omadm.NewPlatform(),
-		},
-		Notifiers: notifiers,
-	})
-	if err != nil {
-		return fmt.Errorf("services: %w", err)
-	}
-
-	signer, err := loadProfileSigner(cfg)
-	if err != nil {
-		return err
-	}
-
-	handler, err := buildHandler(app{
-		cfg: cfg, log: log, store: store, ca: ca, svcs: svcs,
-		topic: topic, signer: signer, version: version,
-	})
-	if err != nil {
-		return err
-	}
-
-	tlsCfg, err := serverTLSConfig(ctx, cfg, ca)
-	if err != nil {
-		return err
-	}
+	handler, tlsCfg := app.Handler, app.TLSConfig
 
 	srv := &http.Server{
 		Addr:              cfg.ListenAddr,
@@ -214,90 +167,4 @@ func warnConfig(cfg *config.Config, log *slog.Logger) {
 	case config.ClientCertHeader:
 		log.Info("trusting client certificates from proxy header; the server must only be reachable through that proxy", "header", cfg.ClientCertHeader)
 	}
-}
-
-// errPostgresNotCompiled is returned when store=postgres in a binary built
-// without the "postgres" build tag.
-var errPostgresNotCompiled = errors.New(`store "postgres" is not available in this binary: ` +
-	`build with -tags postgres after "go get github.com/jackc/pgx/v5" (see "make build-postgres")`)
-
-func openStore(ctx context.Context, cfg *config.Config) (core.Store, error) {
-	switch cfg.Store {
-	case config.StorePostgres:
-		octx, cancel := context.WithTimeout(ctx, 30*time.Second)
-		defer cancel()
-		pg, err := postgres.Open(octx, cfg.PostgresDSN)
-		if errors.Is(err, postgres.ErrDriverMissing) {
-			return nil, errPostgresNotCompiled
-		}
-		if err != nil {
-			return nil, fmt.Errorf("postgres store: %w", err)
-		}
-		return pg, nil
-	case config.StoreMemory, "":
-		return memory.New(), nil
-	}
-	return nil, fmt.Errorf("unknown store %q", cfg.Store)
-}
-
-func setupAPNs(cfg *config.Config, log *slog.Logger) (string, map[core.Platform]core.Notifier, error) {
-	notifiers := map[core.Platform]core.Notifier{}
-	if cfg.APNsCert == "" {
-		return "", notifiers, nil
-	}
-	pushCert, err := tls.LoadX509KeyPair(cfg.APNsCert, cfg.APNsKey)
-	if err != nil {
-		return "", nil, fmt.Errorf("apns push certificate: %w", err)
-	}
-	leaf, err := x509.ParseCertificate(pushCert.Certificate[0])
-	if err != nil {
-		return "", nil, fmt.Errorf("apns push certificate: %w", err)
-	}
-	if time.Now().After(leaf.NotAfter) {
-		log.Warn("APNs push certificate has expired; renew it at identity.apple.com", "not_after", leaf.NotAfter)
-	}
-	topic, err := apns.TopicFromCertificate(leaf)
-	if err != nil {
-		return "", nil, fmt.Errorf("apns push certificate topic: %w", err)
-	}
-	ccfg := apns.ClientConfig{Certificate: pushCert}
-	if cfg.APNsSandbox {
-		ccfg.BaseURL = apns.DevelopmentURL
-	}
-	client, err := apns.NewClient(ccfg)
-	if err != nil {
-		return "", nil, fmt.Errorf("apns client: %w", err)
-	}
-	notifiers[core.PlatformMacOS] = apns.NewNotifier(client)
-	log.Info("APNs configured", "topic", topic, "sandbox", cfg.APNsSandbox, "expires", leaf.NotAfter)
-	return topic, notifiers, nil
-}
-
-// serverTLSConfig returns nil when TLS is served by a proxy.
-func serverTLSConfig(ctx context.Context, cfg *config.Config, ca pki.CA) (*tls.Config, error) {
-	if !cfg.TLSEnabled() {
-		return nil, nil
-	}
-	tc := &tls.Config{MinVersion: tls.VersionTLS12}
-	if cfg.ClientCertMode == config.ClientCertTLS {
-		// Windows OMA-DM presents its device cert; it is verified in the
-		// handler with pki.CA.Verify, not by crypto/tls.
-		tc.ClientAuth = tls.RequestClientCert
-	}
-	switch {
-	case cfg.TLSCert != "":
-		cert, err := tls.LoadX509KeyPair(cfg.TLSCert, cfg.TLSKey)
-		if err != nil {
-			return nil, fmt.Errorf("tls certificate: %w", err)
-		}
-		tc.Certificates = []tls.Certificate{cert}
-	case cfg.TLSAuto:
-		host := cfg.ServerHost()
-		cert, err := ca.IssueTLSServer(ctx, []string{host})
-		if err != nil {
-			return nil, fmt.Errorf("tls_auto: issue server certificate for %q: %w", host, err)
-		}
-		tc.Certificates = []tls.Certificate{cert}
-	}
-	return tc, nil
 }

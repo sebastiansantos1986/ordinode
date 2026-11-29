@@ -1,0 +1,207 @@
+// Package server is the full mdmserver wiring (store, CA, APNs, services,
+// every protocol handler, admin API and UI on one mux). It was extracted
+// from cmd/mdmserver so integration tests (internal/e2e) can build exactly
+// the handler the binary serves; cmd/mdmserver only adds flag parsing,
+// logging setup, the listener and graceful shutdown.
+package server
+
+import (
+	"context"
+	"crypto/tls"
+	"crypto/x509"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"time"
+
+	"mdm/internal/apple/apns"
+	"mdm/internal/apple/commands"
+	"mdm/internal/config"
+	"mdm/internal/core"
+	"mdm/internal/pki"
+	"mdm/internal/store/memory"
+	"mdm/internal/store/postgres"
+	"mdm/internal/windows/omadm"
+)
+
+// Options are process-level settings that are not part of config.Config.
+type Options struct {
+	Log     *slog.Logger // nil -> slog.Default()
+	Version string
+
+	// APNsBaseURL / APNsHTTPClient override the APNs gateway (tests point
+	// them at a fake HTTP/2 server). Empty/nil -> production/sandbox per cfg.
+	APNsBaseURL    string
+	APNsHTTPClient *http.Client
+}
+
+// Server is the wired application.
+type Server struct {
+	Handler   http.Handler
+	TLSConfig *tls.Config // nil when TLS is terminated by a proxy
+	Store     core.Store
+	CA        pki.CA
+	Services  *core.Services
+	Topic     string // APNs topic ("" = push not configured)
+}
+
+// Close releases the store.
+func (s *Server) Close() error {
+	if s == nil || s.Store == nil {
+		return nil
+	}
+	if err := s.Store.Close(); err != nil && !errors.Is(err, core.ErrNotImplemented) {
+		return err
+	}
+	return nil
+}
+
+// New opens the store, loads or creates the CA, configures APNs, builds the
+// services and the HTTP handler, and computes the TLS configuration.
+func New(ctx context.Context, cfg *config.Config, opts Options) (*Server, error) {
+	log := opts.Log
+	if log == nil {
+		log = slog.Default()
+	}
+	store, err := OpenStore(ctx, cfg)
+	if err != nil {
+		return nil, err
+	}
+	ok := false
+	defer func() {
+		if !ok {
+			_ = store.Close()
+		}
+	}()
+
+	ca, err := pki.LoadOrCreate(pki.Config{Dir: cfg.CADir, Organization: cfg.OrgName}, store)
+	if err != nil {
+		return nil, fmt.Errorf("certificate authority (%s): %w", cfg.CADir, err)
+	}
+
+	topic, notifiers, err := setupAPNs(cfg, opts, log)
+	if err != nil {
+		return nil, err
+	}
+
+	svcs, err := core.NewServices(core.Deps{
+		Store: store,
+		Log:   log,
+		Platforms: map[core.Platform]core.PlatformCommands{
+			core.PlatformMacOS:   commands.NewPlatform(),
+			core.PlatformWindows: omadm.NewPlatform(),
+		},
+		Notifiers: notifiers,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("services: %w", err)
+	}
+
+	signer, err := loadProfileSigner(cfg)
+	if err != nil {
+		return nil, err
+	}
+
+	handler, err := buildHandler(app{
+		cfg: cfg, log: log, store: store, ca: ca, svcs: svcs,
+		topic: topic, signer: signer, version: opts.Version,
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	tlsCfg, err := serverTLSConfig(ctx, cfg, ca)
+	if err != nil {
+		return nil, err
+	}
+	ok = true
+	return &Server{Handler: handler, TLSConfig: tlsCfg, Store: store, CA: ca, Services: svcs, Topic: topic}, nil
+}
+
+// ErrPostgresNotCompiled is returned when store=postgres in a binary built
+// without the "postgres" build tag.
+var ErrPostgresNotCompiled = errors.New(`store "postgres" is not available in this binary: ` +
+	`build with -tags postgres after "go get github.com/jackc/pgx/v5" (see "make build-postgres")`)
+
+// OpenStore opens the configured store.
+func OpenStore(ctx context.Context, cfg *config.Config) (core.Store, error) {
+	switch cfg.Store {
+	case config.StorePostgres:
+		octx, cancel := context.WithTimeout(ctx, 30*time.Second)
+		defer cancel()
+		pg, err := postgres.Open(octx, cfg.PostgresDSN)
+		if errors.Is(err, postgres.ErrDriverMissing) {
+			return nil, ErrPostgresNotCompiled
+		}
+		if err != nil {
+			return nil, fmt.Errorf("postgres store: %w", err)
+		}
+		return pg, nil
+	case config.StoreMemory, "":
+		return memory.New(), nil
+	}
+	return nil, fmt.Errorf("unknown store %q", cfg.Store)
+}
+
+func setupAPNs(cfg *config.Config, opts Options, log *slog.Logger) (string, map[core.Platform]core.Notifier, error) {
+	notifiers := map[core.Platform]core.Notifier{}
+	if cfg.APNsCert == "" {
+		return "", notifiers, nil
+	}
+	pushCert, err := tls.LoadX509KeyPair(cfg.APNsCert, cfg.APNsKey)
+	if err != nil {
+		return "", nil, fmt.Errorf("apns push certificate: %w", err)
+	}
+	leaf, err := x509.ParseCertificate(pushCert.Certificate[0])
+	if err != nil {
+		return "", nil, fmt.Errorf("apns push certificate: %w", err)
+	}
+	if time.Now().After(leaf.NotAfter) {
+		log.Warn("APNs push certificate has expired; renew it at identity.apple.com", "not_after", leaf.NotAfter)
+	}
+	topic, err := apns.TopicFromCertificate(leaf)
+	if err != nil {
+		return "", nil, fmt.Errorf("apns push certificate topic: %w", err)
+	}
+	ccfg := apns.ClientConfig{Certificate: pushCert, BaseURL: opts.APNsBaseURL, HTTPClient: opts.APNsHTTPClient}
+	if ccfg.BaseURL == "" && cfg.APNsSandbox {
+		ccfg.BaseURL = apns.DevelopmentURL
+	}
+	client, err := apns.NewClient(ccfg)
+	if err != nil {
+		return "", nil, fmt.Errorf("apns client: %w", err)
+	}
+	notifiers[core.PlatformMacOS] = apns.NewNotifier(client)
+	log.Info("APNs configured", "topic", topic, "sandbox", cfg.APNsSandbox, "expires", leaf.NotAfter)
+	return topic, notifiers, nil
+}
+
+// serverTLSConfig returns nil when TLS is served by a proxy.
+func serverTLSConfig(ctx context.Context, cfg *config.Config, ca pki.CA) (*tls.Config, error) {
+	if !cfg.TLSEnabled() {
+		return nil, nil
+	}
+	tc := &tls.Config{MinVersion: tls.VersionTLS12}
+	if cfg.ClientCertMode == config.ClientCertTLS {
+		// Windows OMA-DM presents its device cert; it is verified in the
+		// handler with pki.CA.Verify, not by crypto/tls.
+		tc.ClientAuth = tls.RequestClientCert
+	}
+	switch {
+	case cfg.TLSCert != "":
+		cert, err := tls.LoadX509KeyPair(cfg.TLSCert, cfg.TLSKey)
+		if err != nil {
+			return nil, fmt.Errorf("tls certificate: %w", err)
+		}
+		tc.Certificates = []tls.Certificate{cert}
+	case cfg.TLSAuto:
+		host := cfg.ServerHost()
+		cert, err := ca.IssueTLSServer(ctx, []string{host})
+		if err != nil {
+			return nil, fmt.Errorf("tls_auto: issue server certificate for %q: %w", host, err)
+		}
+		tc.Certificates = []tls.Certificate{cert}
+	}
+	return tc, nil
+}
