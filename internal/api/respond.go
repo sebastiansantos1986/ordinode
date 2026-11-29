@@ -18,6 +18,14 @@ import (
 // maxBodyBytes bounds every request body (32 MiB, see doc.go).
 const maxBodyBytes = 32 << 20
 
+// Profile limits: the payload delivered to devices (decoded .mobileconfig,
+// or the Windows items) may be at most maxProfileBytes; a JSON profile body
+// (base64 inflates by 4/3) at most maxProfileJSONBytes.
+const (
+	maxProfileBytes     = 1 << 20
+	maxProfileJSONBytes = 2 << 20
+)
+
 // Content types.
 const (
 	contentTypeJSON         = "application/json"
@@ -28,6 +36,7 @@ const (
 var (
 	errUnsupportedMedia = errors.New("unsupported media type")
 	errTooLarge         = errors.New("request body too large")
+	errProfileTooLarge  = fmt.Errorf("profile payload exceeds the 1 MiB (%d bytes) limit: %w", maxProfileBytes, errTooLarge)
 )
 
 func (a *API) writeJSON(w http.ResponseWriter, status int, v any) {
@@ -103,14 +112,19 @@ func mediaType(r *http.Request) (string, error) {
 
 // readBody reads the (size-limited) request body.
 func readBody(w http.ResponseWriter, r *http.Request) ([]byte, error) {
+	return readBodyLimit(w, r, maxBodyBytes)
+}
+
+// readBodyLimit reads at most limit bytes of request body.
+func readBodyLimit(w http.ResponseWriter, r *http.Request, limit int64) ([]byte, error) {
 	if r.Body == nil {
 		return nil, nil
 	}
-	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxBodyBytes))
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, limit))
 	if err != nil {
 		var mbe *http.MaxBytesError
 		if errors.As(err, &mbe) {
-			return nil, fmt.Errorf("body exceeds %d bytes: %w", maxBodyBytes, errTooLarge)
+			return nil, fmt.Errorf("body exceeds %d bytes: %w", limit, errTooLarge)
 		}
 		return nil, invalidf("reading body")
 	}
@@ -120,11 +134,16 @@ func readBody(w http.ResponseWriter, r *http.Request) ([]byte, error) {
 // decodeJSON decodes a required JSON body into dst. When optional is true an
 // empty body (no bytes) leaves dst untouched.
 func decodeJSON(w http.ResponseWriter, r *http.Request, dst any, optional bool) error {
+	return decodeJSONLimit(w, r, dst, optional, maxBodyBytes)
+}
+
+// decodeJSONLimit is decodeJSON with a body limit of limit bytes.
+func decodeJSONLimit(w http.ResponseWriter, r *http.Request, dst any, optional bool, limit int64) error {
 	mt, err := mediaType(r)
 	if err != nil {
 		return err
 	}
-	body, err := readBody(w, r)
+	body, err := readBodyLimit(w, r, limit)
 	if err != nil {
 		return err
 	}

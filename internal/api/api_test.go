@@ -212,7 +212,7 @@ func TestAuth(t *testing.T) {
 		{"bootstrap prefix only", []reqOpt{withAuth("Bearer " + bootstrapSecret[:5])}, nil, 401, ""},
 		{"bootstrap", nil, nil, 200, "api:bootstrap"},
 		{"bootstrap lowercase scheme", []reqOpt{withAuth("bearer " + bootstrapSecret)}, nil, 200, "api:bootstrap"},
-		{"api token", []reqOpt{withAuth("Bearer " + apiSecret)}, nil, 200, "api:ci"},
+		{"api token is audited by ID, not name", []reqOpt{withAuth("Bearer " + apiSecret)}, nil, 200, "api:token:tok-1"},
 		{"service says not found", []reqOpt{withAuth("Bearer other")}, fmt.Errorf("x: %w", core.ErrNotFound), 401, ""},
 		{"backend failure", []reqOpt{withAuth("Bearer other")}, errors.New("db down"), 500, ""},
 	}
@@ -568,7 +568,7 @@ func TestDeviceCommandsAndEnqueue(t *testing.T) {
 	if gotDev != "d1" || gotReq.Type != core.CommandDeviceLock || gotReq.PIN != "123456" || gotReq.Message != "Lost" {
 		t.Fatalf("enqueue %q %+v", gotDev, gotReq)
 	}
-	if h.lastActor() != "api:ci" {
+	if h.lastActor() != "api:token:tok-1" {
 		t.Fatalf("actor = %q", h.lastActor())
 	}
 
@@ -1034,9 +1034,20 @@ func TestAPITokens(t *testing.T) {
 	w := h.do("POST", "/api/v1/api-tokens", `{"name":" deploy ","expires_at":null}`)
 	wantStatus(t, w, 201)
 	resp := decode[APITokenCreated](t, w)
-	if resp.Secret != "abcdef-secret" || resp.Token.ID != "a1" || gotName != "deploy" || gotExp != nil {
+	if resp.Secret != "abcdef-secret" || resp.Token.ID != "a1" || gotName != "deploy" {
 		t.Fatalf("resp = %+v name %q", resp, gotName)
 	}
+	// No expiry given -> default TTL of 90 days.
+	if gotExp == nil || gotExp.Sub(time.Now()) < 89*24*time.Hour || gotExp.Sub(time.Now()) > 91*24*time.Hour {
+		t.Fatalf("default expiry = %v, want ~90 days", gotExp)
+	}
+	gotExp = nil
+	wantStatus(t, h.do("POST", "/api/v1/api-tokens", `{"name":"noexp"}`), 201)
+	if gotExp == nil {
+		t.Fatal("missing expires_at: no default expiry")
+	}
+	in364 := time.Now().Add(364 * 24 * time.Hour).UTC().Truncate(time.Second)
+	wantStatus(t, h.do("POST", "/api/v1/api-tokens", map[string]any{"name": "year", "expires_at": in364}), 201)
 	if strings.Contains(w.Body.String(), "HASHVALUE") {
 		t.Fatal("hash leaked")
 	}
@@ -1058,6 +1069,9 @@ func TestAPITokens(t *testing.T) {
 		{"bad time", `{"name":"x","expires_at":"tomorrow"}`, 400, "bad_request"},
 		{"unknown field", `{"name":"x","scope":"all"}`, 400, "bad_request"},
 		{"duplicate", `{"name":"dup"}`, 409, "conflict"},
+		{"reserved name", `{"name":"bootstrap"}`, 400, "bad_request"},
+		{"reserved name any case", `{"name":" BootStrap "}`, 400, "bad_request"},
+		{"expiry beyond a year", `{"name":"x","expires_at":"` + time.Now().Add(400*24*time.Hour).UTC().Format(time.RFC3339) + `"}`, 400, "bad_request"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			wantError(t, h.do("POST", "/api/v1/api-tokens", tc.body), tc.status, tc.code)
@@ -1081,6 +1095,119 @@ func TestAPITokens(t *testing.T) {
 	wantStatus(t, h.do("DELETE", "/api/v1/api-tokens/a1", nil), 204)
 	wantError(t, h.do("DELETE", "/api/v1/api-tokens/a2", nil), 404, "not_found")
 	wantError(t, h.do("GET", "/api/v1/api-tokens/a1", nil), 405, "method_not_allowed")
+}
+
+// API tokens cannot manage API tokens: only the bootstrap token can.
+func TestAPITokensBootstrapOnly(t *testing.T) {
+	h := newHarness(t)
+	called := false
+	h.tokens.create = func(context.Context, string, *time.Time) (*core.APIToken, string, error) {
+		called = true
+		return &core.APIToken{ID: "x"}, "s", nil
+	}
+	h.tokens.list = func(context.Context, core.Page) ([]core.APIToken, error) { called = true; return nil, nil }
+	h.tokens.revoke = func(context.Context, string) error { called = true; return nil }
+	tok := withAuth("Bearer " + apiSecret)
+	wantError(t, h.do("POST", "/api/v1/api-tokens", `{"name":"evil"}`, tok), 403, "forbidden")
+	wantError(t, h.do("GET", "/api/v1/api-tokens", nil, tok), 403, "forbidden")
+	wantError(t, h.do("DELETE", "/api/v1/api-tokens/tok-1", nil, tok), 403, "forbidden")
+	if called {
+		t.Fatal("token service called for a non-bootstrap caller")
+	}
+	// Other endpoints keep working with an API token.
+	h.dev.list = func(context.Context, core.DeviceFilter) ([]core.Device, error) { return nil, nil }
+	wantStatus(t, h.do("GET", "/api/v1/devices", nil, tok), 200)
+
+	// /info tells the UI what the caller may do.
+	info := decode[map[string]any](t, h.do("GET", "/api/v1/info", nil, tok))
+	if info["can_manage_api_tokens"] != false || info["actor"] != "api:token:tok-1" {
+		t.Fatalf("info for API token = %v", info)
+	}
+	info = decode[map[string]any](t, h.do("GET", "/api/v1/info", nil))
+	if info["can_manage_api_tokens"] != true || info["actor"] != "api:bootstrap" {
+		t.Fatalf("info for bootstrap = %v", info)
+	}
+}
+
+// devicesOnly hides optional methods (AllowReenroll) of the wrapped service.
+type devicesOnly struct{ core.DeviceService }
+
+func TestAllowReenroll(t *testing.T) {
+	h := newHarness(t)
+	var got string
+	until := time.Now().Add(24 * time.Hour).UTC().Truncate(time.Second)
+	h.dev.allowReenroll = func(ctx context.Context, id string) (*core.Device, error) {
+		h.recordActor(ctx)
+		if id != "d1" {
+			return nil, core.ErrNotFound
+		}
+		got = id
+		return &core.Device{ID: id, ReenrollAllowedUntil: &until}, nil
+	}
+	w := h.do("POST", "/api/v1/devices/d1/allow-reenroll", nil)
+	wantStatus(t, w, 200)
+	if d := decode[core.Device](t, w); d.ReenrollAllowedUntil == nil || !d.ReenrollAllowedUntil.Equal(until) {
+		t.Fatalf("device = %+v", d)
+	}
+	if got != "d1" || h.lastActor() != "api:bootstrap" {
+		t.Fatalf("got %q actor %q", got, h.lastActor())
+	}
+	wantError(t, h.do("POST", "/api/v1/devices/d2/allow-reenroll", nil), 404, "not_found")
+	wantError(t, h.do("POST", "/api/v1/devices/d1/allow-reenroll", `{"x":1}`), 400, "bad_request")
+	wantError(t, h.do("GET", "/api/v1/devices/d1/allow-reenroll", nil), 405, "method_not_allowed")
+
+	// A DeviceService without AllowReenroll answers 501.
+	svc := *h.api.cfg.Services
+	svc.Devices = devicesOnly{h.dev}
+	a, err := New(Config{Services: &svc, BootstrapToken: bootstrapSecret, Log: discardLogger()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := httptest.NewRequest("POST", "/api/v1/devices/d1/allow-reenroll", nil)
+	r.Header.Set("Authorization", "Bearer "+bootstrapSecret)
+	w = httptest.NewRecorder()
+	a.ServeHTTP(w, r)
+	wantError(t, w, 501, "not_implemented")
+}
+
+func TestProfileSizeLimit(t *testing.T) {
+	h := newHarness(t)
+	h.prof.create = func(_ context.Context, in core.ProfileInput) (*core.Profile, error) {
+		return &core.Profile{ID: "p1", Name: in.Name}, nil
+	}
+	h.prof.update = func(_ context.Context, id string, in core.ProfileInput) (*core.Profile, error) {
+		return &core.Profile{ID: id, Name: in.Name}, nil
+	}
+	big := bytes.Repeat([]byte("a"), maxProfileBytes+1)
+	ok := bytes.Repeat([]byte("a"), maxProfileBytes)
+	raw := withCT("application/x-apple-aspen-config")
+
+	wantStatus(t, h.do("POST", "/api/v1/profiles?name=ok", ok, raw), 201)
+	e := wantError(t, h.do("POST", "/api/v1/profiles?name=big", big, raw), 413, "request_too_large")
+	if !strings.Contains(e.Error.Message, "1 MiB") {
+		t.Fatalf("message = %q", e.Error.Message)
+	}
+	wantError(t, h.do("PUT", "/api/v1/profiles/p1?name=big", big, raw), 413, "request_too_large")
+	// JSON: the decoded payload counts, not the base64 text.
+	wantStatus(t, h.do("POST", "/api/v1/profiles", map[string]any{"name": "ok", "platform": "macos",
+		"mobileconfig": base64.StdEncoding.EncodeToString(ok)}), 201)
+	wantError(t, h.do("POST", "/api/v1/profiles", map[string]any{"name": "big", "platform": "macos",
+		"mobileconfig": base64.StdEncoding.EncodeToString(big)}), 413, "request_too_large")
+	wantError(t, h.do("POST", "/api/v1/profiles", map[string]any{"name": "big", "platform": "windows",
+		"windows_items": []core.ProfileItem{{LocURI: "./Device/x", Format: "chr", Data: string(big)}}}), 413, "request_too_large")
+	// A huge JSON body is cut off at the profile JSON limit, well below 32 MiB.
+	huge := `{"name":"x","platform":"macos","mobileconfig":"` + strings.Repeat("A", maxProfileJSONBytes) + `"}`
+	wantError(t, h.do("POST", "/api/v1/profiles", huge), 413, "request_too_large")
+}
+
+func TestListDevicesUnenrollingStatus(t *testing.T) {
+	h := newHarness(t)
+	var got core.DeviceFilter
+	h.dev.list = func(_ context.Context, f core.DeviceFilter) ([]core.Device, error) { got = f; return nil, nil }
+	wantStatus(t, h.do("GET", "/api/v1/devices?status=unenrolling", nil), 200)
+	if got.Status != "unenrolling" {
+		t.Fatalf("status filter = %q", got.Status)
+	}
 }
 
 func TestAudit(t *testing.T) {

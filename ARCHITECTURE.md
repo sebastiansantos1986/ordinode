@@ -46,10 +46,17 @@ Key decisions
   secret = password typed by the user (OnPremise auth). A *use* is consumed
   when a device gets bound (Apple `Authenticate`, Windows WSTEP), not at SCEP
   time, so SCEP retries don't burn single-use tokens.
+* **Device status** lifecycle: `pending` (Apple Authenticate done, waiting
+  for TokenUpdate) → `enrolled` → `unenrolling` (admin unenroll sent
+  `CommandUnenroll`, waiting for the device) → `unenrolled`. Device-reported
+  unenrolls (Apple CheckOut, Windows alert 1226) go straight to
+  `unenrolled`. Only `enrolled` devices accept new commands.
 * **Commands** are built at enqueue time into a platform payload
   (`ApplePayload` plist or `WindowsOps`) by `core.PlatformCommands`, then
   queued. Lifecycle `queued → sent → acknowledged | error | notnow`, plus
   `canceled`. Deliverable = queued, sent, notnow; ordered by `Seq`.
+  `DeviceLock` is macOS only: Windows does not support it in this version
+  (core rejects it with ErrInvalid → 400).
 * **NotNow (Apple)**: the connect handler calls `NextForDevice(skipNotNow =
   report.Status == "NotNow")`; NotNow'd commands are retried after the next
   `Idle` poll.
@@ -59,10 +66,24 @@ Key decisions
   `errors.ErrUnsupported`, which equals `core.ErrNotImplemented`.
 * **Behind a reverse proxy**: TLS may terminate at the proxy; the client cert
   then arrives in a header (`MDM_CLIENT_CERT_HEADER`, decoded by
-  `internal/identity`). Apple requests are normally authenticated by the
-  `Mdm-Signature` header (profile sets `SignMessage=true`) and need no mTLS.
-  Windows OMA-DM *requires* the client cert (mTLS at proxy or at our server
-  with `tls.RequestClientCert`).
+  `internal/identity`). Header mode requires a shared proxy secret
+  (`MDM_CLIENT_CERT_PROXY_SECRET`, sent in `X-MDM-Proxy-Secret` /
+  `MDM_CLIENT_CERT_PROXY_SECRET_HEADER`) and optionally a source allowlist
+  (`MDM_TRUSTED_PROXIES`); requests without the secret carry no
+  certificate. The proxy must strip client-supplied copies of both headers.
+* **Apple identity = `Mdm-Signature`**: every check-in/connect request must
+  carry a valid detached CMS signature by the device identity (profile sets
+  `SignMessage=true`); requests without it are rejected. mTLS-only identity
+  is an explicit opt-in (`mdmserver.Config.AllowMTLSIdentity`, off by
+  default). Windows OMA-DM *requires* the client cert (mTLS at the proxy or
+  at our server with `tls.RequestClientCert`).
+* **Device takeover protection**: an enrollment presenting the identifier
+  of a device that is pending/enrolled/unenrolling and still bound to a
+  valid (unrevoked, unexpired) certificate is refused unless an admin
+  approved it (`ReenrollApprover.AllowReenroll`, one-shot, `Deps.ReenrollWindow`
+  default 24h; API `POST /api/v1/devices/{id}/allow-reenroll`).
+* **Single replica**: OMA-DM session state and the Apple NotNow marker live
+  in process memory, so this version must run as exactly one instance.
 
 ### HTTP surface (constants in `internal/core/paths.go`)
 
@@ -158,6 +179,17 @@ Error/CommandFormatError -> ReportResult(error, ErrorMessage = flattened ErrorCh
 CheckOut (profile removed) -> Enrollments.AppleCheckOut -> unenrolled, commands canceled, certs revoked.
 ```
 
+### 2.2a Certificate renewal
+
+```
+Mac  -> POST /scep PKIOperation RenewalReq (signed with the current identity cert)
+scep -> CA.IssueFromCSR -> Enrollments.RenewCertificate(macos, oldFingerprint, newCert)
+        (device must be enrolled and bound to oldFingerprint; binds newCert, keeps
+         EnrollmentTokenID, revokes the old cert; else ErrUnauthorized)
+```
+
+Windows WSTEP renewal is not implemented yet (RenewCertificate is ready for it).
+
 ### 2.3 Windows discovery → policy → enroll → first OMA-DM session
 
 ```
@@ -194,25 +226,47 @@ omadm   -> PendingForDevice -> none
         <- MsgID 2: Status(SyncHdr), Status(Results 200)..., Final       (only Status ⇒ session ends)
 ```
 
-### 2.4 Admin queues a lock command
+### 2.4 Admin queues a lock command (macOS only)
 
 ```
-macOS:
 Admin  -> POST /api/v1/devices/{id}/commands {"type":"DeviceLock","pin":"123456","message":"Lost"}
 API    -> Commands.Enqueue -> commands.Platform.BuildCommand -> ApplePayload
           {CommandUUID, Command{RequestType:DeviceLock, PIN, Message}}; Store.CreateCommand(queued);
           audit command.queued; Notifier.Notify -> APNs push
        <- 201 Command{status:"queued"}
 Mac    -> connect Idle -> receives DeviceLock -> Acknowledged -> status acknowledged; Mac locks.
+```
 
-Windows:
-Admin  -> POST /api/v1/devices/{id}/commands {"type":"DeviceLock"}
-API    -> Commands.Enqueue -> omadm.Platform.BuildCommand -> WindowsOps
-          [Replace ./Device/Vendor/MSFT/Policy/Config/DeviceLock/DevicePasswordEnabled int 0,
-           Exec ./Device/Vendor/MSFT/Reboot/RebootNow]; queued (no push)
-       <- 201
-Win    -> next scheduled OMA-DM session -> receives Replace + Exec -> Status 200/202 each
-omadm  -> ReportResult(acknowledged) -> device reboots into a password-required lock screen.
+Windows: lock is not supported in this version. `omadm.Platform` does not
+list `DeviceLock` in `SupportedCommands()`, so Enqueue answers ErrInvalid
+(400) and the UI hides the Lock button for Windows devices.
+
+### 2.5 Admin unenroll
+
+```
+Admin  -> POST /api/v1/devices/{id}/unenroll
+API    -> Devices.Unenroll(id, "admin"):
+          enrolled + platform supports CommandUnenroll -> cancel deliverable commands,
+            enqueue CommandUnenroll (Apple: RemoveProfile of the enrollment profile's
+            PayloadIdentifier; Windows: Exec ./Vendor/MSFT/DMClient/Unenroll),
+            Status unenrolling, UnenrollRequestedAt; audit device.unenrolling; notify
+          otherwise -> finish immediately (unenrolled)
+       <- 204
+Device -> answers CommandUnenroll / Apple CheckOut / Windows alert 1226
+core   -> finish: Status unenrolled, enrollment ended, queue canceled, certs revoked;
+          audit device.unenrolled
+Sweep  -> unenrolling for longer than Deps.UnenrollTimeout (72h) -> finished with
+          reason "admin_timeout"
+```
+
+### 2.6 Re-enrollment approval
+
+```
+Admin  -> POST /api/v1/devices/{id}/allow-reenroll -> ReenrollApprover.AllowReenroll
+          (ReenrollAllowedUntil = now + ReenrollWindow; audit device.reenroll_allowed) <- 200 Device
+Device -> enrolls again (Apple Authenticate / Windows WSTEP) with a new cert and the same identifier
+core   -> checkRebind: old cert still valid but approval unexpired -> rebind, revoke the old
+          cert, clear the approval. Without approval -> ErrUnauthorized (token use released).
 ```
 
 ---
@@ -583,6 +637,10 @@ var OIDChallengePassword asn1.ObjectIdentifier
   func (*API) ServeHTTP(http.ResponseWriter, *http.Request)
   ```
   Full endpoint table, auth, error and pagination format: `internal/api/doc.go`.
+  Audit actors: `api:bootstrap`, `api:token:<APIToken.ID>` (never the
+  admin-chosen name). `/api-tokens` endpoints are bootstrap-only (403
+  `forbidden`); tokens default to a 90-day lifetime (max 365 days); the name
+  `bootstrap` is reserved. Profile payloads ≤ 1 MiB (413).
 * Tests: listed in `internal/api/doc.go`.
 
 ### #12 `web/` + `cmd/mdmserver` + `internal/config` + `deploy/` + `README.md` + `Makefile`
@@ -647,9 +705,11 @@ var OIDChallengePassword asn1.ObjectIdentifier
 
 * Apple user channel, DEP/ADE, Declarative Management, bootstrap token
   storage: not supported (handlers decline/ignore as documented).
-* SCEP RenewalReq issues a cert but does not rebind the device; renewed
-  identities must re-authenticate (post-MVP: bind via previous cert serial).
-* OMA-DM session state is in memory: run one replica, or use sticky sessions.
+* SCEP RenewalReq rebinds the device via `EnrollmentService.RenewCertificate`;
+  Windows WSTEP renewal is not implemented.
+* OMA-DM session state is in memory: this version must run as a single
+  replica.
+* Windows remote lock is not supported.
 * Windows push (WNS) not implemented; Windows devices poll per DMClient schedule.
 * Federated / Entra ID enrollment, MSI app deployment
   (EnterpriseDesktopAppManagement) are future work.

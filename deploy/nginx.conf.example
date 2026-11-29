@@ -2,7 +2,11 @@
 # certificate and forwards it URL-escaped in X-SSL-Client-Cert; mdmserver
 # verifies it against its own CA. Configure mdmserver with
 #   MDM_CLIENT_CERT_HEADER=X-SSL-Client-Cert
-# and make sure mdmserver is reachable ONLY through this proxy.
+#   MDM_CLIENT_CERT_PROXY_SECRET=<the secret in proxy_set_header below>
+#   MDM_TRUSTED_PROXIES=127.0.0.1          (optional, the proxy's address)
+# and make sure mdmserver is reachable ONLY through this proxy (it listens
+# on 127.0.0.1 here). mdmserver ignores the certificate header on requests
+# that do not carry the proxy secret.
 
 server {
     listen 443 ssl;
@@ -25,8 +29,15 @@ server {
         proxy_set_header Host $host;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
         proxy_set_header X-Forwarded-Proto https;
-        # Overwrites any client-supplied value; empty when no cert was sent.
+        # proxy_set_header REPLACES any client-supplied header of the same
+        # name, so clients cannot inject either header. If you add more
+        # location blocks, repeat both lines in each of them (nginx does not
+        # merge proxy_set_header across levels).
+        # Client certificate: empty when no cert was sent.
         proxy_set_header X-SSL-Client-Cert $ssl_client_escaped_cert;
+        # Proves to mdmserver that the request came through this proxy.
+        # Generate with `openssl rand -hex 32`; keep this file private.
+        proxy_set_header X-MDM-Proxy-Secret "change-me-to-a-long-random-secret";
         proxy_read_timeout 120s;
     }
 }

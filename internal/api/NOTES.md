@@ -12,7 +12,10 @@
   `POST /devices/{id}/commands` remains the canonical way. `refresh-inventory`
   queues DeviceInformation, SecurityInfo, InstalledApplicationList, ProfileList
   on macOS and DeviceInformation on Windows, returning `{"items":[...]}`.
-* **Extra error codes**: `request_too_large` (413, body > 32 MiB) and
+* **Extra error codes**: `forbidden` (403, API token management by a
+  non-bootstrap caller), `request_too_large` (413, body > 32 MiB, or a
+  profile payload > 1 MiB: raw upload body, decoded `mobileconfig`, or the
+  sum of Windows items' LocURI+data; JSON profile bodies are cut at 2 MiB) and
   `unsupported_media_type` (415, a body that is not `application/json`, or for
   profiles not JSON / `application/x-apple-aspen-config` /
   `application/octet-stream`). doc.go's code list has no entry for these cases.
@@ -27,8 +30,25 @@
   parent up first so unknown IDs answer 404 instead of an empty list.
 * `POST /enrollment-tokens` accepts an empty body (any platform, unlimited).
 * HEAD is accepted wherever GET is.
+* `GET /info` returns Info plus `actor` and `can_manage_api_tokens` (wrapper
+  type; Info itself is unchanged) so the UI can hide token management.
+* `POST /devices/{id}/allow-reenroll` -> 200 with the device (its
+  `reenroll_allowed_until` set), via `Services.AllowReenroll`; 501 when
+  `Services.Devices` is not a `core.ReenrollApprover`. Optional empty JSON
+  body.
 
 ## Auth
+
+Audit actor for API tokens is `api:token:<APIToken.ID>` (deviates from the
+`"api:<APIToken.Name>"` comment in core/context.go and doc.go's original
+text): names are admin-chosen, so a token named "bootstrap" or after another
+token could spoof the audit trail. The name stays visible in the
+`api_token.created` event details. Creating a token named "bootstrap" (any
+case) is rejected (400).
+
+API token management (`GET/POST /api-tokens`, `DELETE /api-tokens/{id}`) is
+bootstrap-only (403 `forbidden`). Tokens created without `expires_at` get
+now+90 days; `expires_at` beyond now+365 days (+1h clock-skew slack) -> 400.
 
 The bootstrap token is compared as SHA-256 digests with
 `crypto/subtle.ConstantTimeCompare` (no length leak). API tokens go through
@@ -41,3 +61,26 @@ shown). 5xx messages are always "internal error"; 501 is "not implemented".
 `openapi.json` (OpenAPI 3.1) is hand-maintained and embedded. Tests check it
 parses, every `$ref` resolves, every doc.go endpoint is described, and every
 described operation is actually routed.
+
+## E2E follow-ups (internal/e2e, not owned by api)
+
+Required by the changes above:
+
+1. `misc_test.go` `TestAPITokens`: the audit query `"/audit?actor=api:ci"`
+   must become `"/audit?actor=api:token:"+created.Token.ID` (and the error
+   message accordingly). Optionally assert that the API token gets 403 on
+   `POST /api-tokens` and `GET /api-tokens`.
+2. `ui_test.go` `TestUI`: app.js now calls
+   `POST /devices/{param}/allow-reenroll` (resolved to the Windows device,
+   answers 200) — no change needed as long as core's AllowReenroll is
+   wired; it is ranked with the other POSTs. The UI no longer calls
+   `/api-tokens` unless `/info` says `can_manage_api_tokens` (the e2e runs as
+   bootstrap, so the call sites are still exercised). New UI query:
+   `/devices` with `status=` — add `"status=unenrolling&limit=100"` to
+   `uiQueries["/devices"]` if you want it covered.
+3. Any e2e that creates API tokens with `"expires_at": nil` now gets a
+   90-day expiry (still 201); nothing asserts `expires_at == nil` today.
+4. Not caused by api, but seen in the same run: `windows_test.go`
+   `TestWindowsFlow/Lock` expects 201 for a Windows DeviceLock (now 400 by
+   design: Windows lock unsupported), and `TestBehindProxy` must set
+   `MDM_CLIENT_CERT_PROXY_SECRET` and send `X-MDM-Proxy-Secret`.

@@ -3,10 +3,14 @@
 # mdmserver in X-SSL-Client-Cert as base64 DER. mdmserver verifies it
 # against its own CA (pki.CA.Verify). Configure mdmserver with
 #   MDM_CLIENT_CERT_HEADER=X-SSL-Client-Cert
+#   MDM_CLIENT_CERT_PROXY_SECRET=<same value as below>
 # and make sure mdmserver is reachable ONLY through this proxy.
 #
 # MDM_DOMAIN:         host of MDM_SERVER_URL, e.g. mdm.example.com
 # MDM_ENROLL_DOMAIN:  enterpriseenrollment.<email domain> (Windows discovery)
+# MDM_CLIENT_CERT_PROXY_SECRET: shared secret (>= 16 chars, e.g.
+#                     `openssl rand -hex 32`); mdmserver ignores the
+#                     certificate header on requests without it.
 
 {$MDM_DOMAIN}, {$MDM_ENROLL_DOMAIN} {
 	tls {
@@ -15,10 +19,14 @@
 		}
 	}
 
-	# Never trust a client-supplied copy of the header.
+	# Never trust client-supplied copies of these headers.
 	request_header -X-SSL-Client-Cert
+	request_header -X-MDM-Proxy-Secret
 
 	reverse_proxy mdm:8080 {
+		# Overwrite (not append) both headers on every proxied request; the
+		# certificate placeholder is empty when no certificate was sent.
 		header_up X-SSL-Client-Cert {http.request.tls.client.certificate_der_base64}
+		header_up X-MDM-Proxy-Secret {$MDM_CLIENT_CERT_PROXY_SECRET}
 	}
 }

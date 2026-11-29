@@ -3,7 +3,7 @@
   "info": {
     "title": "MDM admin API",
     "version": "1",
-    "description": "Admin REST API. All endpoints except /health and /openapi.json require `Authorization: Bearer <token>` (bootstrap admin token or an API token). Lists accept limit (default 50, max 500) and offset and return {items, next_offset}; next_offset is null when there are no more items. Errors are {\"error\":{\"code\",\"message\"}}."
+    "description": "Admin REST API. All endpoints except /health and /openapi.json require `Authorization: Bearer <token>` (bootstrap admin token or an API token). Lists accept limit (default 50, max 500) and offset and return {items, next_offset}; next_offset is null when there are no more items. Errors are {\"error\":{\"code\",\"message\"}}. Audit actors: api:bootstrap for the bootstrap token, api:token:<token id> for API tokens. Managing API tokens (/api-tokens) requires the bootstrap token (403 forbidden otherwise). Profile payloads are limited to 1 MiB (413)."
   },
   "servers": [
     {
@@ -267,6 +267,52 @@
           },
           "500": {
             "$ref": "#/components/responses/Internal"
+          }
+        },
+        "description": "Queues an Unenroll command that tells the device to remove management (macOS: remove the enrollment profile; Windows: DMClient Unenroll) and sets the status to unenrolling; the device becomes unenrolled when it confirms (macOS CheckOut / Windows unenroll alert or acknowledged command), at which point its pending commands are canceled and its certificates revoked."
+      }
+    },
+    "/devices/{id}/allow-reenroll": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/id"
+        }
+      ],
+      "post": {
+        "operationId": "allowReenroll",
+        "summary": "Allow the next re-enrollment of this device",
+        "description": "By default an enrollment that presents the identifier (UDID / Windows DeviceID) of an already enrolled device is refused, so a leaked enrollment secret cannot take over an existing device. This one-shot approval (valid for 24 hours by default) lets the next enrollment with this device's identifier replace its current identity certificate. Audited.",
+        "tags": [
+          "devices"
+        ],
+        "responses": {
+          "200": {
+            "description": "The device (reenroll_allowed_until is set)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Device"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMedia"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "501": {
+            "$ref": "#/components/responses/NotImplemented"
           }
         }
       }
@@ -628,7 +674,8 @@
               }
             }
           }
-        }
+        },
+        "description": "macOS only. Lock is not supported for Windows devices in this version (400)."
       }
     },
     "/devices/{id}/actions/wipe": {
@@ -1480,7 +1527,7 @@
     "/api-tokens": {
       "get": {
         "operationId": "listAPITokens",
-        "summary": "List API tokens",
+        "summary": "List API tokens (bootstrap token only)",
         "tags": [
           "api-tokens"
         ],
@@ -1521,6 +1568,9 @@
           },
           "500": {
             "$ref": "#/components/responses/Internal"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
           }
         },
         "parameters": [
@@ -1534,7 +1584,7 @@
       },
       "post": {
         "operationId": "createAPIToken",
-        "summary": "Create an API token (secret shown once)",
+        "summary": "Create an API token (bootstrap token only; secret shown once)",
         "tags": [
           "api-tokens"
         ],
@@ -1563,6 +1613,9 @@
           },
           "500": {
             "$ref": "#/components/responses/Internal"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
           }
         },
         "requestBody": {
@@ -1577,20 +1630,23 @@
                 "additionalProperties": false,
                 "properties": {
                   "name": {
-                    "type": "string"
+                    "type": "string",
+                    "description": "Unique name; \"bootstrap\" is reserved"
                   },
                   "expires_at": {
                     "type": [
                       "string",
                       "null"
                     ],
-                    "format": "date-time"
+                    "format": "date-time",
+                    "description": "Default (omitted or null): now + 90 days. Maximum: now + 365 days."
                   }
                 }
               }
             }
           }
-        }
+        },
+        "description": "expires_at defaults to 90 days from now when omitted or null and may be at most 365 days in the future. The name \"bootstrap\" is reserved."
       }
     },
     "/api-tokens/{id}": {
@@ -1601,7 +1657,7 @@
       ],
       "delete": {
         "operationId": "revokeAPIToken",
-        "summary": "Revoke an API token",
+        "summary": "Revoke an API token (bootstrap token only)",
         "tags": [
           "api-tokens"
         ],
@@ -1620,6 +1676,9 @@
           },
           "500": {
             "$ref": "#/components/responses/Internal"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
           }
         }
       }
@@ -1819,7 +1878,7 @@
         }
       },
       "TooLarge": {
-        "description": "Body larger than 32 MiB",
+        "description": "Body larger than 32 MiB, or a profile payload larger than 1 MiB",
         "content": {
           "application/json": {
             "schema": {
@@ -1857,6 +1916,16 @@
             }
           }
         }
+      },
+      "Forbidden": {
+        "description": "Not allowed for this caller (API token management requires the bootstrap token)",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
       }
     },
     "schemas": {
@@ -1872,8 +1941,10 @@
         "enum": [
           "pending",
           "enrolled",
+          "unenrolling",
           "unenrolled"
-        ]
+        ],
+        "description": "unenrolling: an admin unenroll asked the device to remove management (Unenroll command queued) and the server is waiting for the device to confirm; the device then becomes unenrolled."
       },
       "CommandStatus": {
         "type": "string",
@@ -1898,7 +1969,8 @@
           "SecurityInfo",
           "InstalledApplicationList",
           "ProfileList",
-          "WindowsRaw"
+          "WindowsRaw",
+          "Unenroll"
         ]
       },
       "Error": {
@@ -1912,6 +1984,7 @@
                 "enum": [
                   "bad_request",
                   "unauthorized",
+                  "forbidden",
                   "not_found",
                   "method_not_allowed",
                   "conflict",
@@ -1955,6 +2028,14 @@
             "items": {
               "$ref": "#/components/schemas/Platform"
             }
+          },
+          "actor": {
+            "type": "string",
+            "description": "Audit actor of the caller: api:bootstrap or api:token:<id>"
+          },
+          "can_manage_api_tokens": {
+            "type": "boolean",
+            "description": "True only for the bootstrap token"
           }
         }
       },
@@ -2053,6 +2134,19 @@
           "updated_at": {
             "type": "string",
             "format": "date-time"
+          },
+          "reenroll_allowed_until": {
+            "type": "string",
+            "format": "date-time",
+            "description": "Set while a re-enrollment approval is pending"
+          },
+          "unenroll_requested_at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "Set while status is unenrolling"
+          },
+          "unenroll_reason": {
+            "type": "string"
           }
         }
       },
@@ -2452,6 +2546,10 @@
           },
           "activation_lock_enabled": {
             "type": "boolean"
+          },
+          "disk_encryption_enabled": {
+            "type": "boolean",
+            "description": "FileVault (macOS) or BitLocker (Windows) enabled"
           },
           "filevault_enabled": {
             "type": "boolean"

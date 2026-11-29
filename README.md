@@ -21,16 +21,17 @@ module contracts.
   enrollment ("Enroll only in device management"), OMA-DM sessions with
   per-operation status/results.
 - **Commands** (both platforms): device information, install/remove profile,
-  lock, erase, restart; macOS also security info, installed apps and profile
-  list; Windows raw OMA-DM operations.
+  erase, restart, unenroll; macOS also lock, security info, installed apps
+  and profile list; Windows raw OMA-DM operations. (Remote lock is not
+  supported for Windows in this version.)
 - **Profiles**: macOS `.mobileconfig` upload (plain or signed); Windows CSP
   settings (LocURI / format / value). Assign to devices; updates are re-sent
   automatically.
 - **Inventory** snapshots, enrollment tokens (single- or multi-use, expiring),
   API tokens, audit log of every change.
-- **Admin UI** at `/ui/`: devices, device detail with lock/erase/restart,
-  profiles, commands, enrollment, audit log, settings. No external assets;
-  works at phone width.
+- **Admin UI** at `/ui/`: devices, device detail with lock (macOS) /
+  erase / restart / unenroll / allow re-enrollment, profiles, commands,
+  enrollment, audit log, settings. No external assets; works at phone width.
 
 ## Quick start (in-memory store)
 
@@ -80,13 +81,21 @@ Docker (needs network access during the build to fetch pgx):
 ```sh
 export MDM_SERVER_URL=https://mdm.example.com
 export MDM_ADMIN_TOKEN=$(openssl rand -hex 24)
+export POSTGRES_PASSWORD=$(openssl rand -hex 24)
+export MDM_CLIENT_CERT_PROXY_SECRET=$(openssl rand -hex 32)   # shared with the proxy
 docker compose -f deploy/docker-compose.yml up -d --build                 # mdm + postgres
 MDM_DOMAIN=mdm.example.com MDM_ENROLL_DOMAIN=enterpriseenrollment.example.com \
   docker compose -f deploy/docker-compose.yml --profile proxy up -d       # + Caddy on :443
 ```
 
 `deploy/` also contains `config.example.json`, a `Caddyfile` and an
-`nginx.conf.example`.
+`nginx.conf.example`. The image runs as an unprivileged user (distroless
+`nonroot`).
+
+**Run exactly one replica.** Windows OMA-DM session state (and the macOS
+NotNow bookkeeping) is kept in process memory, so this version must run as a
+single instance; do not scale it horizontally or put several instances
+behind a load balancer.
 
 ### 2. DNS and TLS
 
@@ -107,12 +116,20 @@ MDM_DOMAIN=mdm.example.com MDM_ENROLL_DOMAIN=enterpriseenrollment.example.com \
     an optional client certificate (`client_cert_mode=tls`), or
   - terminate TLS at a reverse proxy that *requests* (not verifies) a client
     certificate and forwards it in a header, and set
-    `MDM_CLIENT_CERT_HEADER` (`client_cert_mode=header`). Supported
-    encodings: URL-escaped PEM (nginx `$ssl_client_escaped_cert`), base64
-    DER (Caddy `{http.request.tls.client.certificate_der_base64}`), Envoy
-    XFCC. mdmserver verifies the certificate against its own CA. **Only use
-    header mode when mdmserver is reachable exclusively through the proxy**,
-    and make the proxy overwrite the header.
+    `MDM_CLIENT_CERT_HEADER` (`client_cert_mode=header`) plus
+    `MDM_CLIENT_CERT_PROXY_SECRET`. Supported encodings: URL-escaped PEM
+    (nginx `$ssl_client_escaped_cert`), base64 DER (Caddy
+    `{http.request.tls.client.certificate_der_base64}`), Envoy XFCC.
+    mdmserver verifies the certificate against its own CA.
+    The proxy must send the shared secret in `X-MDM-Proxy-Secret`
+    (`MDM_CLIENT_CERT_PROXY_SECRET_HEADER`) on every request and overwrite
+    or strip any client-supplied copy of both headers; requests without the
+    correct secret are treated as carrying no client certificate.
+    `MDM_TRUSTED_PROXIES` can additionally restrict the source address.
+    Header mode cannot be combined with `MDM_TLS_CERT`/`MDM_TLS_AUTO`.
+    **Still make mdmserver reachable only through the proxy** (bind it to
+    localhost or a private network). See `deploy/Caddyfile` and
+    `deploy/nginx.conf.example`.
 
 ### 3. Apple push certificate (APNs)
 
@@ -158,6 +175,50 @@ By default the enrollment profile is signed with the server CA. Set
 `MDM_PROFILE_SIGNING_CERT`/`MDM_PROFILE_SIGNING_KEY` to sign it with a
 publicly trusted certificate instead, so macOS shows it as verified.
 
+## Security model
+
+- **Admin access.** The bootstrap token (`MDM_ADMIN_TOKEN`) is the only
+  credential that can create, list and revoke API tokens (`/api/v1/api-tokens`
+  answers 403 `forbidden` to API tokens), so a leaked API token cannot mint
+  further tokens. API tokens can use every other admin endpoint. They always
+  expire: 90 days by default, at most 365 days. The name `bootstrap` is
+  reserved. In the audit log the bootstrap token appears as `api:bootstrap`
+  and API tokens as `api:token:<token id>` (the name is recorded in the
+  `api_token.created` event; the UI shows it next to the actor).
+- **macOS device requests** must carry a valid `Mdm-Signature` (the
+  enrollment profile sets `SignMessage`); check-in and connect requests
+  without it are rejected, even when a TLS/proxy client certificate is
+  present. Allowing mTLS-only identity is an opt-in of the Apple handler
+  (`mdmserver.Config.AllowMTLSIdentity`) for setups that terminate mTLS
+  themselves; leave it off unless you know you need it.
+- **Windows device requests** are authenticated with the device's client
+  certificate, verified against the server CA. Behind a proxy the
+  certificate header is honoured only on requests that carry the proxy
+  secret (`MDM_CLIENT_CERT_PROXY_SECRET`, see *DNS and TLS*).
+- **Re-enrollment needs approval.** A device that is still enrolled (its
+  certificate is valid and not revoked) cannot be taken over by a new
+  enrollment presenting the same identifier (Apple UDID / Windows DeviceID),
+  even with a valid enrollment secret. When you re-enroll such a device
+  yourself (reinstall, reset), first click **Allow re-enrollment** on the
+  device page (`POST /api/v1/devices/{id}/allow-reenroll`): the next
+  enrollment with that identifier within 24 hours replaces the current
+  certificate. The approval is one-shot and audited
+  (`device.reenroll_allowed`). Unenrolled and deleted devices can enroll
+  again without approval.
+- **Unenroll** (UI button or `POST /api/v1/devices/{id}/unenroll`) first
+  tells the device to remove management (macOS: removes the enrollment
+  profile and with it every managed profile; Windows: DMClient unenroll) and
+  sets the status to `unenrolling`. When the device answers (command result,
+  macOS CheckOut, Windows unenroll alert) the device becomes `unenrolled`:
+  pending commands are canceled and its certificates revoked. A device that
+  never answers is finished after 72 hours. **Delete** removes the record
+  immediately without contacting the device.
+- **Remote lock is not supported for Windows** in this version (the API
+  answers 400 and the UI hides it); use Erase for a lost PC. macOS lock
+  requires a 6-digit PIN; erasing a Mac asks you to type the device name.
+- **Limits**: request bodies ≤ 32 MiB; profile payloads (decoded
+  `.mobileconfig` or Windows settings) ≤ 1 MiB (413 `request_too_large`).
+
 ## Configuration
 
 Configuration is read from defaults, then an optional JSON file
@@ -178,7 +239,10 @@ startup with a message naming the setting.
 | `MDM_TLS_AUTO` | `tls_auto` | `false` | serve HTTPS with a certificate issued by the server CA for the `server_url` host |
 | `MDM_CLIENT_CERT_MODE` | `client_cert_mode` | `header` if a header is set, else `tls` | `tls`: request client certs on our TLS listener; `header`: trust the proxy header |
 | `MDM_CLIENT_CERT_HEADER` | `client_cert_header` | | header carrying the client certificate from a trusted proxy |
-| `MDM_ADMIN_TOKEN` | `admin_token` | | bootstrap admin bearer token (≥ 16 chars); use it to create API tokens |
+| `MDM_CLIENT_CERT_PROXY_SECRET` | `client_cert_proxy_secret` | | shared secret the proxy sends on every request; **required in header mode** (≥ 16 chars) |
+| `MDM_CLIENT_CERT_PROXY_SECRET_HEADER` | `client_cert_proxy_secret_header` | `X-MDM-Proxy-Secret` | header carrying the proxy secret (must differ from `client_cert_header`) |
+| `MDM_TRUSTED_PROXIES` | `trusted_proxies` | | optional comma-separated IPs/CIDRs the proxy connects from; other sources never get header certificates |
+| `MDM_ADMIN_TOKEN` | `admin_token` | | bootstrap admin bearer token (≥ 16 chars); the only credential that can manage API tokens |
 | `MDM_APNS_CERT` / `MDM_APNS_KEY` | `apns_cert` / `apns_key` | | APNs MDM push certificate and key (PEM) |
 | `MDM_APNS_SANDBOX` | `apns_sandbox` | `false` | use the APNs development gateway |
 | `MDM_PROFILE_SIGNING_CERT` / `MDM_PROFILE_SIGNING_KEY` | `profile_signing_cert` / `profile_signing_key` | | PEM certificate (+ chain) and key that sign the enrollment profile instead of the CA |
@@ -194,24 +258,53 @@ query string (the profile download URL carries the token secret).
 
 ## Admin API
 
-All endpoints under `/api/v1/` require `Authorization: Bearer <token>`
-(the bootstrap token or an API token created in Settings). The full endpoint
-list is in [internal/api/doc.go](internal/api/doc.go). Example:
+All endpoints under `/api/v1/` except `/health` and `/openapi.json` require
+`Authorization: Bearer <token>` (the bootstrap token or an API token created
+in Settings). Request bodies are JSON and need
+`Content-Type: application/json` (415 otherwise). The full endpoint list is
+in [internal/api/doc.go](internal/api/doc.go); an OpenAPI 3.1 description
+is served at `/api/v1/openapi.json`. Examples:
 
 ```sh
+# List devices
 curl -H "Authorization: Bearer $MDM_ADMIN_TOKEN" http://localhost:8080/api/v1/devices
-curl -H "Authorization: Bearer $MDM_ADMIN_TOKEN" -X POST \
-  -d '{"description":"lab","platform":"macos","max_uses":1}' \
+
+# Create a single-use macOS enrollment token (the secret is shown once)
+curl -H "Authorization: Bearer $MDM_ADMIN_TOKEN" -H 'Content-Type: application/json' \
+  -X POST -d '{"description":"lab","platform":"macos","max_uses":1}' \
   http://localhost:8080/api/v1/enrollment-tokens
+
+# Create an API token for automation (bootstrap token only; expires in 90 days by default)
+curl -H "Authorization: Bearer $MDM_ADMIN_TOKEN" -H 'Content-Type: application/json' \
+  -X POST -d '{"name":"ci"}' http://localhost:8080/api/v1/api-tokens
+
+# Queue a restart, then approve a re-enrollment of a device
+curl -H "Authorization: Bearer $MDM_ADMIN_TOKEN" -H 'Content-Type: application/json' \
+  -X POST -d '{"type":"RestartDevice"}' http://localhost:8080/api/v1/devices/$DEVICE_ID/commands
+curl -H "Authorization: Bearer $MDM_ADMIN_TOKEN" -X POST \
+  http://localhost:8080/api/v1/devices/$DEVICE_ID/allow-reenroll
+
+# Upload a .mobileconfig as is (≤ 1 MiB)
+curl -H "Authorization: Bearer $MDM_ADMIN_TOKEN" -H 'Content-Type: application/x-apple-aspen-config' \
+  --data-binary @wifi.mobileconfig 'http://localhost:8080/api/v1/profiles?name=Wi-Fi'
+
+# Audit events of the bootstrap token
+curl -H "Authorization: Bearer $MDM_ADMIN_TOKEN" 'http://localhost:8080/api/v1/audit?actor=api:bootstrap&limit=20'
 ```
 
 ## Limitations
 
-- **Single replica**: Windows OMA-DM session state is kept in memory. Run one
-  instance (or use sticky sessions per device).
+- **Single replica only**: Windows OMA-DM session state (and macOS NotNow
+  bookkeeping) is kept in process memory. This version must run as exactly
+  one instance.
+- Remote lock is macOS only (not supported for Windows).
 - No Apple Automated Device Enrollment (ADE/DEP), Declarative Device
   Management, user channel or bootstrap tokens; no Windows Autopilot, Entra
   ID (federated) enrollment, WNS push or MSI app deployment yet. Windows
   devices are reached on their next scheduled poll.
-- SCEP renewal issues a certificate but does not rebind the device.
+- Certificate renewal: macOS SCEP renewal (RenewalReq signed with the
+  current identity) rebinds the device to the new certificate. Windows
+  WSTEP renewal is not implemented; a Windows device whose certificate
+  expires must re-enroll (no approval is needed once the old certificate
+  has expired).
 - The in-memory store loses everything on restart; it is for development.

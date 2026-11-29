@@ -8,7 +8,9 @@
 //   - Auth: every endpoint requires "Authorization: Bearer <secret>". The
 //     secret is either Config.BootstrapToken (constant-time compare; actor
 //     "api:bootstrap") or an API token resolved with
-//     Services.APITokens.Authenticate (actor "api:"+token.Name). Missing or
+//     Services.APITokens.Authenticate (actor "api:token:"+token.ID; the
+//     name is not used because it is admin-chosen and could spoof another
+//     actor — it is in the api_token.created event details). Missing or
 //     invalid -> 401 with WWW-Authenticate: Bearer. The actor is put on the
 //     request context with core.WithActor.
 //   - Bodies are JSON (Content-Type application/json; max 32 MiB). Unknown
@@ -31,7 +33,8 @@
 //	GET    /api/v1/devices?platform=&status=&search=&limit=&offset= -> list of core.Device
 //	GET    /api/v1/devices/{id}                 -> core.Device
 //	DELETE /api/v1/devices/{id}                 -> 204 (Devices.Delete)
-//	POST   /api/v1/devices/{id}/unenroll        -> 204 (Devices.Unenroll, reason "admin")
+//	POST   /api/v1/devices/{id}/unenroll        -> 204 (Devices.Unenroll, reason "admin"; status
+//	                                               becomes "unenrolling" until the device confirms)
 //	GET    /api/v1/devices/{id}/inventory?limit=&offset= -> list of core.InventorySnapshot
 //	GET    /api/v1/devices/{id}/enrollments     -> {"items":[core.Enrollment]}
 //	GET    /api/v1/devices/{id}/commands?status=&limit=&offset= -> list of core.Command
@@ -57,6 +60,8 @@
 //	GET    /api/v1/api-tokens?limit=&offset=    -> list of core.APIToken
 //	POST   /api/v1/api-tokens                   body {"name":"..","expires_at":null} -> 201 APITokenCreated
 //	DELETE /api/v1/api-tokens/{id}              -> 204 (revoke)
+//	  (all three: bootstrap token only, else 403 forbidden; expires_at
+//	  null/omitted -> now+90d, max now+365d; name "bootstrap" reserved)
 //	GET    /api/v1/audit?target_type=&target_id=&actor=&action=&since=<RFC3339>&limit=&offset=
 //	                                            -> list of core.AuditEvent
 //
@@ -68,13 +73,17 @@
 //	POST   /api/v1/devices/{id}/actions/wipe    body {pin} (optional) -> 201 core.Command
 //	POST   /api/v1/devices/{id}/actions/restart -> 201 core.Command
 //	POST   /api/v1/devices/{id}/actions/refresh-inventory -> 201 {"items":[core.Command]}
+//	POST   /api/v1/devices/{id}/allow-reenroll  -> 200 core.Device (Services.AllowReenroll; 501
+//	                                               if Devices is not a core.ReenrollApprover)
 //
 // GET /devices also accepts ?q= as an alias of ?search=. POST/PUT /profiles
 // also accept a raw .mobileconfig body (Content-Type
 // application/x-apple-aspen-config) with ?name=&description= (platform
 // macos). POST /enrollment-tokens additionally returns
 // "windows_discovery_url" and "windows_username" for Windows tokens.
-// Extra error codes: request_too_large 413, unsupported_media_type 415.
+// Extra error codes: forbidden 403, request_too_large 413 (body > 32 MiB, or
+// a profile payload > 1 MiB), unsupported_media_type 415. GET /info also
+// returns "actor" and "can_manage_api_tokens" for the caller.
 //
 // Required tests: auth (missing/invalid/bootstrap/API token), error format
 // and status mapping for each sentinel, pagination next_offset, every route

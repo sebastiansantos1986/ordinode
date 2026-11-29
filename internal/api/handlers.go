@@ -1,6 +1,7 @@
 package api
 
 import (
+	"errors"
 	"net/http"
 	"strings"
 	"time"
@@ -15,8 +16,23 @@ func (a *API) health(w http.ResponseWriter, _ *http.Request) {
 	a.writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 }
 
-func (a *API) info(w http.ResponseWriter, _ *http.Request) {
-	a.writeJSON(w, http.StatusOK, a.cfg.Info)
+// infoResponse extends Info with facts about the caller, so the UI can hide
+// what the caller may not do.
+type infoResponse struct {
+	Info
+	// Actor is the audit actor of the caller ("api:bootstrap" or
+	// "api:token:<id>").
+	Actor string `json:"actor"`
+	// CanManageAPITokens is true only for the bootstrap token.
+	CanManageAPITokens bool `json:"can_manage_api_tokens"`
+}
+
+func (a *API) info(w http.ResponseWriter, r *http.Request) {
+	a.writeJSON(w, http.StatusOK, infoResponse{
+		Info:               a.cfg.Info,
+		Actor:              core.ActorFromContext(r.Context()),
+		CanManageAPITokens: isBootstrap(r),
+	})
 }
 
 func (a *API) openAPI(w http.ResponseWriter, _ *http.Request) {
@@ -41,9 +57,7 @@ func (a *API) listDevices(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	status := core.DeviceStatus(q.Get("status"))
-	switch status {
-	case "", core.DeviceStatusPending, core.DeviceStatusEnrolled, core.DeviceStatusUnenrolled:
-	default:
+	if status != "" && !status.Valid() {
 		a.fail(w, r, invalidf("unknown device status %q", string(status)))
 		return
 	}
@@ -84,6 +98,27 @@ func (a *API) unenrollDevice(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// allowReenroll approves one re-enrollment of the device: the next
+// enrollment that presents this device's identifier (within core's
+// ReenrollWindow) may replace the device's current identity certificate.
+// Without this approval core refuses an enrollment for an identifier that
+// is still bound to an unrevoked certificate (so a leaked enrollment secret
+// cannot take over an existing device). Core audits it
+// ("device.reenroll_allowed"). 501 if Services.Devices does not implement
+// core.ReenrollApprover.
+func (a *API) allowReenroll(w http.ResponseWriter, r *http.Request) {
+	if err := decodeJSON(w, r, &struct{}{}, true); err != nil {
+		a.fail(w, r, err)
+		return
+	}
+	d, err := a.cfg.Services.AllowReenroll(r.Context(), r.PathValue("id"))
+	if err != nil {
+		a.fail(w, r, err)
+		return
+	}
+	a.writeJSON(w, http.StatusOK, d)
 }
 
 func (a *API) deviceInventory(w http.ResponseWriter, r *http.Request) {
@@ -317,8 +352,11 @@ func (a *API) profileInput(w http.ResponseWriter, r *http.Request) (core.Profile
 	}
 	switch mt {
 	case contentTypeMobileConfig, "application/octet-stream":
-		body, err := readBody(w, r)
+		body, err := readBodyLimit(w, r, maxProfileBytes)
 		if err != nil {
+			if errors.Is(err, errTooLarge) {
+				return in, errProfileTooLarge
+			}
 			return in, err
 		}
 		if len(body) == 0 {
@@ -332,11 +370,27 @@ func (a *API) profileInput(w http.ResponseWriter, r *http.Request) (core.Profile
 			MobileConfig: body,
 		}
 	default:
-		if err := decodeJSON(w, r, &in, false); err != nil {
+		if err := decodeJSONLimit(w, r, &in, false, maxProfileJSONBytes); err != nil {
+			if errors.Is(err, errTooLarge) {
+				return in, errProfileTooLarge
+			}
 			return in, err
 		}
 	}
+	if profilePayloadSize(in) > maxProfileBytes {
+		return in, errProfileTooLarge
+	}
 	return in, nil
+}
+
+// profilePayloadSize is the size of the content delivered to devices: the
+// decoded .mobileconfig, or the sum of the Windows items' LocURIs and data.
+func profilePayloadSize(in core.ProfileInput) int {
+	n := len(in.MobileConfig)
+	for _, it := range in.WindowsItems {
+		n += len(it.LocURI) + len(it.Data)
+	}
+	return n
 }
 
 func validateProfileInput(in core.ProfileInput, create bool) error {
@@ -534,6 +588,15 @@ func (a *API) revokeEnrollmentToken(w http.ResponseWriter, r *http.Request) {
 // ---------------------------------------------------------------------------
 // API tokens
 
+// API token lifetimes: tokens created without "expires_at" expire after
+// apiTokenDefaultTTL; no token may live longer than apiTokenMaxTTL.
+const (
+	apiTokenDefaultTTL = 90 * 24 * time.Hour
+	apiTokenMaxTTL     = 365 * 24 * time.Hour
+	// apiTokenTTLSlack tolerates client clock skew for "now + 365 days".
+	apiTokenTTLSlack = time.Hour
+)
+
 type createAPITokenRequest struct {
 	Name      string     `json:"name"`
 	ExpiresAt *time.Time `json:"expires_at"`
@@ -568,8 +631,23 @@ func (a *API) createAPIToken(w http.ResponseWriter, r *http.Request) {
 		a.fail(w, r, invalidf("field \"name\" is too long"))
 		return
 	}
-	if req.ExpiresAt != nil && !req.ExpiresAt.After(time.Now()) {
+	for _, reserved := range reservedTokenNames {
+		if strings.EqualFold(req.Name, reserved) {
+			a.fail(w, r, invalidf("the name %q is reserved", reserved))
+			return
+		}
+	}
+	now := time.Now()
+	if req.ExpiresAt == nil {
+		exp := now.Add(apiTokenDefaultTTL).UTC().Truncate(time.Second)
+		req.ExpiresAt = &exp
+	}
+	if !req.ExpiresAt.After(now) {
 		a.fail(w, r, invalidf("\"expires_at\" must be in the future"))
+		return
+	}
+	if req.ExpiresAt.After(now.Add(apiTokenMaxTTL + apiTokenTTLSlack)) {
+		a.fail(w, r, invalidf("\"expires_at\" must be at most 365 days in the future"))
 		return
 	}
 	tok, secret, err := a.cfg.Services.APITokens.Create(r.Context(), req.Name, req.ExpiresAt)

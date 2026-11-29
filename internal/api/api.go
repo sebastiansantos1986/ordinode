@@ -69,11 +69,18 @@ type ListResponse[T any] struct {
 	NextOffset *int `json:"next_offset"`
 }
 
-// Actor names used for audit (see core.ActorFromContext).
+// Actor names used for audit (see core.ActorFromContext). API tokens are
+// identified by their immutable ID, never by their (admin-chosen) name, so a
+// token cannot impersonate "api:bootstrap" or another token in the audit log.
+// The name is recorded in the details of the api_token.created event.
 const (
 	actorBootstrap   = "api:bootstrap"
-	actorTokenPrefix = "api:"
+	actorTokenPrefix = "api:token:"
 )
+
+// reservedTokenNames cannot be used for API tokens (compared
+// case-insensitively).
+var reservedTokenNames = []string{"bootstrap"}
 
 // Public (unauthenticated) paths, in addition to the documented API.
 const (
@@ -180,7 +187,27 @@ func (a *API) authenticate(r *http.Request) (string, error) {
 	if tok == nil {
 		return "", errBadAuth
 	}
-	return actorTokenPrefix + tok.Name, nil
+	return actorTokenPrefix + tok.ID, nil
+}
+
+// isBootstrap reports whether the request was authenticated with the
+// bootstrap token.
+func isBootstrap(r *http.Request) bool {
+	return core.ActorFromContext(r.Context()) == actorBootstrap
+}
+
+// bootstrapOnly restricts h to requests authenticated with the bootstrap
+// token (403 forbidden otherwise). API tokens cannot mint, list or revoke
+// API tokens, so a leaked API token cannot be used to persist access.
+func (a *API) bootstrapOnly(h http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if !isBootstrap(r) {
+			a.writeError(w, r, http.StatusForbidden, "forbidden",
+				"API tokens can only be managed with the bootstrap admin token (MDM_ADMIN_TOKEN)")
+			return
+		}
+		h(w, r)
+	}
 }
 
 // route is one path with its per-method handlers.
@@ -225,6 +252,7 @@ func (a *API) routes() {
 	a.handle(p+"devices", route{get: a.listDevices})
 	a.handle(p+"devices/{id}", route{get: a.getDevice, del: a.deleteDevice})
 	a.handle(p+"devices/{id}/unenroll", route{post: a.unenrollDevice})
+	a.handle(p+"devices/{id}/allow-reenroll", route{post: a.allowReenroll})
 	a.handle(p+"devices/{id}/inventory", route{get: a.deviceInventory})
 	a.handle(p+"devices/{id}/enrollments", route{get: a.deviceEnrollments})
 	a.handle(p+"devices/{id}/commands", route{get: a.deviceCommands, post: a.enqueueCommand})
@@ -243,8 +271,8 @@ func (a *API) routes() {
 	a.handle(p+"enrollment-tokens", route{get: a.listEnrollmentTokens, post: a.createEnrollmentToken})
 	a.handle(p+"enrollment-tokens/{id}", route{get: a.getEnrollmentToken, del: a.revokeEnrollmentToken})
 
-	a.handle(p+"api-tokens", route{get: a.listAPITokens, post: a.createAPIToken})
-	a.handle(p+"api-tokens/{id}", route{del: a.revokeAPIToken})
+	a.handle(p+"api-tokens", route{get: a.bootstrapOnly(a.listAPITokens), post: a.bootstrapOnly(a.createAPIToken)})
+	a.handle(p+"api-tokens/{id}", route{del: a.bootstrapOnly(a.revokeAPIToken)})
 
 	a.handle(p+"audit", route{get: a.listAudit})
 

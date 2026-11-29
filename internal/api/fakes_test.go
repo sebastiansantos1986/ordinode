@@ -13,12 +13,22 @@ import (
 // returns core.ErrNotImplemented when it is nil.
 
 type fakeDevices struct {
-	get         func(ctx context.Context, id string) (*core.Device, error)
-	list        func(ctx context.Context, f core.DeviceFilter) ([]core.Device, error)
-	del         func(ctx context.Context, id string) error
-	unenroll    func(ctx context.Context, id, reason string) error
-	inventory   func(ctx context.Context, id string, p core.Page) ([]core.InventorySnapshot, error)
-	enrollments func(ctx context.Context, id string) ([]core.Enrollment, error)
+	get           func(ctx context.Context, id string) (*core.Device, error)
+	list          func(ctx context.Context, f core.DeviceFilter) ([]core.Device, error)
+	del           func(ctx context.Context, id string) error
+	unenroll      func(ctx context.Context, id, reason string) error
+	inventory     func(ctx context.Context, id string, p core.Page) ([]core.InventorySnapshot, error)
+	enrollments   func(ctx context.Context, id string) ([]core.Enrollment, error)
+	allowReenroll func(ctx context.Context, id string) (*core.Device, error)
+}
+
+var _ core.ReenrollApprover = (*fakeDevices)(nil)
+
+func (f *fakeDevices) AllowReenroll(ctx context.Context, id string) (*core.Device, error) {
+	if f.allowReenroll == nil {
+		return nil, core.ErrNotImplemented
+	}
+	return f.allowReenroll(ctx, id)
 }
 
 func (f *fakeDevices) Get(ctx context.Context, id string) (*core.Device, error) {

@@ -2,12 +2,17 @@
 # forwarding).
 #
 #   export MDM_ADMIN_TOKEN=$(openssl rand -hex 24)
+#   export POSTGRES_PASSWORD=$(openssl rand -hex 24)
+#   export MDM_CLIENT_CERT_PROXY_SECRET=$(openssl rand -hex 32)
 #   export MDM_SERVER_URL=https://mdm.example.com
 #   docker compose -f deploy/docker-compose.yml up -d --build            # mdm + postgres
 #   docker compose -f deploy/docker-compose.yml --profile proxy up -d    # + Caddy on :443
 #
 # Put the APNs push certificate and key in deploy/secrets/ (push.pem,
 # push.key) and uncomment the MDM_APNS_* lines.
+#
+# Run exactly ONE mdm replica: Windows OMA-DM session state is kept in
+# memory (do not `docker compose up --scale mdm=N`).
 
 services:
   postgres:
@@ -16,7 +21,7 @@ services:
     environment:
       POSTGRES_DB: mdm
       POSTGRES_USER: mdm
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-mdm}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}
     volumes:
       - pgdata:/var/lib/postgresql/data
     healthcheck:
@@ -37,13 +42,19 @@ services:
       MDM_SERVER_URL: ${MDM_SERVER_URL:?set MDM_SERVER_URL, e.g. https://mdm.example.com}
       MDM_ADMIN_TOKEN: ${MDM_ADMIN_TOKEN:?set MDM_ADMIN_TOKEN (at least 16 characters)}
       MDM_STORE: postgres
-      MDM_POSTGRES_DSN: postgres://mdm:${POSTGRES_PASSWORD:-mdm}@postgres:5432/mdm?sslmode=disable
+      MDM_POSTGRES_DSN: postgres://mdm:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}@postgres:5432/mdm?sslmode=disable
       MDM_LISTEN_ADDR: ":8080"
       MDM_DATA_DIR: /data
       MDM_ORG_NAME: ${MDM_ORG_NAME:-MDM}
       MDM_LOG_FORMAT: json
-      # TLS terminates at the proxy, which forwards the client certificate:
+      # TLS terminates at the proxy, which forwards the client certificate
+      # and proves it is the proxy with a shared secret header (requests
+      # without the secret are treated as carrying no certificate):
       MDM_CLIENT_CERT_HEADER: X-SSL-Client-Cert
+      MDM_CLIENT_CERT_PROXY_SECRET: ${MDM_CLIENT_CERT_PROXY_SECRET:?set MDM_CLIENT_CERT_PROXY_SECRET (at least 16 characters)}
+      # MDM_CLIENT_CERT_PROXY_SECRET_HEADER: X-MDM-Proxy-Secret   # default
+      # Optionally also restrict the source address of proxied requests:
+      # MDM_TRUSTED_PROXIES: 172.16.0.0/12
       # MDM_APNS_CERT: /secrets/push.pem
       # MDM_APNS_KEY: /secrets/push.key
     volumes:
@@ -60,6 +71,7 @@ services:
     restart: unless-stopped
     depends_on: [mdm]
     environment:
+      MDM_CLIENT_CERT_PROXY_SECRET: ${MDM_CLIENT_CERT_PROXY_SECRET:?set MDM_CLIENT_CERT_PROXY_SECRET}
       MDM_DOMAIN: ${MDM_DOMAIN:-mdm.example.com}
       MDM_ENROLL_DOMAIN: ${MDM_ENROLL_DOMAIN:-enterpriseenrollment.example.com}
     ports:

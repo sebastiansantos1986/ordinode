@@ -43,13 +43,22 @@
 
   function clear(el) { while (el.firstChild) el.removeChild(el.firstChild); return el; }
 
+  // safeHref allows only: in-page fragments ("#..."), same-origin absolute
+  // paths ("/x", but not "//host" or "/\\host", which browsers treat as
+  // another origin), absolute http(s) URLs and the Windows enrollment
+  // scheme. Anything else (javascript:, data:, relative tricks) becomes "#".
   function safeHref(v) {
     var s = String(v);
-    if (s.charAt(0) === '#' || (s.charAt(0) === '/' && s.charAt(1) !== '/')) return s;
-    try {
-      var u = new URL(s, location.href);
-      if (u.protocol === 'https:' || u.protocol === 'http:' || u.protocol === 'ms-device-enrollment:') return s;
-    } catch (e) { /* fall through */ }
+    if (/[\\\u0000-\u001f\u007f]/.test(s)) return '#';
+    if (s.charAt(0) === '#') return s;
+    if (s.charAt(0) === '/') return s.charAt(1) === '/' ? '#' : s;
+    var m = /^([a-zA-Z][a-zA-Z0-9+.-]*):/.exec(s);
+    if (!m) return '#';
+    var scheme = m[1].toLowerCase();
+    if (scheme === 'http' || scheme === 'https') {
+      try { return new URL(s).host ? s : '#'; } catch (e) { return '#'; }
+    }
+    if (scheme === 'ms-device-enrollment') return s;
     return '#';
   }
 
@@ -383,6 +392,7 @@
   // Status helpers
 
   var DELIVERABLE = ['queued', 'sent', 'notnow'];
+  var DEVICE_STATUSES = [['', 'Any status'], ['enrolled', 'Enrolled'], ['pending', 'Enrolling'], ['unenrolling', 'Unenrolling'], ['unenrolled', 'Unenrolled']];
 
   function commandPill(status) {
     switch (status) {
@@ -398,6 +408,7 @@
 
   function deviceState(d, pending) {
     if (d.status === 'unenrolled') return ['Unenrolled', 'gray'];
+    if (d.status === 'unenrolling') return ['Unenrolling', 'orange'];
     if (d.status === 'pending') return ['Enrolling', 'blue'];
     var seen = parseTime(d.last_seen_at);
     if (seen !== null && Date.now() - seen > 7 * 86400 * 1000) return ['Not seen 7d+', 'orange'];
@@ -429,10 +440,11 @@
   function viewDevices(ctx) {
     var platform = ctx.query.get('platform') || '';
     var search = ctx.query.get('search') || '';
+    var status = ctx.query.get('status') || '';
     var limit = 100;
 
     return Promise.all([
-      get('/devices', { platform: platform, search: search, limit: limit }),
+      get('/devices', { platform: platform, search: search, status: status, limit: limit }),
       get('/devices', { limit: 500 }),
       fetchPending()
     ]).then(function (res) {
@@ -450,8 +462,11 @@
         stat('Commands pending', pending.failed ? '—' : pending.list.length + (pending.more ? '+' : '')));
 
       var searchInput = h('input', { type: 'search', placeholder: 'Name, serial or identifier', value: search, name: 'search' });
+      var statusSel = select(DEVICE_STATUSES, status, { name: 'status' });
+      statusSel.addEventListener('change', function () { go(platform, searchInput.value.trim()); });
       var form = h('form', { class: 'toolbar', role: 'search', onSubmit: function (ev) { ev.preventDefault(); go(platform, searchInput.value.trim()); } },
         h('label', { class: 'field field-grow' }, 'Search', searchInput),
+        field('Status', statusSel),
         h('div', { class: 'segmented', role: 'group', 'aria-label': 'Platform' },
           [['', 'All'], ['macos', 'macOS'], ['windows', 'Windows']].map(function (p) {
             return button(p[1], function () { go(p[0], searchInput.value.trim()); }, '', { 'aria-pressed': platform === p[0] ? 'true' : 'false', 'data-plat': p[0] });
@@ -467,10 +482,12 @@
         var q = new URLSearchParams();
         if (p) q.set('platform', p);
         if (s) q.set('search', s);
+        if (statusSel.value) q.set('status', statusSel.value);
         var target = '#/devices' + (q.toString() ? '?' + q.toString() : '');
         if (location.hash === target) return;
         // Re-render in place and keep focus where the user is working.
-        state.restoreFocus = document.activeElement === searchInput ? 'input[type="search"]' : '[data-plat="' + p + '"]';
+        state.restoreFocus = document.activeElement === searchInput ? 'input[type="search"]'
+          : document.activeElement === statusSel ? 'select[name="status"]' : '[data-plat="' + p + '"]';
         history.replaceState(null, '', target);
         render();
       }
@@ -490,13 +507,13 @@
       }
       list.forEach(function (d) { tbody.push(rowFor(d)); });
       var tbl = table('table-wide', 'Devices', ['Device', 'Platform', 'OS version', 'Serial', 'Last check-in', 'Status'], tbody,
-        search || platform ? 'No devices match.' : 'No devices yet. Create an enrollment link to enroll the first one.');
+        search || platform || status ? 'No devices match.' : 'No devices yet. Create an enrollment link to enroll the first one.');
       var wrap = h('div', { class: 'table-wrap' }, tbl);
       if (next != null) {
         var foot = h('div', { class: 'table-foot' });
         var offset = next;
         var moreBtn = actionButton('Load more', '', function () {
-          return get('/devices', { platform: platform, search: search, limit: limit, offset: offset }).then(function (d) {
+          return get('/devices', { platform: platform, search: search, status: status, limit: limit, offset: offset }).then(function (d) {
             var body = tbl.querySelector('tbody');
             items(d).forEach(function (x) { list.push(x); body.append(rowFor(x)); });
             offset = d.next_offset;
@@ -605,16 +622,19 @@
           onConfirm: function () { return enqueue({ type: 'RestartDevice' }, 'Restart'); }
         });
       }, '', { disabled: !enrolled }),
-      button('Lock', function () {
+      // Remote lock is macOS only: Windows has no lock command in this version.
+      isMac ? button('Lock', function () {
         openConfirm(confirmSlot, {
-          title: 'Lock this ' + noun + '?',
-          body: isMac ? 'The Mac locks at its next check-in and needs this PIN to unlock.'
-            : 'The PC requires a password at the lock screen and restarts at its next management session.',
+          title: 'Lock this Mac?',
+          body: 'The Mac locks at its next check-in and needs this PIN to unlock.',
           confirmLabel: 'Lock device',
-          pin: isMac, message: isMac,
+          pin: true, message: true,
           onConfirm: function (v) { return enqueue({ type: 'DeviceLock', pin: v.pin, message: v.message }, 'Lock'); }
         });
-      }, '', { disabled: !enrolled }),
+      }, '', { disabled: !enrolled }) : button('Lock', null, '', {
+        disabled: true, title: 'Remote lock is not supported for Windows devices in this version.',
+        'aria-describedby': 'winlock-note'
+      }),
       button('Erase', function () {
         openConfirm(confirmSlot, {
           title: 'Erase this ' + noun + '?',
@@ -622,7 +642,7 @@
             : 'This resets the PC and removes all data, apps and settings. It cannot be undone.',
           confirmLabel: 'Erase device', danger: true,
           pin: isMac,
-          typeToConfirm: isMac ? '' : 'ERASE',
+          typeToConfirm: isMac ? deviceName(d) : 'ERASE',
           onConfirm: function (v) { return enqueue({ type: 'EraseDevice', pin: v.pin }, 'Erase'); }
         });
       }, 'btn-danger-outline', { disabled: !enrolled })
@@ -639,7 +659,11 @@
 
     var notice = !enrolled ? h('p', { class: 'notice', text: d.status === 'pending'
       ? 'This device is still enrolling; commands can be sent once enrollment completes.'
-      : 'This device is unenrolled; it no longer accepts commands.' }) : null;
+      : d.status === 'unenrolling'
+        ? 'Unenroll requested: the device was told to remove management and becomes unenrolled when it confirms (at its next check-in).'
+        : 'This device is unenrolled; it no longer accepts commands.' }) : null;
+    var winLockNote = !isMac ? h('p', { class: 'muted small', id: 'winlock-note',
+      text: 'Remote lock is not supported for Windows devices in this version. Use Erase for a lost PC.' }) : null;
 
     // Inventory.
     var g = function (k) { return latest(snaps, k); };
@@ -650,10 +674,13 @@
       ['OS', [g('os_name'), g('os_version') || d.os_version].filter(Boolean).join(' ') || '—'],
       ['OS build', g('build_version') || (d.apple && d.apple.build_version) || '—']
     ];
+    var diskEnc = g('disk_encryption_enabled');
     if (isMac) {
-      rows.push(['FileVault', onOff(g('filevault_enabled'))], ['Firewall', onOff(g('firewall_enabled'))],
+      if (diskEnc === undefined) diskEnc = g('filevault_enabled');
+      rows.push(['Disk encryption (FileVault)', onOff(diskEnc)], ['Firewall', onOff(g('firewall_enabled'))],
         ['SIP', onOff(g('sip_enabled'))]);
     } else {
+      rows.push(['Disk encryption (BitLocker)', onOff(diskEnc)]);
       rows.push(['Manufacturer', g('manufacturer') || '—'],
         ['Edition', (d.windows && d.windows.os_edition) || '—'],
         ['Firmware', g('firmware_version') || '—']);
@@ -727,15 +754,30 @@
       h('h2', { id: 'manage-title', text: 'Manage' }),
       h('div', { class: 'actions' },
         actionButton('Unenroll', 'btn-small', function () {
-          if (!window.confirm('Unenroll ' + deviceName(d) + '? Pending commands are canceled and its certificates revoked.')) return null;
-          return api('POST', '/devices/' + enc(d.id) + '/unenroll').then(function () { toast('Device unenrolled'); ctx.reload(); });
+          if (!window.confirm('Unenroll ' + deviceName(d) + '? The device is told to remove management (managed profiles and settings are removed) at its next check-in. ' +
+            'When it confirms it becomes unenrolled: pending commands are canceled and its certificates revoked.')) return null;
+          return api('POST', '/devices/' + enc(d.id) + '/unenroll').then(function () { toast('Unenroll requested'); ctx.reload(); });
+        }, { disabled: d.status === 'unenrolled' || d.status === 'unenrolling' }),
+        actionButton('Allow re-enrollment', 'btn-small', function () {
+          if (!window.confirm('Allow re-enrollment of ' + deviceName(d) + '? The next enrollment that presents this device\u2019s identifier (' +
+            (d.identifier || d.id) + ') replaces its current certificate and takes over this device record. ' +
+            'The approval is used once and expires after a limited time (24 hours by default). ' +
+            'Only do this when you are re-enrolling this device yourself, e.g. after a reinstall.')) return null;
+          return api('POST', '/devices/' + enc(d.id) + '/allow-reenroll').then(function (nd) {
+            toast(nd && nd.reenroll_allowed_until ? 'Re-enrollment allowed until ' + fmtTime(nd.reenroll_allowed_until) : 'Re-enrollment allowed');
+            ctx.reload();
+          });
         }, { disabled: d.status === 'unenrolled' }),
         actionButton('Delete device', 'btn-small btn-danger-outline', function () {
           if (!window.confirm('Delete ' + deviceName(d) + ' and its history? It can enroll again later as a new device.')) return null;
           return api('DELETE', '/devices/' + enc(d.id)).then(function () { toast('Device deleted'); location.hash = '#/devices'; });
-        })));
+        })),
+      h('p', { class: 'muted small', text: 'A device that is still enrolled cannot enroll again (for example after reinstalling macOS or resetting Windows) ' +
+        'until you allow re-enrollment, so a leaked enrollment secret cannot take over an existing device.' }),
+      d.reenroll_allowed_until ? h('p', { class: 'notice', text: 'Re-enrollment allowed until ' + fmtTime(d.reenroll_allowed_until) + '.' }) : null,
+      d.status === 'unenrolling' && d.unenroll_requested_at ? h('p', { class: 'muted small', text: 'Unenroll requested ' + fmtAgo(d.unenroll_requested_at) + '.' }) : null);
 
-    ctx.mount(h('a', { class: 'back-link', href: '#/devices' }, '← All devices'), head, notice, confirmSlot,
+    ctx.mount(h('a', { class: 'back-link', href: '#/devices' }, '← All devices'), head, notice, winLockNote, confirmSlot,
       h('div', { class: 'grid-2' }, invCard, profCard), hist, manage);
   }
 
@@ -801,7 +843,7 @@
         if (!/^[0-9]{6}$/.test(v.pin)) { errEl.textContent = 'Enter a 6-digit PIN.'; pin.focus(); return null; }
       }
       if (msg) v.message = msg.value.trim();
-      if (typed && typed.value.trim() !== o.typeToConfirm) { errEl.textContent = 'Type ' + o.typeToConfirm + ' to confirm.'; typed.focus(); return null; }
+      if (typed && typed.value.trim() !== String(o.typeToConfirm).trim()) { errEl.textContent = 'Type ' + o.typeToConfirm + ' to confirm.'; typed.focus(); return null; }
       return o.onConfirm(v).then(function () { clear(slot); }, function (e) { errEl.textContent = errMsg(e); });
     }));
     var panel = h('div', { class: 'confirm' + (o.danger ? ' confirm-danger' : ''), role: 'dialog', 'aria-modal': 'false', 'aria-labelledby': titleId },
@@ -1036,7 +1078,7 @@
   // Commands
 
   var COMMAND_TYPES = ['DeviceInformation', 'SecurityInfo', 'InstalledApplicationList', 'ProfileList', 'InstallProfile',
-    'RemoveProfile', 'DeviceLock', 'EraseDevice', 'RestartDevice', 'WindowsRaw'];
+    'RemoveProfile', 'DeviceLock', 'EraseDevice', 'RestartDevice', 'Unenroll', 'WindowsRaw'];
 
   function viewCommands(ctx) {
     var status = ctx.query.get('status') || '';
@@ -1222,7 +1264,14 @@
     var q = ctx.query;
     var filters = { action: q.get('action') || '', target_type: q.get('target_type') || '', actor: q.get('actor') || '', target_id: q.get('target_id') || '' };
     var limit = 100;
-    return get('/audit', Object.assign({ limit: limit }, filters)).then(function (data) {
+    // Resolve api:token:<id> actors to token names (bootstrap only).
+    var names = loadInfo().then(function (info) {
+      return info && info.can_manage_api_tokens ? get('/api-tokens', { limit: 500 }).then(items) : [];
+    }).catch(function () { return []; });
+    return Promise.all([get('/audit', Object.assign({ limit: limit }, filters)), names]).then(function (res) {
+      var data = res[0];
+      var tokenName = {};
+      res[1].forEach(function (t) { tokenName['api:token:' + t.id] = t.name; });
       var list = items(data);
       var next = data && data.next_offset;
       var action = h('input', { type: 'text', value: filters.action, placeholder: 'e.g. command.queued' });
@@ -1246,7 +1295,7 @@
         var det = e.details || {};
         return h('tr', null,
           h('td', { class: 'nowrap' }, timeEl(e.time, false)),
-          h('td', { text: e.actor || '—' }),
+          h('td', null, e.actor || '—', tokenName[e.actor] ? h('div', { class: 'cell-sub', text: 'token “' + tokenName[e.actor] + '”' }) : null),
           h('td', { class: 'mono primary-cell', text: e.action }),
           h('td', null, targetEl(e)),
           h('td', null, Object.keys(det).sort().map(function (k) { return h('div', { class: 'cell-sub' }, h('span', { class: 'mono', text: k + '=' }), det[k]); })));
@@ -1274,9 +1323,13 @@
   // Settings
 
   function viewSettings(ctx) {
-    return Promise.all([get('/info'), get('/api-tokens', { limit: 500 })]).then(function (r) {
-      var info = r[0] || {};
+    return get('/info').then(function (info) {
+      info = info || {};
       state.info = info;
+      if (!info.can_manage_api_tokens) return [info, null];
+      return get('/api-tokens', { limit: 500 }).then(function (t) { return [info, t]; });
+    }).then(function (r) {
+      var info = r[0];
       var tokens = items(r[1]);
 
       var infoCard = h('section', { class: 'card', 'aria-labelledby': 'srv' }, h('h2', { id: 'srv', text: 'Server' }),
@@ -1285,23 +1338,34 @@
           h('dt', { text: 'Server URL' }), h('dd', { class: 'mono', text: info.server_url || '—' }),
           h('dt', { text: 'Platforms' }), h('dd', { text: (info.platforms || []).map(platformLabel).join(', ') || '—' }),
           h('dt', { text: 'APNs push' }), h('dd', null, info.push_configured ? pill('Configured', 'green') : pill('Not configured', 'orange')),
-          info.apns_topic ? [h('dt', { text: 'APNs topic' }), h('dd', { class: 'mono', text: info.apns_topic })] : null));
+          info.apns_topic ? [h('dt', { text: 'APNs topic' }), h('dd', { class: 'mono', text: info.apns_topic })] : null,
+          h('dt', { text: 'Signed in as' }), h('dd', { class: 'mono', text: info.actor || '—' })));
+
+      if (!info.can_manage_api_tokens) {
+        ctx.mount(pageHead('Settings', 'Server information and admin API tokens'),
+          infoCard,
+          h('section', { class: 'card', 'aria-labelledby': 'api-only' }, h('h2', { id: 'api-only', text: 'API tokens' }),
+            h('p', { class: 'notice', text: 'API tokens can only be created, listed and revoked when signed in with the bootstrap admin token (MDM_ADMIN_TOKEN). ' +
+              'You are signed in with an API token.' })));
+        return;
+      }
 
       var revealSlot = h('div', { 'aria-live': 'polite' });
       var errEl = h('p', { class: 'form-error', role: 'alert' });
       var name = h('input', { type: 'text', required: true, maxlength: '100', placeholder: 'e.g. ci-automation' });
-      var days = h('input', { type: 'number', min: '0', step: '1', value: '90', inputmode: 'numeric' });
+      var days = h('input', { type: 'number', min: '1', max: '365', step: '1', value: '90', inputmode: 'numeric' });
       var submit = h('button', { type: 'submit', class: 'btn btn-primary' }, 'Create API token');
       var form = h('form', { class: 'form', novalidate: true },
-        h('div', { class: 'form-row' }, field('Name', name), field('Expires after (days)', days, '0 = never')), errEl, h('div', null, submit));
+        h('div', { class: 'form-row' }, field('Name', name), field('Expires after (days)', days, '1 to 365 days; API tokens always expire')), errEl, h('div', null, submit));
       form.addEventListener('submit', function (ev) {
         ev.preventDefault();
         if (submit.disabled) return;
         errEl.textContent = '';
         var n = name.value.trim(), d = parseInt(days.value, 10);
         if (!n) { errEl.textContent = 'Enter a name.'; name.focus(); return; }
-        if (isNaN(d) || d < 0) { errEl.textContent = 'Expiry must be 0 or more days.'; days.focus(); return; }
-        var body = { name: n, expires_at: d > 0 ? new Date(Date.now() + d * 86400 * 1000).toISOString() : null };
+        if (n.toLowerCase() === 'bootstrap') { errEl.textContent = 'The name “bootstrap” is reserved.'; name.focus(); return; }
+        if (isNaN(d) || d < 1 || d > 365) { errEl.textContent = 'Expiry must be between 1 and 365 days.'; days.focus(); return; }
+        var body = { name: n, expires_at: new Date(Date.now() + d * 86400 * 1000).toISOString() };
         submit.disabled = true;
         api('POST', '/api-tokens', body).then(function (res) {
           clear(revealSlot);
@@ -1320,12 +1384,14 @@
       var tokenWrap = h('div', { class: 'table-wrap' });
       function renderTokens(list) {
         clear(tokenWrap);
-        tokenWrap.append(h('h2', { text: 'API tokens' }), table('table-wide', 'API tokens', ['Name', 'Prefix', 'Created', 'Last used', 'Expires', 'Status', h('span', { class: 'sr-only', text: 'Actions' })],
+        tokenWrap.append(h('h2', { text: 'API tokens' }),
+          h('p', { class: 'muted small', text: 'API tokens can use every admin endpoint except API token management. In the audit log they appear as api:token:<id>.' }),
+          table('table-wide', 'API tokens', ['Name', 'Prefix', 'Created', 'Last used', 'Expires', 'Status', h('span', { class: 'sr-only', text: 'Actions' })],
           list.map(function (t) {
             var exp = parseTime(t.expires_at);
             var s = t.revoked_at ? ['Revoked', 'gray'] : (exp !== null && exp <= Date.now()) ? ['Expired', 'orange'] : ['Active', 'green'];
             return h('tr', null,
-              h('td', { class: 'primary-cell cell-title', text: t.name }),
+              h('td', { class: 'primary-cell' }, h('span', { class: 'cell-title', text: t.name }), h('div', { class: 'cell-sub mono', text: 'api:token:' + t.id })),
               h('td', { class: 'mono', text: (t.prefix || '') + '…' }),
               h('td', { text: fmtDate(t.created_at) }),
               h('td', null, timeEl(t.last_used_at, true)),
