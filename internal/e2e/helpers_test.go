@@ -39,6 +39,13 @@ const proxyCertHeader = "X-SSL-Client-Cert"
 
 const adminToken = "e2e-bootstrap-admin-token-0123456789"
 
+// proxySecret is the shared secret the TLS-terminating proxy sends in
+// proxySecretHeader (MDM_CLIENT_CERT_PROXY_SECRET).
+const (
+	proxySecret       = "e2e-proxy-secret-0123456789"
+	proxySecretHeader = "X-MDM-Proxy-Secret"
+)
+
 // push is one request received by the fake APNs gateway.
 type push struct {
 	Token     string // hex device token from the path
@@ -67,7 +74,11 @@ func newFakeAPNs(t *testing.T) *fakeAPNs {
 		if code := f.failWith.Load(); code != 0 {
 			w.Header().Set("apns-id", core.NewID())
 			w.WriteHeader(int(code))
-			_, _ = w.Write([]byte(`{"reason":"Unregistered","timestamp":1700000000000}`))
+			if code == http.StatusGone {
+				_, _ = w.Write([]byte(`{"reason":"Unregistered","timestamp":1700000000000}`))
+			} else {
+				_, _ = w.Write([]byte(`{"reason":"InternalServerError"}`))
+			}
 			return
 		}
 		if r.Method != http.MethodPost || !strings.HasPrefix(r.URL.Path, "/3/device/") {
@@ -151,6 +162,9 @@ type env struct {
 	// (the CA unless MDM_PROFILE_SIGNING_CERT is set).
 	profileSigner *x509.Certificate
 	caDir         string
+	// backendURL is the plain-HTTP backend behind the proxy (behindProxy
+	// only): requests sent there bypass the proxy's header rewriting.
+	backendURL string
 }
 
 // newEnv starts the real server wiring on an httptest TLS listener with
@@ -208,6 +222,7 @@ func newEnvWith(t *testing.T, behindProxy bool, extraEnv func(dir string) map[st
 	}
 	if behindProxy {
 		vars["MDM_CLIENT_CERT_HEADER"] = proxyCertHeader
+		vars["MDM_CLIENT_CERT_PROXY_SECRET"] = proxySecret
 	} else {
 		vars["MDM_TLS_AUTO"] = "true"
 	}
@@ -239,6 +254,7 @@ func newEnvWith(t *testing.T, behindProxy bool, extraEnv func(dir string) map[st
 		backend = httptest.NewUnstartedServer(app.Handler)
 		backend.Config.ErrorLog = errLog
 		backend.Start()
+		e.backendURL = backend.URL
 		target, err := url.Parse(backend.URL)
 		must(t, err)
 		e.srv.Config.Handler = &httputil.ReverseProxy{
@@ -248,6 +264,7 @@ func newEnvWith(t *testing.T, behindProxy bool, extraEnv func(dir string) map[st
 				pr.Out.Host = pr.In.Host
 				// Overwrite any client-supplied value (nginx proxy_set_header).
 				pr.Out.Header.Del(proxyCertHeader)
+				pr.Out.Header.Set(proxySecretHeader, proxySecret)
 				if pr.In.TLS != nil && len(pr.In.TLS.PeerCertificates) > 0 {
 					pemCert := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: pr.In.TLS.PeerCertificates[0].Raw})
 					pr.Out.Header.Set(proxyCertHeader, url.QueryEscape(string(pemCert))) // $ssl_client_escaped_cert

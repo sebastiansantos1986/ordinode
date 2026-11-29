@@ -74,8 +74,8 @@ Key decisions
 * **Apple identity = `Mdm-Signature`**: every check-in/connect request must
   carry a valid detached CMS signature by the device identity (profile sets
   `SignMessage=true`); requests without it are rejected. mTLS-only identity
-  is an explicit opt-in (`mdmserver.Config.AllowMTLSIdentity`, off by
-  default). Windows OMA-DM *requires* the client cert (mTLS at the proxy or
+  is an explicit opt-in (`MDM_APPLE_ALLOW_MTLS_IDENTITY`, i.e.
+  `mdmserver.Config.AllowMTLSIdentity`, off by default). Windows OMA-DM *requires* the client cert (mTLS at the proxy or
   at our server with `tls.RequestClientCert`).
 * **Device takeover protection**: an enrollment presenting the identifier
   of a device that is pending/enrolled/unenrolling and still bound to a
@@ -188,7 +188,8 @@ scep -> CA.IssueFromCSR -> Enrollments.RenewCertificate(macos, oldFingerprint, n
          EnrollmentTokenID, revokes the old cert; else ErrUnauthorized)
 ```
 
-Windows WSTEP renewal is not implemented yet (RenewCertificate is ready for it).
+Windows WSTEP Renew (internal/windows/enroll/renew.go) is authenticated by the
+device's current certificate and also rebinds via `RenewCertificate`.
 
 ### 2.3 Windows discovery → policy → enroll → first OMA-DM session
 
@@ -706,7 +707,7 @@ var OIDChallengePassword asn1.ObjectIdentifier
 * Apple user channel, DEP/ADE, Declarative Management, bootstrap token
   storage: not supported (handlers decline/ignore as documented).
 * SCEP RenewalReq rebinds the device via `EnrollmentService.RenewCertificate`;
-  Windows WSTEP renewal is not implemented.
+  Windows WSTEP Renew does the same, authenticated by the current device cert.
 * OMA-DM session state is in memory: this version must run as a single
   replica.
 * Windows remote lock is not supported.

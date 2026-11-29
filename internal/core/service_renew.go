@@ -13,7 +13,22 @@ import (
 // active Enrollment record; the new certificate is bound to the device and
 // becomes Device.CertFingerprint, then the old certificate is revoked.
 // Audited "device.certificate_renewed".
-func (s *enrollmentService) RenewCertificate(ctx context.Context, platform Platform, oldFingerprint string, newCert *x509.Certificate) (*Device, error) {
+//
+// On failure newCert is revoked (unless a device currently uses it), as
+// WindowsEnroll does, so a rejected renewal leaves no valid orphan
+// certificate behind.
+func (s *enrollmentService) RenewCertificate(ctx context.Context, platform Platform, oldFingerprint string, newCert *x509.Certificate) (dev *Device, err error) {
+	if newCert != nil && len(newCert.Raw) > 0 {
+		defer func() {
+			if err != nil {
+				s.discardCertificate(ctx, CertFingerprint(newCert.Raw))
+			}
+		}()
+	}
+	return s.renewCertificate(ctx, platform, oldFingerprint, newCert)
+}
+
+func (s *enrollmentService) renewCertificate(ctx context.Context, platform Platform, oldFingerprint string, newCert *x509.Certificate) (*Device, error) {
 	if !platform.Valid() {
 		return nil, fmt.Errorf("renew: unknown platform %q: %w", platform, ErrInvalid)
 	}

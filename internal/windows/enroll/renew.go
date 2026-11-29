@@ -42,10 +42,10 @@ var policyValiditySeconds = int64(pki.DefaultDeviceValidity / time.Second)
 const valueTypePKCS7Suffix = "#PKCS7"
 
 // certDiscarder is an optional EnrollmentService extension that revokes a
-// certificate issued for a renewal that then failed. core.WindowsEnroll
-// discards on failure by itself; core.RenewCertificate (as of this writing)
-// does not and exports no discard method, so a failed renewal leaves an
-// unbound certificate that Identify rejects anyway. Asserted at run time.
+// certificate issued for a renewal that then failed. core.WindowsEnroll and
+// core.RenewCertificate both revoke the new certificate on failure by
+// themselves (and export no discard method), so this is only a hook for
+// other EnrollmentService implementations. Asserted at run time.
 type certDiscarder interface {
 	DiscardCertificate(ctx context.Context, cert *x509.Certificate) error
 }
@@ -57,7 +57,8 @@ func (s *Server) discard(ctx context.Context, cert *x509.Certificate, why error)
 	}
 	d, ok := s.cfg.Enrollments.(certDiscarder)
 	if !ok {
-		s.log.Warn("issued certificate left unbound (no discard support)", "cert_serial", core.SerialString(cert.SerialNumber), "cause", why)
+		// core.RenewCertificate revokes it itself on failure.
+		s.log.Debug("renewal failed; certificate revocation left to the enrollment service", "cert_serial", core.SerialString(cert.SerialNumber), "cause", why)
 		return
 	}
 	if err := d.DiscardCertificate(context.WithoutCancel(ctx), cert); err != nil {

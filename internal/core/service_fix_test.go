@@ -462,3 +462,52 @@ func TestDiskEncryptionNormalized(t *testing.T) {
 		t.Fatalf("windows: %+v", win)
 	}
 }
+
+// A failed renewal revokes the certificate issued for it (as WindowsEnroll
+// does), but never a certificate a device currently uses.
+func TestRenewCertificateFailureRevokesNewCert(t *testing.T) {
+	e := newEnv(t)
+	tok, _ := e.token("", 0)
+	d := e.enrollMac("U1", tok.ID)
+
+	// Unknown old fingerprint, wrong platform, device not enrolled.
+	for _, tc := range []struct {
+		name     string
+		platform Platform
+		oldFP    string
+	}{
+		{"unknown", PlatformMacOS, "nope"},
+		{"wrong platform", PlatformWindows, d.CertFingerprint},
+	} {
+		nc := e.issueCert("")
+		_, err := e.svc.Enrollments.RenewCertificate(ctx, tc.platform, tc.oldFP, nc)
+		wantErr(t, err, ErrUnauthorized)
+		if e.cert(CertFingerprint(nc.Raw)).RevokedAt == nil {
+			t.Errorf("%s: new certificate of a failed renewal not revoked", tc.name)
+		}
+	}
+	pending := must[*Device](t)(e.svc.Enrollments.AppleAuthenticate(ctx, AppleAuthenticate{UDID: "P"}, e.issueCert(tok.ID)))
+	nc := e.issueCert("")
+	_, err := e.svc.Enrollments.RenewCertificate(ctx, PlatformMacOS, pending.CertFingerprint, nc)
+	wantErr(t, err, ErrUnauthorized)
+	if e.cert(CertFingerprint(nc.Raw)).RevokedAt == nil {
+		t.Error("pending: new certificate of a failed renewal not revoked")
+	}
+
+	// "New" cert == the device's current cert: refused, but not revoked.
+	cur := &x509.Certificate{Raw: e.cert(d.CertFingerprint).DER}
+	_, err = e.svc.Enrollments.RenewCertificate(ctx, PlatformMacOS, d.CertFingerprint, cur)
+	wantErr(t, err, ErrInvalid)
+	if e.cert(d.CertFingerprint).RevokedAt != nil {
+		t.Fatal("device's current certificate revoked by a failed renewal")
+	}
+	// A cert used by another device is not revoked either.
+	_, err = e.svc.Enrollments.RenewCertificate(ctx, PlatformMacOS, d.CertFingerprint, &x509.Certificate{Raw: e.cert(pending.CertFingerprint).DER})
+	if err == nil {
+		t.Fatal("renewal onto another device's certificate accepted")
+	}
+	if e.cert(pending.CertFingerprint).RevokedAt != nil {
+		t.Fatal("another device's certificate revoked by a failed renewal")
+	}
+	must[*Device](t)(e.svc.Devices.Identify(ctx, PlatformMacOS, d.CertFingerprint, "U1"))
+}

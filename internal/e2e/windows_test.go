@@ -55,11 +55,14 @@ func TestWindowsFlow(t *testing.T) {
 	if len(enr.Items) != 1 || enr.Items[0].CertFingerprint != d.CertFingerprint {
 		t.Errorf("enrollments %s", dump(enr.Items))
 	}
+	// Newest first: the DeviceInformation result is newer than the
+	// DevInfo-only snapshot (Extra only) of the first session's Replace.
 	var snap *core.InventorySnapshot
-	for _, s := range e.inventory(d.ID) {
-		if s.Source == core.CommandDeviceInformation {
-			s := s
-			snap = &s
+	inv := e.inventory(d.ID)
+	for i := range inv {
+		if inv[i].Source == core.CommandDeviceInformation {
+			snap = &inv[i]
+			break
 		}
 	}
 	if snap == nil || snap.Manufacturer != "Microsoft Corporation" || snap.OSName != "Windows 11 Pro" ||
@@ -90,19 +93,11 @@ func TestWindowsFlow(t *testing.T) {
 	})
 
 	t.Run("Lock", func(t *testing.T) {
-		var c core.Command
-		e.mustAPI(201, "POST", "/devices/"+d.ID+"/commands", map[string]any{"type": "DeviceLock"}, &c)
-		ops := w.runSession(func(op opSeen) int {
-			if op.Verb == "Exec" {
-				return 202
-			}
-			return 200
-		})
-		if len(ops) != 2 || ops[0].Verb != "Replace" || ops[1].LocURI != "./Device/Vendor/MSFT/Reboot/RebootNow" {
-			t.Fatalf("lock ops %+v", ops)
-		}
-		if st := e.command(c.ID).Status; st != core.CommandAcknowledged {
-			t.Errorf("lock status %s", st)
+		// Remote lock is not supported on Windows: rejected, nothing queued.
+		e.mustAPI(400, "POST", "/devices/"+d.ID+"/commands", map[string]any{"type": "DeviceLock"}, nil)
+		e.mustAPI(400, "POST", "/devices/"+d.ID+"/actions/lock", map[string]any{"pin": "123456"}, nil)
+		if ops := w.runSession(nil); len(ops) != 0 {
+			t.Fatalf("ops after a rejected lock %+v", ops)
 		}
 	})
 

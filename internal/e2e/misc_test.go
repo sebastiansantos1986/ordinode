@@ -71,9 +71,26 @@ func TestAPITokens(t *testing.T) {
 		t.Fatalf("API token create enrollment token: %d", st)
 	}
 	var audit list[core.AuditEvent]
-	e.mustAPI(200, "GET", "/audit?actor=api:ci", nil, &audit)
+	actor := "api:token:" + created.Token.ID
+	e.mustAPI(200, "GET", "/audit?actor="+url.QueryEscape(actor), nil, &audit)
 	if len(audit.Items) == 0 {
-		t.Error("no audit events for actor api:ci")
+		t.Errorf("no audit events for actor %s", actor)
+	}
+	// Only the bootstrap token manages API tokens: an API token cannot list,
+	// mint or revoke them (no escalation from a leaked token).
+	if st := call("GET", "/api-tokens", nil); st != 403 {
+		t.Errorf("API token GET /api-tokens: %d, want 403", st)
+	}
+	if st := call("POST", "/api-tokens", []byte(`{"name":"escalate"}`)); st != 403 {
+		t.Errorf("API token POST /api-tokens: %d, want 403", st)
+	}
+	if st := call("DELETE", "/api-tokens/"+created.Token.ID, nil); st != 403 {
+		t.Errorf("API token DELETE /api-tokens/{id}: %d, want 403", st)
+	}
+	var toks list[core.APIToken]
+	e.mustAPI(200, "GET", "/api-tokens", nil, &toks)
+	if len(toks.Items) != 1 || toks.Items[0].ID != created.Token.ID || toks.Items[0].RevokedAt != nil {
+		t.Errorf("api tokens after refused calls: %s", dump(toks.Items))
 	}
 	e.mustAPI(204, "DELETE", "/api-tokens/"+created.Token.ID, nil, nil)
 	if st := call("GET", "/devices", nil); st != 401 {

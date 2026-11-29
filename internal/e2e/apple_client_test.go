@@ -152,6 +152,23 @@ func (m *macDevice) scepEnroll(challenge string) {
 // scepRequest performs one SCEP enrollment and returns the issued cert (on
 // SUCCESS), pkiStatus and failInfo.
 func (m *macDevice) scepRequest(challenge string) (*x509.Certificate, string, string) {
+	m.t.Helper()
+	return m.scepOperation("19", challenge, m.Key, nil, nil) // PKCSReq
+}
+
+// scepRenew sends a RenewalReq for newKey signed by signerCert/signerKey
+// (normally the current identity) and returns the issued cert (on
+// SUCCESS), pkiStatus and failInfo.
+func (m *macDevice) scepRenew(newKey *rsa.PrivateKey, signerCert *x509.Certificate, signerKey *rsa.PrivateKey) (*x509.Certificate, string, string) {
+	m.t.Helper()
+	return m.scepOperation("17", "", newKey, signerCert, signerKey)
+}
+
+// scepOperation runs GetCACaps, GetCACert and one PKIOperation of the given
+// messageType with a CSR for csrKey. The request is signed by signerCert
+// (nil: a self-signed certificate for csrKey); the CertRep is decrypted
+// with the signer's key.
+func (m *macDevice) scepOperation(messageType, challenge string, csrKey *rsa.PrivateKey, signerCert *x509.Certificate, signerKey *rsa.PrivateKey) (*x509.Certificate, string, string) {
 	t := m.t
 	t.Helper()
 	p := m.Profile
@@ -185,19 +202,21 @@ func (m *macDevice) scepRequest(challenge string) (*x509.Certificate, string, st
 	if cn == "" {
 		cn = "MDM Identity"
 	}
-	csrDER, _ := testutil.CSR(t, cn, m.Key, challenge)
-	selfSigned := testutil.SelfSigned(t, cn, m.Key)
+	csrDER, _ := testutil.CSR(t, cn, csrKey, challenge)
+	if signerCert == nil {
+		signerCert, signerKey = testutil.SelfSigned(t, cn, csrKey), csrKey
+	}
 
 	envelope, err := cms.Encrypt(csrDER, []*x509.Certificate{scepCA}, alg)
 	must(t, err)
 	nonce := make([]byte, 16)
 	_, _ = rand.Read(nonce)
 	tid := hex.EncodeToString(nonce[:8])
-	mt, err := cms.PrintableStringAttribute(oidSCEPMessageType, "19") // PKCSReq
+	mt, err := cms.PrintableStringAttribute(oidSCEPMessageType, messageType)
 	must(t, err)
 	ta, err := cms.PrintableStringAttribute(oidSCEPTransactionID, tid)
 	must(t, err)
-	msg, err := cms.Sign(envelope, selfSigned, m.Key, &cms.SignOptions{ExtraSignedAttributes: []cms.Attribute{
+	msg, err := cms.Sign(envelope, signerCert, signerKey, &cms.SignOptions{ExtraSignedAttributes: []cms.Attribute{
 		mt, ta, cms.OctetStringAttribute(oidSCEPSenderNonce, nonce),
 	}})
 	must(t, err)
@@ -244,7 +263,7 @@ func (m *macDevice) scepRequest(challenge string) (*x509.Certificate, string, st
 	if status != "0" {
 		return nil, status, attr(oidSCEPFailInfo)
 	}
-	degenerate, err := cms.Decrypt(sd.Content, selfSigned, m.Key)
+	degenerate, err := cms.Decrypt(sd.Content, signerCert, signerKey)
 	if err != nil {
 		t.Fatalf("decrypt CertRep: %v", err)
 	}
@@ -255,7 +274,7 @@ func (m *macDevice) scepRequest(challenge string) (*x509.Certificate, string, st
 	}
 	var issued *x509.Certificate
 	for _, c := range certs.Certificates {
-		if pub, ok := c.PublicKey.(*rsa.PublicKey); ok && pub.Equal(&m.Key.PublicKey) {
+		if pub, ok := c.PublicKey.(*rsa.PublicKey); ok && pub.Equal(&csrKey.PublicKey) {
 			issued = c
 		}
 	}

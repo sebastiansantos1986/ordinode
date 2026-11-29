@@ -188,9 +188,10 @@ publicly trusted certificate instead, so macOS shows it as verified.
 - **macOS device requests** must carry a valid `Mdm-Signature` (the
   enrollment profile sets `SignMessage`); check-in and connect requests
   without it are rejected, even when a TLS/proxy client certificate is
-  present. Allowing mTLS-only identity is an opt-in of the Apple handler
-  (`mdmserver.Config.AllowMTLSIdentity`) for setups that terminate mTLS
-  themselves; leave it off unless you know you need it.
+  present. Allowing mTLS-only identity is an explicit opt-in
+  (`MDM_APPLE_ALLOW_MTLS_IDENTITY=true`, off by default) for setups whose
+  devices cannot send `Mdm-Signature`; the client certificate (TLS or proxy
+  header) then identifies the Mac. Leave it off unless you know you need it.
 - **Windows device requests** are authenticated with the device's client
   certificate, verified against the server CA. Behind a proxy the
   certificate header is honoured only on requests that carry the proxy
@@ -246,6 +247,7 @@ startup with a message naming the setting.
 | `MDM_APNS_CERT` / `MDM_APNS_KEY` | `apns_cert` / `apns_key` | | APNs MDM push certificate and key (PEM) |
 | `MDM_APNS_SANDBOX` | `apns_sandbox` | `false` | use the APNs development gateway |
 | `MDM_PROFILE_SIGNING_CERT` / `MDM_PROFILE_SIGNING_KEY` | `profile_signing_cert` / `profile_signing_key` | | PEM certificate (+ chain) and key that sign the enrollment profile instead of the CA |
+| `MDM_APPLE_ALLOW_MTLS_IDENTITY` | `apple_allow_mtls_identity` | `false` | let macOS check-in/connect requests without `Mdm-Signature` authenticate by their client certificate alone (see *Security model*; leave off) |
 | `MDM_SIGN_PROFILES` | `sign_profiles` | `true` | sign the enrollment profile with the CA (when no signing cert is set) |
 | `MDM_ORG_NAME` | `org_name` | `MDM` | organization shown in profiles and on Windows |
 | `MDM_WINDOWS_PROVIDER_ID` | `windows_provider_id` | `mdm` | DMClient provider ID |

@@ -175,7 +175,7 @@ func TestUI(t *testing.T) {
 // Query strings the UI builds (see qs() calls in app.js).
 var uiQueries = map[string][]string{
 	"/commands":                  {"status=queued&status=sent&status=notnow&limit=500", "status=acknowledged&type=DeviceLock&limit=50&offset=50"},
-	"/devices":                   {"platform=windows&search=DESKTOP&limit=50", "limit=500", "platform=macos&limit=50&offset=50"},
+	"/devices":                   {"platform=windows&search=DESKTOP&limit=50", "limit=500", "platform=macos&limit=50&offset=50", "status=unenrolling&limit=100"},
 	"/devices/{param}/inventory": {"limit=25"},
 	"/devices/{param}/commands":  {"limit=50"},
 	"/profiles":                  {"platform=windows&limit=500"},
