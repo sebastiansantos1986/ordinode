@@ -2,6 +2,7 @@ package omadm
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io"
@@ -48,6 +49,10 @@ const (
 	// defaultMaxMsgSize applies when the client does not announce MaxMsgSize.
 	defaultMaxMsgSize = 512 << 10
 	minMaxMsgSize     = 4 << 10
+	// maxMaxMsgSize caps the client-announced MaxMsgSize.
+	maxMaxMsgSize = maxRequestBytes
+	// maxCachedResponse: larger responses are not kept for replay.
+	maxCachedResponse = 128 << 10
 )
 
 // New validates cfg and returns a Server.
@@ -110,12 +115,26 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	fp := core.CertFingerprint(cert.Raw)
 
+	// 2. Device binding by certificate alone, BEFORE the body is parsed, so
+	// an orphan/unbound certificate never reaches the SyncML parser.
+	dev, err := s.cfg.Devices.Identify(ctx, core.PlatformWindows, fp, "")
+	if err != nil {
+		if errors.Is(err, core.ErrUnauthorized) || errors.Is(err, core.ErrNotFound) {
+			log.Info("omadm: device identification failed", "err", err)
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		log.Error("omadm: identify", "err", err)
+		http.Error(w, "internal error", http.StatusInternalServerError)
+		return
+	}
+
 	if ct := strings.ToLower(r.Header.Get("Content-Type")); strings.Contains(ct, "wbxml") {
 		http.Error(w, "WBXML is not supported", http.StatusUnsupportedMediaType)
 		return
 	}
 
-	// 2. Parse.
+	// 3. Parse.
 	body, err := io.ReadAll(io.LimitReader(r.Body, maxRequestBytes+1))
 	if err != nil {
 		http.Error(w, "cannot read body", http.StatusBadRequest)
@@ -127,36 +146,39 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	msg, err := ParseSyncML(body)
 	if err != nil {
-		log.Info("omadm: malformed SyncML", "err", err)
-		http.Error(w, err.Error(), http.StatusBadRequest)
+		log.Info("omadm: malformed SyncML", "device", dev.ID, "err", err)
+		code := http.StatusBadRequest
+		if errors.Is(err, ErrTooComplex) {
+			code = http.StatusRequestEntityTooLarge
+		}
+		http.Error(w, err.Error(), code)
 		return
 	}
 
-	// 3. Device identity binding.
+	// 4. The SyncHdr Source (DeviceID) must be the device the cert is bound to.
 	devID := msg.SyncHdr.Source.LocURI
-	dev, err := s.cfg.Devices.Identify(ctx, core.PlatformWindows, fp, devID)
-	if err != nil {
-		if errors.Is(err, core.ErrUnauthorized) || errors.Is(err, core.ErrNotFound) {
-			log.Info("omadm: device identification failed", "device_id", devID, "err", err)
-			w.WriteHeader(http.StatusUnauthorized)
-			return
-		}
-		log.Error("omadm: identify", "device_id", devID, "err", err)
-		http.Error(w, "internal error", http.StatusInternalServerError)
+	if !strings.EqualFold(devID, dev.Identifier) {
+		log.Info("omadm: SyncHdr Source does not match the certificate's device", "device", dev.ID, "device_id", devID)
+		w.WriteHeader(http.StatusUnauthorized)
 		return
 	}
 	ctx = core.WithActor(ctx, "device:"+dev.ID)
 	log = log.With("device", dev.ID, "session", msg.SyncHdr.SessionID, "msg", msg.SyncHdr.MsgID)
 
-	// 4. Session.
+	// 5. Session (one live session per device; requests of a device are
+	// serialized).
 	now := s.cfg.Clock.Now()
-	sess, isNew := s.sessions.get(dev.ID, msg.SyncHdr.SessionID, now)
-	sess.mu.Lock()
-	defer sess.mu.Unlock()
-	s.sessions.touch(sess, now)
+	sess, isNew, release := s.sessions.acquire(dev.ID, msg.SyncHdr.SessionID, msg.SyncHdr.MsgID == "1", now)
+	defer release()
+	hash := sha256.Sum256(body)
 	if !isNew {
+		retransmit := msg.SyncHdr.MsgID == sess.lastClientMsgID && hash == sess.lastClientHash
 		switch {
-		case sess.lastResponse != nil && msg.SyncHdr.MsgID == sess.lastClientMsgID:
+		case sess.ended && msg.SyncHdr.MsgID == "1":
+			// A new session that reuses the SessionID of an ended one.
+			log.Debug("omadm: ended session reused, starting over")
+			sess.reset()
+		case retransmit && sess.lastResponse != nil:
 			log.Debug("omadm: retransmitted message, replaying response")
 			writeSyncML(w, sess.lastResponse)
 			return
@@ -172,7 +194,10 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "internal error", http.StatusInternalServerError)
 		return
 	}
-	sess.lastClientMsgID, sess.lastResponse = msg.SyncHdr.MsgID, resp
+	sess.lastClientMsgID, sess.lastClientHash, sess.lastResponse = msg.SyncHdr.MsgID, hash, resp
+	if len(resp) > maxCachedResponse {
+		sess.lastResponse = nil // too big to keep; a retransmission is re-processed
+	}
 	writeSyncML(w, resp)
 }
 
@@ -226,6 +251,7 @@ func (s *Server) handle(ctx context.Context, log *slog.Logger, dev *core.Device,
 	// b-d. Walk the client's commands.
 	var unenroll, abort bool
 	touched := map[string]bool{}
+	devInfo := map[string]string{}
 	var walk func(cmds []Command)
 	walk = func(cmds []Command) {
 		for i := range cmds {
@@ -256,6 +282,9 @@ func (s *Server) handle(ctx context.Context, log *slog.Logger, dev *core.Device,
 				for _, it := range c.Items {
 					if it.Source != nil && it.Data != nil {
 						log.Debug("omadm: client "+c.Name, "uri", it.Source.LocURI, "data", it.Data.Value)
+						if (c.Name == ElemReplace || c.Name == ElemAdd) && strings.HasPrefix(it.Source.LocURI, "./DevInfo/") && len(devInfo) < 32 {
+							devInfo[it.Source.LocURI] = it.Data.Value
+						}
 					}
 				}
 			case ElemAtomic, ElemSequence:
@@ -269,6 +298,12 @@ func (s *Server) handle(ctx context.Context, log *slog.Logger, dev *core.Device,
 		}
 	}
 	walk(msg.SyncBody.Commands)
+
+	if u, ok := s.cfg.Devices.(core.WindowsDevInfoUpdater); ok && len(devInfo) > 0 {
+		if err := u.UpdateWindowsDevInfo(ctx, dev.ID, devInfo); err != nil {
+			log.Warn("omadm: storing DevInfo", "err", err)
+		}
+	}
 
 	// Report commands whose every op now has a status (in queue order).
 	s.reportCompleted(ctx, log, dev, sess, touched)
@@ -321,6 +356,9 @@ func maxMsgSize(h *SyncHdr) int {
 		if n, err := strconv.Atoi(h.Meta.MaxMsgSize); err == nil && n > 0 {
 			if n < minMaxMsgSize {
 				return minMaxMsgSize
+			}
+			if n > maxMaxMsgSize {
+				return maxMaxMsgSize
 			}
 			return n
 		}
@@ -480,6 +518,10 @@ func opElement(op core.WindowsOp, cmdID string) Command {
 // number of commands added.
 func (s *Server) appendCommands(ctx context.Context, log *slog.Logger, dev *core.Device, sess *session,
 	out *SyncML, body *[]Command, next func() string, cmdID *int, limit int) (int, error) {
+	if sess.stale {
+		log.Info("omadm: message of a replaced session; answering without commands")
+		return 0, nil
+	}
 	pending, err := s.cfg.Commands.PendingForDevice(ctx, dev.ID, s.cfg.MaxCommandsPerMessage)
 	if err != nil {
 		return 0, fmt.Errorf("pending commands: %w", err)

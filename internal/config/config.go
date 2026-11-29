@@ -2,6 +2,8 @@
 // environment variables (environment wins over the file; file wins over
 // defaults).
 //
+// Imports: stdlib and mdm/internal/identity (stdlib-only leaf).
+//
 // OWNER: implementer #12 (only cmd/mdmserver consumes this package, so the
 // struct may grow, but keep the env names below stable — README and deploy/
 // document them).
@@ -19,12 +21,16 @@
 //	MDM_TLS_AUTO                   tls_auto                       false          serve TLS with a CA-issued cert for the server_url host
 //	MDM_CLIENT_CERT_MODE           client_cert_mode               see below      "tls" | "header"
 //	MDM_CLIENT_CERT_HEADER         client_cert_header             ""             proxy header carrying the client cert (identity.Extractor.Header)
+//	MDM_CLIENT_CERT_PROXY_SECRET   client_cert_proxy_secret       ""             shared secret the proxy sends (required in header mode, >= 16 chars)
+//	MDM_CLIENT_CERT_PROXY_SECRET_HEADER client_cert_proxy_secret_header "X-MDM-Proxy-Secret" header carrying that secret
+//	MDM_TRUSTED_PROXIES            trusted_proxies                ""             optional comma-separated CIDRs/IPs the proxy connects from
 //	MDM_ADMIN_TOKEN                admin_token                    ""             bootstrap admin bearer secret (>= 16 chars)
 //	MDM_APNS_CERT                  apns_cert                      ""             MDM push certificate PEM
 //	MDM_APNS_KEY                   apns_key                       ""             MDM push key PEM
 //	MDM_APNS_SANDBOX               apns_sandbox                   false          use the APNs development gateway
 //	MDM_PROFILE_SIGNING_CERT       profile_signing_cert           ""             PEM cert (+chain) signing the enrollment profile
 //	MDM_PROFILE_SIGNING_KEY        profile_signing_key            ""             PEM key for profile_signing_cert
+//	MDM_APPLE_ALLOW_MTLS_IDENTITY  apple_allow_mtls_identity      false          let Apple check-in/connect authenticate by client cert without Mdm-Signature
 //	MDM_ORG_NAME                   org_name                       "MDM"          organization shown in profiles / WAP doc
 //	MDM_SIGN_PROFILES              sign_profiles                  true           sign the Apple enrollment profile
 //	MDM_WINDOWS_PROVIDER_ID        windows_provider_id            "mdm"          DMClient provider ID
@@ -37,6 +43,13 @@
 // "header" means a trusted reverse proxy terminates TLS and forwards the
 // client certificate in client_cert_header. Default: "header" when
 // client_cert_header is set, otherwise "tls".
+//
+// Header mode requires client_cert_proxy_secret: the proxy must send it in
+// client_cert_proxy_secret_header on every request (and overwrite any
+// client-supplied value of both headers); requests without it are treated
+// as carrying no certificate. trusted_proxies optionally also restricts the
+// source address. Header mode cannot be combined with this process serving
+// TLS itself (tls_cert/tls_auto): clients would reach us directly.
 package config
 
 import (
@@ -51,6 +64,8 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+
+	"mdm/internal/identity"
 )
 
 // Client certificate modes.
@@ -67,29 +82,36 @@ const (
 
 // Config is the resolved configuration.
 type Config struct {
-	ListenAddr         string `json:"listen_addr"`
-	ServerURL          string `json:"server_url"`
-	DataDir            string `json:"data_dir"`
-	CADir              string `json:"ca_dir"`
-	Store              string `json:"store"`
-	PostgresDSN        string `json:"postgres_dsn"`
-	TLSCert            string `json:"tls_cert"`
-	TLSKey             string `json:"tls_key"`
-	TLSAuto            bool   `json:"tls_auto"`
-	ClientCertMode     string `json:"client_cert_mode"`
-	ClientCertHeader   string `json:"client_cert_header"`
-	AdminToken         string `json:"admin_token"`
-	APNsCert           string `json:"apns_cert"`
-	APNsKey            string `json:"apns_key"`
-	APNsSandbox        bool   `json:"apns_sandbox"`
-	ProfileSigningCert string `json:"profile_signing_cert"`
-	ProfileSigningKey  string `json:"profile_signing_key"`
-	OrgName            string `json:"org_name"`
-	SignProfiles       bool   `json:"sign_profiles"`
-	WindowsProviderID  string `json:"windows_provider_id"`
-	WindowsPollMinutes int    `json:"windows_poll_minutes"`
-	LogLevel           string `json:"log_level"`
-	LogFormat          string `json:"log_format"`
+	ListenAddr       string `json:"listen_addr"`
+	ServerURL        string `json:"server_url"`
+	DataDir          string `json:"data_dir"`
+	CADir            string `json:"ca_dir"`
+	Store            string `json:"store"`
+	PostgresDSN      string `json:"postgres_dsn"`
+	TLSCert          string `json:"tls_cert"`
+	TLSKey           string `json:"tls_key"`
+	TLSAuto          bool   `json:"tls_auto"`
+	ClientCertMode   string `json:"client_cert_mode"`
+	ClientCertHeader string `json:"client_cert_header"`
+	// ClientCertProxySecret is the shared secret proving a request came
+	// through the trusted proxy (header mode).
+	ClientCertProxySecret       string `json:"client_cert_proxy_secret"`
+	ClientCertProxySecretHeader string `json:"client_cert_proxy_secret_header"`
+	// TrustedProxies is a comma-separated list of CIDRs / IPs.
+	TrustedProxies         string `json:"trusted_proxies"`
+	AdminToken             string `json:"admin_token"`
+	APNsCert               string `json:"apns_cert"`
+	APNsKey                string `json:"apns_key"`
+	APNsSandbox            bool   `json:"apns_sandbox"`
+	ProfileSigningCert     string `json:"profile_signing_cert"`
+	ProfileSigningKey      string `json:"profile_signing_key"`
+	AppleAllowMTLSIdentity bool   `json:"apple_allow_mtls_identity"`
+	OrgName                string `json:"org_name"`
+	SignProfiles           bool   `json:"sign_profiles"`
+	WindowsProviderID      string `json:"windows_provider_id"`
+	WindowsPollMinutes     int    `json:"windows_poll_minutes"`
+	LogLevel               string `json:"log_level"`
+	LogFormat              string `json:"log_format"`
 
 	// ConfigFile is the JSON file that was read ("" if none).
 	ConfigFile string `json:"-"`
@@ -196,12 +218,16 @@ var envVars = []envVar{
 	{"MDM_TLS_AUTO", boolean("MDM_TLS_AUTO", func(c *Config) *bool { return &c.TLSAuto })},
 	{"MDM_CLIENT_CERT_MODE", str(func(c *Config) *string { return &c.ClientCertMode })},
 	{"MDM_CLIENT_CERT_HEADER", str(func(c *Config) *string { return &c.ClientCertHeader })},
+	{"MDM_CLIENT_CERT_PROXY_SECRET", str(func(c *Config) *string { return &c.ClientCertProxySecret })},
+	{"MDM_CLIENT_CERT_PROXY_SECRET_HEADER", str(func(c *Config) *string { return &c.ClientCertProxySecretHeader })},
+	{"MDM_TRUSTED_PROXIES", str(func(c *Config) *string { return &c.TrustedProxies })},
 	{"MDM_ADMIN_TOKEN", str(func(c *Config) *string { return &c.AdminToken })},
 	{"MDM_APNS_CERT", str(func(c *Config) *string { return &c.APNsCert })},
 	{"MDM_APNS_KEY", str(func(c *Config) *string { return &c.APNsKey })},
 	{"MDM_APNS_SANDBOX", boolean("MDM_APNS_SANDBOX", func(c *Config) *bool { return &c.APNsSandbox })},
 	{"MDM_PROFILE_SIGNING_CERT", str(func(c *Config) *string { return &c.ProfileSigningCert })},
 	{"MDM_PROFILE_SIGNING_KEY", str(func(c *Config) *string { return &c.ProfileSigningKey })},
+	{"MDM_APPLE_ALLOW_MTLS_IDENTITY", boolean("MDM_APPLE_ALLOW_MTLS_IDENTITY", func(c *Config) *bool { return &c.AppleAllowMTLSIdentity })},
 	{"MDM_ORG_NAME", str(func(c *Config) *string { return &c.OrgName })},
 	{"MDM_SIGN_PROFILES", boolean("MDM_SIGN_PROFILES", func(c *Config) *bool { return &c.SignProfiles })},
 	{"MDM_WINDOWS_PROVIDER_ID", str(func(c *Config) *string { return &c.WindowsProviderID })},
@@ -239,6 +265,11 @@ func (c *Config) normalize() {
 	c.LogFormat = strings.ToLower(strings.TrimSpace(c.LogFormat))
 	c.ClientCertMode = strings.ToLower(strings.TrimSpace(c.ClientCertMode))
 	c.ClientCertHeader = strings.TrimSpace(c.ClientCertHeader)
+	c.ClientCertProxySecretHeader = strings.TrimSpace(c.ClientCertProxySecretHeader)
+	if c.ClientCertProxySecretHeader == "" {
+		c.ClientCertProxySecretHeader = identity.DefaultProxySecretHeader
+	}
+	c.TrustedProxies = strings.TrimSpace(c.TrustedProxies)
 	if c.ClientCertMode == "" {
 		if c.ClientCertHeader != "" {
 			c.ClientCertMode = ClientCertHeader
@@ -309,8 +340,23 @@ func (c *Config) Validate() error {
 		if c.ClientCertHeader == "" {
 			bad("client_cert_header", "required when client_cert_mode is \"header\" (e.g. X-SSL-Client-Cert)")
 		}
+		if len(c.ClientCertProxySecret) < identity.MinProxySecretLen {
+			bad("client_cert_proxy_secret", "required when client_cert_mode is \"header\" (MDM_CLIENT_CERT_PROXY_SECRET, >= %d chars); the proxy must send it in %s", identity.MinProxySecretLen, c.ClientCertProxySecretHeader)
+		}
+		if c.TLSEnabled() {
+			bad("client_cert_mode", "\"header\" cannot be combined with tls_cert/tls_auto: the proxy must terminate TLS")
+		}
+		if strings.EqualFold(c.ClientCertProxySecretHeader, c.ClientCertHeader) {
+			bad("client_cert_proxy_secret_header", "must differ from client_cert_header")
+		}
 	default:
 		bad("client_cert_mode", "%q: want \"tls\" or \"header\"", c.ClientCertMode)
+	}
+	if !validHeaderName(c.ClientCertProxySecretHeader) {
+		bad("client_cert_proxy_secret_header", "%q is not a valid HTTP header name", c.ClientCertProxySecretHeader)
+	}
+	if _, err := identity.ParseTrustedProxies(c.TrustedProxies); err != nil {
+		bad("trusted_proxies", "%v", err)
 	}
 	if c.ClientCertHeader != "" && !validHeaderName(c.ClientCertHeader) {
 		bad("client_cert_header", "%q is not a valid HTTP header name", c.ClientCertHeader)
@@ -426,11 +472,14 @@ func (c *Config) LogValue() slog.Value {
 		slog.Bool("tls_auto", c.TLSAuto),
 		slog.String("client_cert_mode", c.ClientCertMode),
 		slog.String("client_cert_header", c.ClientCertHeader),
+		slog.Bool("client_cert_proxy_secret_set", c.ClientCertProxySecret != ""),
+		slog.String("trusted_proxies", c.TrustedProxies),
 		slog.Bool("admin_token_set", c.AdminToken != ""),
 		slog.Bool("apns", c.APNsCert != ""),
 		slog.Bool("apns_sandbox", c.APNsSandbox),
 		slog.Bool("custom_profile_signer", c.ProfileSigningCert != ""),
 		slog.Bool("sign_profiles", c.SignProfiles),
+		slog.Bool("apple_allow_mtls_identity", c.AppleAllowMTLSIdentity),
 		slog.String("log_level", c.LogLevel),
 	)
 }

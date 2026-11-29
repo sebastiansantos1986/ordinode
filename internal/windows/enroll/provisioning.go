@@ -136,7 +136,7 @@ func buildProvisioningDoc(opts ProvisioningOptions, upn string) ([]byte, error) 
 					},
 					{Type: "PrivateKeyContainer"},
 				},
-			}}},
+			}, renewCharacteristic()}},
 		},
 	}
 
@@ -205,6 +205,48 @@ func buildProvisioningDoc(opts ProvisioningOptions, upn string) ([]byte, error) 
 	out, err := xml.Marshal(doc)
 	if err != nil {
 		return nil, errors.Join(fmt.Errorf("enroll.BuildProvisioningDoc: marshal"), err)
+	}
+	return append([]byte(xml.Header), out...), nil
+}
+
+// buildRenewalDoc returns the provisioning document answering a WSTEP
+// renewal: only the CertificateStore (root + renewed device certificate,
+// with the renewal settings) and the APPLICATION PROVIDER-ID, as in the
+// Windows MDM "Certificate Renewal" response example.
+func buildRenewalDoc(caCert, deviceCert *x509.Certificate, enrollmentType, providerID string) ([]byte, error) {
+	if caCert == nil || deviceCert == nil {
+		return nil, fmt.Errorf("enroll.buildRenewalDoc: missing certificate: %w", core.ErrInvalid)
+	}
+	if providerID == "" {
+		providerID = DefaultProviderID
+	}
+	store := certStoreFor(enrollmentType)
+	doc := wapProvisioningDoc{
+		Version: "1.1",
+		Characteristics: []characteristic{
+			{Type: "CertificateStore", Characteristics: []characteristic{
+				{Type: "Root", Characteristics: []characteristic{{
+					Type: "System",
+					Characteristics: []characteristic{{
+						Type:  Thumbprint(caCert),
+						Parms: []parm{{Name: "EncodedCertificate", Value: base64.StdEncoding.EncodeToString(caCert.Raw)}},
+					}},
+				}}},
+				{Type: "My", Characteristics: []characteristic{{
+					Type: store,
+					Characteristics: []characteristic{{
+						Type:            Thumbprint(deviceCert),
+						Parms:           []parm{{Name: "EncodedCertificate", Value: base64.StdEncoding.EncodeToString(deviceCert.Raw)}},
+						Characteristics: []characteristic{{Type: "PrivateKeyContainer"}},
+					}},
+				}, renewCharacteristic()}},
+			}},
+			{Type: "APPLICATION", Parms: []parm{{Name: "PROVIDER-ID", Value: providerID}}},
+		},
+	}
+	out, err := xml.Marshal(doc)
+	if err != nil {
+		return nil, fmt.Errorf("enroll.buildRenewalDoc: marshal: %w", err)
 	}
 	return append([]byte(xml.Header), out...), nil
 }

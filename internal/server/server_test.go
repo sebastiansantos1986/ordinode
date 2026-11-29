@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"mdm/internal/config"
 	"mdm/internal/core"
@@ -171,5 +172,71 @@ func TestPostgresWithoutBuildTag(t *testing.T) {
 	}
 	if errors.Is(err, ErrPostgresNotCompiled) && !strings.Contains(err.Error(), "-tags postgres") {
 		t.Errorf("message lacks build hint: %v", err)
+	}
+}
+
+func TestHeaderModeRequiresProxyProof(t *testing.T) {
+	const secret = "proxy-secret-0123456789"
+	cfg := testConfig(t, map[string]string{"MDM_CLIENT_CERT_HEADER": "X-SSL-Client-Cert", "MDM_CLIENT_CERT_PROXY_SECRET": secret})
+	store := memory.New()
+	tca := testutil.NewCA(t)
+	ca := pki.New(tca.Cert, tca.Key, store, pki.Config{})
+	svcs, err := core.NewServices(core.Deps{Store: store})
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := app{cfg: cfg, log: slog.New(slog.NewTextHandler(io.Discard, nil)), store: store, ca: ca, svcs: svcs}
+	h, err := buildHandler(a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A valid CA-issued cert in the header, but no proxy secret: treated as
+	// no certificate at all.
+	c, _ := tca.IssueClientEC(t, "DEV")
+	for _, sec := range []string{"", "wrong-secret-0123456789"} {
+		req := httptest.NewRequest("POST", core.PathWindowsManagement, strings.NewReader("<SyncML/>"))
+		req.Header.Set("X-SSL-Client-Cert", strings.ReplaceAll(string(testutil.CertPEM(c)), "\n", " "))
+		if sec != "" {
+			req.Header.Set("X-MDM-Proxy-Secret", sec)
+		}
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusUnauthorized {
+			t.Errorf("secret %q: %d", sec, rec.Code)
+		}
+	}
+	// Defense in depth: buildHandler refuses header mode with own TLS or
+	// without a secret even if Validate was bypassed.
+	bad := *cfg
+	bad.TLSAuto = true
+	if _, err := buildHandler(app{cfg: &bad, store: store, ca: ca, svcs: svcs}); err == nil {
+		t.Error("header mode with own TLS accepted")
+	}
+	bad = *cfg
+	bad.ClientCertProxySecret = ""
+	if _, err := buildHandler(app{cfg: &bad, store: store, ca: ca, svcs: svcs}); err == nil {
+		t.Error("header mode without secret accepted")
+	}
+}
+
+func TestSweeperStopsOnClose(t *testing.T) {
+	cfg := testConfig(t, nil)
+	srv, err := New(context.Background(), cfg, Options{Log: slog.New(slog.NewTextHandler(io.Discard, nil)), SweepInterval: 5 * time.Millisecond})
+	if err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(30 * time.Millisecond) // a few sweeps run against the memory store
+	done := make(chan error, 1)
+	go func() { done <- srv.Close() }()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Close did not stop the sweeper")
+	}
+	if err := srv.Close(); err != nil { // idempotent
+		t.Fatal(err)
 	}
 }

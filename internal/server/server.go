@@ -17,6 +17,7 @@ import (
 
 	"mdm/internal/apple/apns"
 	"mdm/internal/apple/commands"
+	"mdm/internal/apple/mdmserver"
 	"mdm/internal/config"
 	"mdm/internal/core"
 	"mdm/internal/pki"
@@ -34,7 +35,14 @@ type Options struct {
 	// them at a fake HTTP/2 server). Empty/nil -> production/sandbox per cfg.
 	APNsBaseURL    string
 	APNsHTTPClient *http.Client
+
+	// SweepInterval is how often Services.Sweep runs (0 -> 5m; < 0 disables
+	// the background sweeper, e.g. in tests that call it themselves).
+	SweepInterval time.Duration
 }
+
+// DefaultSweepInterval is the Services.Sweep period.
+const DefaultSweepInterval = 5 * time.Minute
 
 // Server is the wired application.
 type Server struct {
@@ -44,11 +52,20 @@ type Server struct {
 	CA        pki.CA
 	Services  *core.Services
 	Topic     string // APNs topic ("" = push not configured)
+
+	stopSweep func() // stops the background sweeper and waits for it
 }
 
-// Close releases the store.
+// Close stops the background sweeper and releases the store.
 func (s *Server) Close() error {
-	if s == nil || s.Store == nil {
+	if s == nil {
+		return nil
+	}
+	if s.stopSweep != nil {
+		s.stopSweep()
+		s.stopSweep = nil
+	}
+	if s.Store == nil {
 		return nil
 	}
 	if err := s.Store.Close(); err != nil && !errors.Is(err, core.ErrNotImplemented) {
@@ -90,9 +107,12 @@ func New(ctx context.Context, cfg *config.Config, opts Options) (*Server, error)
 		Log:   log,
 		Platforms: map[core.Platform]core.PlatformCommands{
 			core.PlatformMacOS:   commands.NewPlatform(),
-			core.PlatformWindows: omadm.NewPlatform(),
+			core.PlatformWindows: omadm.NewPlatformWithProviderID(cfg.WindowsProviderID),
 		},
 		Notifiers: notifiers,
+		// CommandUnenroll on macOS removes the enrollment profile served by
+		// mdmserver (handler.go passes the same identifier).
+		AppleEnrollmentProfileIdentifier: mdmserver.DefaultProfileIdentifier,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("services: %w", err)
@@ -116,7 +136,39 @@ func New(ctx context.Context, cfg *config.Config, opts Options) (*Server, error)
 		return nil, err
 	}
 	ok = true
-	return &Server{Handler: handler, TLSConfig: tlsCfg, Store: store, CA: ca, Services: svcs, Topic: topic}, nil
+	srv := &Server{Handler: handler, TLSConfig: tlsCfg, Store: store, CA: ca, Services: svcs, Topic: topic}
+	if opts.SweepInterval >= 0 {
+		interval := opts.SweepInterval
+		if interval == 0 {
+			interval = DefaultSweepInterval
+		}
+		srv.stopSweep = startSweeper(svcs, interval, log)
+	}
+	return srv, nil
+}
+
+// startSweeper runs svcs.Sweep every interval (finishing admin unenrolls
+// the device never answered) until the returned stop function is called;
+// stop waits for a running sweep to return.
+func startSweeper(svcs *core.Services, interval time.Duration, log *slog.Logger) func() {
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		t := time.NewTicker(interval)
+		defer t.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case now := <-t.C:
+				if err := svcs.Sweep(ctx, now); err != nil && ctx.Err() == nil {
+					log.Error("periodic sweep failed", "err", err)
+				}
+			}
+		}
+	}()
+	return func() { cancel(); <-done }
 }
 
 // ErrPostgresNotCompiled is returned when store=postgres in a binary built

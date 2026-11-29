@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"mdm/internal/core"
+	"mdm/internal/identity"
 	"mdm/internal/pki"
 )
 
@@ -24,7 +25,10 @@ type Config struct {
 	Organization string
 	// PollIntervalMinutes for the steady-state DMClient poll (default 60).
 	PollIntervalMinutes int
-	Log                 *slog.Logger // nil -> slog.Default()
+	// ClientCerts extracts the device's current certificate (mTLS or the
+	// trusted proxy header); used to authenticate WSTEP renewals.
+	ClientCerts identity.Extractor
+	Log         *slog.Logger // nil -> slog.Default()
 }
 
 // Server serves Discovery, Policy and Enrollment. It is safe for

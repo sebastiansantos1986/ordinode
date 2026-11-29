@@ -126,6 +126,14 @@ func (s *Server) servePolicy(w http.ResponseWriter, r *http.Request) {
 	writeEnvelope(w, http.StatusOK, actionGetPoliciesResponse, rc, "", policyBody)
 }
 
+// policyValidity / policyRenewal: pki.DefaultDeviceValidity and the
+// RenewPeriodDays renewal window, in seconds (kept in step with the WAP
+// document's CertificateStore/My/WSTEP/Renew/RenewPeriod).
+const (
+	policyValidity = "31536000" // 365 days; checked against pki.DefaultDeviceValidity in tests
+	policyRenewal  = "5184000"  // RenewPeriodDays (60) days; checked in tests
+)
+
 // policyBody is the GetPoliciesResponse body: one policy, minimal key
 // length 2048, SHA-256 hash (oID reference 0).
 const policyBody = `<s:Body xmlns:xsi="` + nsXSI + `" xmlns:xsd="` + nsXSD + `">` +
@@ -141,7 +149,7 @@ const policyBody = `<s:Body xmlns:xsi="` + nsXSI + `" xmlns:xsd="` + nsXSD + `">
 	`<attributes>` +
 	`<commonName>MDMDeviceEnrollment</commonName>` +
 	`<policySchema>3</policySchema>` +
-	`<certificateValidity><validityPeriodSeconds>31536000</validityPeriodSeconds><renewalPeriodSeconds>2592000</renewalPeriodSeconds></certificateValidity>` +
+	`<certificateValidity><validityPeriodSeconds>` + policyValidity + `</validityPeriodSeconds><renewalPeriodSeconds>` + policyRenewal + `</renewalPeriodSeconds></certificateValidity>` +
 	`<permission><enroll>true</enroll><autoEnroll>false</autoEnroll></permission>` +
 	`<privateKeyAttributes>` +
 	`<minimalKeyLength>2048</minimalKeyLength>` +
@@ -302,8 +310,11 @@ func (s *Server) enroll(r *http.Request, env *envelope) (string, *soapFault) {
 	if rst == nil {
 		return "", newFault(faultMessageFormat, "RequestSecurityToken element missing.", errMessageFormat)
 	}
+	if isRenew(rst.RequestType) {
+		return s.renew(r, env)
+	}
 	if rt := strings.TrimSpace(rst.RequestType); rt != "" && !strings.HasSuffix(rt, "/Issue") {
-		return "", newFault(faultMessageFormat, "Only the Issue request type is supported.", errors.New("request type "+rt))
+		return "", newFault(faultMessageFormat, "Only the Issue and Renew request types are supported.", errors.New("request type "+rt))
 	}
 	ut, f := usernameTokenOf(env)
 	if f != nil {
@@ -355,6 +366,8 @@ func (s *Server) enroll(r *http.Request, env *envelope) (string, *soapFault) {
 	// 5. Register the device (consumes the token).
 	dev, err := s.cfg.Enrollments.WindowsEnroll(ctx, e)
 	if err != nil {
+		// core.WindowsEnroll revokes the just-issued certificate itself when
+		// it fails, so no orphan stays usable.
 		return "", authFault(err)
 	}
 	// 6. Provisioning document.
@@ -380,18 +393,5 @@ func (s *Server) enroll(r *http.Request, env *envelope) (string, *soapFault) {
 		"enrollment_type", e.EnrollmentType, "device_type", e.DeviceType, "os_version", e.OSVersion,
 		"cert_serial", core.SerialString(cert.SerialNumber))
 
-	body := `<s:Body>` +
-		`<RequestSecurityTokenResponseCollection xmlns="` + nsWSTrust + `">` +
-		`<RequestSecurityTokenResponse>` +
-		`<TokenType>` + tokenTypeDeviceEnrollment + `</TokenType>` +
-		`<DispositionMessage xmlns="` + nsEnrollment + `"></DispositionMessage>` +
-		`<RequestedSecurityToken>` +
-		`<BinarySecurityToken ValueType="` + valueTypeProvisionDoc + `" EncodingType="` + encodingTypeBase64 + `" xmlns="` + nsWSSecExt + `">` +
-		base64.StdEncoding.EncodeToString(doc) +
-		`</BinarySecurityToken>` +
-		`</RequestedSecurityToken>` +
-		`<RequestID xmlns="` + nsEnrollment + `">0</RequestID>` +
-		`</RequestSecurityTokenResponse>` +
-		`</RequestSecurityTokenResponseCollection></s:Body>`
-	return body, nil
+	return rstrcBody(doc), nil
 }

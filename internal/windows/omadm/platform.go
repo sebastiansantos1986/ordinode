@@ -14,7 +14,14 @@ const (
 	LocURIRebootNow             = "./Device/Vendor/MSFT/Reboot/RebootNow"
 	LocURIRemoteWipe            = "./Device/Vendor/MSFT/RemoteWipe/doWipe"
 	LocURIDevicePasswordEnabled = "./Device/Vendor/MSFT/Policy/Config/DeviceLock/DevicePasswordEnabled"
+	// LocURIDMClientUnenroll: Exec with the enrollment's ProviderID as chr
+	// data makes the device remove its MDM enrollment (DMClient CSP).
+	LocURIDMClientUnenroll = "./Vendor/MSFT/DMClient/Unenroll"
 )
+
+// DefaultProviderID is the DMClient ProviderID used by NewPlatform (same as
+// windows/enroll.DefaultProviderID).
+const DefaultProviderID = "mdm"
 
 // Additional LocURIs (helpers; not part of the frozen contract).
 const (
@@ -95,19 +102,36 @@ func ReplacePolicyOp(area, policy, format, data string) core.WindowsOp {
 //	CommandDeviceInformation -> Get each of DeviceInformationLocURIs
 //	CommandInstallProfile    -> per ProfileItem: {Verb (default Replace), LocURI, Format, Type, Data}
 //	CommandRemoveProfile     -> per ProfileItem in reverse order: {Delete, LocURI}
-//	CommandDeviceLock        -> {Replace, LocURIDevicePasswordEnabled, "int", "text/plain", "0"},
-//	                            {Exec, LocURIRebootNow, "null", "", ""}
+//	CommandDeviceLock        -> core.ErrInvalid (not supported on Windows in this version)
+//	CommandUnenroll          -> {Exec, LocURIDMClientUnenroll, "chr", "text/plain", <ProviderID>}
 //	CommandEraseDevice       -> {Exec, LocURIRemoteWipe, "chr", "text/plain", ""}
 //	CommandRestartDevice     -> {Exec, LocURIRebootNow, "null", "", ""}
 //	CommandWindowsRaw        -> req.WindowsOps verbatim (validated: known verb,
 //	                            LocURI starts with "./", non-empty)
 //	anything else            -> core.ErrInvalid
-type Platform struct{}
+type Platform struct {
+	providerID string // "" = DefaultProviderID
+}
 
 var _ core.PlatformCommands = Platform{}
 
-// NewPlatform returns the Windows PlatformCommands.
+// NewPlatform returns the Windows PlatformCommands (ProviderID "mdm").
 func NewPlatform() Platform { return Platform{} }
+
+// NewPlatformWithProviderID returns the Windows PlatformCommands for the
+// DMClient ProviderID configured in the enrollment WAP document
+// (config windows_provider_id); it is the data of the Unenroll Exec.
+func NewPlatformWithProviderID(providerID string) Platform {
+	return Platform{providerID: strings.TrimSpace(providerID)}
+}
+
+// ProviderID returns the DMClient ProviderID used for CommandUnenroll.
+func (p Platform) ProviderID() string {
+	if p.providerID == "" {
+		return DefaultProviderID
+	}
+	return p.providerID
+}
 
 // Platform implements core.PlatformCommands.
 func (Platform) Platform() core.Platform { return core.PlatformWindows }
@@ -116,8 +140,8 @@ func (Platform) Platform() core.Platform { return core.PlatformWindows }
 func (Platform) SupportedCommands() []core.CommandType {
 	return []core.CommandType{
 		core.CommandDeviceInformation, core.CommandInstallProfile, core.CommandRemoveProfile,
-		core.CommandDeviceLock, core.CommandEraseDevice, core.CommandRestartDevice,
-		core.CommandWindowsRaw,
+		core.CommandEraseDevice, core.CommandRestartDevice,
+		core.CommandWindowsRaw, core.CommandUnenroll,
 	}
 }
 
@@ -126,7 +150,7 @@ func invalid(format string, a ...any) error {
 }
 
 // BuildCommand implements core.PlatformCommands.
-func (Platform) BuildCommand(cmd *core.Command, req core.CommandRequest, profile *core.Profile) error {
+func (p Platform) BuildCommand(cmd *core.Command, req core.CommandRequest, profile *core.Profile) error {
 	if cmd == nil {
 		return invalid("nil command")
 	}
@@ -171,10 +195,9 @@ func (Platform) BuildCommand(cmd *core.Command, req core.CommandRequest, profile
 			}
 		}
 	case core.CommandDeviceLock:
-		ops = []core.WindowsOp{
-			{Verb: core.VerbReplace, LocURI: LocURIDevicePasswordEnabled, Format: "int", Type: "text/plain", Data: "0"},
-			{Verb: core.VerbExec, LocURI: LocURIRebootNow, Format: "null"},
-		}
+		return invalid("device lock is not supported on Windows")
+	case core.CommandUnenroll:
+		ops = []core.WindowsOp{{Verb: core.VerbExec, LocURI: LocURIDMClientUnenroll, Format: "chr", Type: "text/plain", Data: p.ProviderID()}}
 	case core.CommandEraseDevice:
 		ops = []core.WindowsOp{{Verb: core.VerbExec, LocURI: LocURIRemoteWipe, Format: "chr", Type: "text/plain"}}
 	case core.CommandRestartDevice:
@@ -381,9 +404,9 @@ func parseDeviceInformation(cmd *core.Command) *core.InventorySnapshot {
 	// DeviceStatus/Compliance/EncryptionCompliance: 1 encrypted (BitLocker), 0 not.
 	switch get(LocURIEncryptionCompliance) {
 	case "1":
-		s.FileVaultEnabled = boolPtr(true)
+		s.DiskEncryptionEnabled = boolPtr(true)
 	case "0":
-		s.FileVaultEnabled = boolPtr(false)
+		s.DiskEncryptionEnabled = boolPtr(false)
 	}
 	if len(extra) > 0 {
 		s.Extra = extra

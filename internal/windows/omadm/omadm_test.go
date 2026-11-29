@@ -312,6 +312,14 @@ func statusesOf(m *SyncML) []Command {
 	return out
 }
 
+// twoOpRequest is a two-op command (Replace int + Exec null).
+func twoOpRequest() core.CommandRequest {
+	return core.CommandRequest{Type: core.CommandWindowsRaw, WindowsOps: []core.WindowsOp{
+		{Verb: core.VerbReplace, LocURI: LocURIDevicePasswordEnabled, Format: "int", Type: "text/plain", Data: "0"},
+		{Verb: core.VerbExec, LocURI: LocURIRebootNow, Format: "null"},
+	}}
+}
+
 // ---------------------------------------------------------------------------
 // Tests
 
@@ -455,7 +463,7 @@ func TestFirstSessionFullFlow(t *testing.T) {
 
 func TestCommandErrorAndSequentialMessages(t *testing.T) {
 	h := newHarness(t, nil)
-	lock := h.cmds.add(t, h.dev.ID, core.CommandRequest{Type: core.CommandDeviceLock}, nil)
+	lock := h.cmds.add(t, h.dev.ID, twoOpRequest(), nil)
 	prof := winProfile(core.ProfileItem{LocURI: PolicyLocURI("DeviceLock", "MinDevicePasswordLength"), Verb: core.VerbReplace, Format: "int", Type: "text/plain", Data: "8"})
 	inst := h.cmds.add(t, h.dev.ID, core.CommandRequest{Type: core.CommandInstallProfile, ProfileID: "p1"}, prof)
 
@@ -464,7 +472,7 @@ func TestCommandErrorAndSequentialMessages(t *testing.T) {
 	if len(ops) != 3 {
 		t.Fatalf("ops = %+v", ops)
 	}
-	// Lock: Replace with Meta int + Data 0, Exec RebootNow; then profile Replace.
+	// Two-op command: Replace with Meta int + Data 0, Exec RebootNow; then profile Replace.
 	if ops[0].Name != ElemReplace || ops[0].Items[0].Meta.Format != "int" || ops[0].Items[0].Data.Value != "0" ||
 		ops[0].Items[0].Target.LocURI != LocURIDevicePasswordEnabled {
 		t.Errorf("op0 = %+v", ops[0])
@@ -500,7 +508,7 @@ func TestCommandErrorAndSequentialMessages(t *testing.T) {
 
 func TestPartialStatusesWaitAndWrongMsgRef(t *testing.T) {
 	h := newHarness(t, nil)
-	c := h.cmds.add(t, h.dev.ID, core.CommandRequest{Type: core.CommandDeviceLock}, nil)
+	c := h.cmds.add(t, h.dev.ID, twoOpRequest(), nil)
 	resp := h.post(clientMsg("B", "1", true, alert("1", AlertClientInitiated)))
 	ops := opsOf(resp)
 	// Only the first op answered, plus a status with a wrong MsgRef for the second.
@@ -755,13 +763,196 @@ func TestErrorPaths(t *testing.T) {
 }
 
 func TestProxyHeaderCertificate(t *testing.T) {
-	h := newHarness(t, func(c *Config) { c.ClientCerts = identity.Extractor{Header: "X-Client-Cert"} })
-	req := httptest.NewRequest(http.MethodPost, core.PathWindowsManagement, bytes.NewReader(readFixture(t, "first_session.xml")))
-	req.Header.Set("X-Client-Cert", base64.StdEncoding.EncodeToString(h.cert.Raw))
-	rec := httptest.NewRecorder()
-	h.srv.ServeHTTP(rec, req)
-	if rec.Code != 200 {
-		t.Fatalf("code = %d", rec.Code)
+	const secret = "proxy-secret-0123456789"
+	h := newHarness(t, func(c *Config) {
+		c.ClientCerts = identity.Extractor{Header: "X-Client-Cert", ProxySecret: secret}
+	})
+	for _, tc := range []struct {
+		secret string
+		want   int
+	}{{secret, 200}, {"", 401}, {"wrong-secret-0123456789", 401}} {
+		req := httptest.NewRequest(http.MethodPost, core.PathWindowsManagement, bytes.NewReader(readFixture(t, "first_session.xml")))
+		req.Header.Set("X-Client-Cert", base64.StdEncoding.EncodeToString(h.cert.Raw))
+		if tc.secret != "" {
+			req.Header.Set(identity.DefaultProxySecretHeader, tc.secret)
+		}
+		rec := httptest.NewRecorder()
+		h.srv.ServeHTTP(rec, req)
+		if rec.Code != tc.want {
+			t.Errorf("secret %q: code = %d, want %d", tc.secret, rec.Code, tc.want)
+		}
+	}
+}
+
+func TestParserLimits(t *testing.T) {
+	h := newHarness(t, nil)
+	wrap := func(body string) []byte {
+		return []byte(`<SyncML xmlns="SYNCML:SYNCML1.2"><SyncHdr><VerDTD>1.2</VerDTD><VerProto>DM/1.2</VerProto>` +
+			`<SessionID>L</SessionID><MsgID>1</MsgID><Source><LocURI>` + testDeviceID + `</LocURI></Source></SyncHdr><SyncBody>` +
+			body + `<Final/></SyncBody></SyncML>`)
+	}
+	nested := func(n int) string {
+		return strings.Repeat("<Atomic><CmdID>1</CmdID>", n) + strings.Repeat("</Atomic>", n)
+	}
+	// The reviewer's case: 200k nested <Atomic> (about 5 MB is over the body
+	// limit, so use the deepest nesting that fits in it as well).
+	start := time.Now()
+	if rec := h.do(h.cert, wrap(nested(200000))); rec.Code != http.StatusRequestEntityTooLarge {
+		t.Errorf("200k nested: code = %d", rec.Code)
+	}
+	if rec := h.do(h.cert, wrap(nested(maxRequestBytes/40))); rec.Code != http.StatusRequestEntityTooLarge {
+		t.Errorf("deep nesting: code = %d %s", rec.Code, rec.Body.String())
+	}
+	if d := time.Since(start); d > 5*time.Second {
+		t.Errorf("rejecting deep nesting took %s", d)
+	}
+	if _, err := ParseSyncML(wrap(nested(MaxNesting))); err != nil {
+		t.Errorf("nesting %d must parse: %v", MaxNesting, err)
+	}
+	if _, err := ParseSyncML(wrap(nested(MaxNesting + 1))); !errors.Is(err, ErrTooComplex) {
+		t.Errorf("nesting %d: %v", MaxNesting+1, err)
+	}
+	many := strings.Repeat(`<Alert><CmdID>1</CmdID><Data>1201</Data></Alert>`, MaxCommands+1)
+	if rec := h.do(h.cert, wrap(many)); rec.Code != http.StatusRequestEntityTooLarge {
+		t.Errorf("too many commands: code = %d", rec.Code)
+	}
+	items := `<Replace><CmdID>1</CmdID>` + strings.Repeat(`<Item><Source><LocURI>./a</LocURI></Source></Item>`, MaxItems+1) + `</Replace>`
+	if _, err := ParseSyncML(wrap(items)); !errors.Is(err, ErrTooComplex) {
+		t.Errorf("too many items: %v", err)
+	}
+	if _, err := ParseSyncML(wrap(strings.Repeat(`<Alert><CmdID>1</CmdID><Data>1201</Data></Alert>`, MaxCommands))); err != nil {
+		t.Errorf("%d commands must parse: %v", MaxCommands, err)
+	}
+}
+
+// recordingDevices records the identifiers Identify was called with.
+type recordingDevices struct {
+	*fakeDevices
+	mu     sync.Mutex
+	idents []string
+}
+
+func (r *recordingDevices) Identify(ctx context.Context, p core.Platform, fp, ident string) (*core.Device, error) {
+	r.mu.Lock()
+	r.idents = append(r.idents, ident)
+	r.mu.Unlock()
+	return r.fakeDevices.Identify(ctx, p, fp, ident)
+}
+
+func TestIdentifyBeforeParse(t *testing.T) {
+	var rec *recordingDevices
+	h := newHarness(t, func(c *Config) {
+		rec = &recordingDevices{fakeDevices: c.Devices.(*fakeDevices)}
+		c.Devices = rec
+	})
+	orphan := h.ca.IssueClient(t, "ORPHAN", &testutil.SharedRSAKey(t).PublicKey) // valid, not bound
+	// An unbound certificate never reaches the parser: 401, not 400/413.
+	for _, body := range [][]byte{[]byte("<SyncML><SyncHdr>"), []byte(strings.Repeat("<Atomic>", 100000))} {
+		if r := h.do(orphan, body); r.Code != 401 || r.Body.Len() != 0 {
+			t.Errorf("orphan cert: code = %d", r.Code)
+		}
+	}
+	// Bound cert, Source of another device -> 401.
+	other := bytes.Replace(readFixture(t, "first_session.xml"), []byte("<LocURI>"+testDeviceID+"</LocURI>"), []byte("<LocURI>OTHERDEVICE</LocURI>"), 1)
+	if r := h.do(h.cert, other); r.Code != 401 {
+		t.Errorf("mismatched source: code = %d", r.Code)
+	}
+	if r := h.do(h.cert, readFixture(t, "first_session.xml")); r.Code != 200 {
+		t.Errorf("good: code = %d", r.Code)
+	}
+	for _, id := range rec.idents {
+		if id != "" {
+			t.Errorf("Identify must run by fingerprint before parsing, got identifier %q", id)
+		}
+	}
+}
+
+func TestOneSessionPerDeviceNoDoubleDelivery(t *testing.T) {
+	h := newHarness(t, nil)
+	c := h.cmds.add(t, h.dev.ID, core.CommandRequest{Type: core.CommandRestartDevice}, nil)
+	all200 := func(string) int { return 200 }
+
+	respA := h.post(clientMsg("A1", "1", true, alert("1", AlertClientInitiated)))
+	if len(opsOf(respA)) != 1 {
+		t.Fatalf("A ops = %d", len(opsOf(respA)))
+	}
+	// A new session of the same device replaces A; A's in-flight command is
+	// offered to it (A is no longer live).
+	respB := h.post(clientMsg("B1", "1", true, alert("1", AlertClientInitiated)))
+	if len(opsOf(respB)) != 1 {
+		t.Fatalf("B ops = %d", len(opsOf(respB)))
+	}
+	if n := h.srv.sessions.len(); n != 1 {
+		t.Fatalf("sessions = %d, want 1", n)
+	}
+	// A follow-up of the replaced session gets no commands, reports nothing
+	// and does not evict B.
+	h.cmds.add(t, h.dev.ID, core.CommandRequest{Type: core.CommandRestartDevice}, nil)
+	respA2 := h.post(answer("A1", "2", respA, all200, nil))
+	if len(opsOf(respA2)) != 0 || !respA2.SyncBody.Final {
+		t.Fatalf("stale session got commands: %+v", opsOf(respA2))
+	}
+	if n := len(h.cmds.reportsCopy()); n != 0 {
+		t.Fatalf("stale session reported %d results", n)
+	}
+	respB2 := h.post(answer("B1", "2", respB, all200, nil))
+	reps := h.cmds.reportsCopy()
+	if len(reps) != 1 || reps[0].CommandID != c.ID || reps[0].Status != core.CommandAcknowledged {
+		t.Fatalf("reports = %+v", reps)
+	}
+	if len(opsOf(respB2)) != 1 {
+		t.Errorf("B must get the next command, ops = %d", len(opsOf(respB2)))
+	}
+}
+
+func TestEndedSessionIsNotReplayed(t *testing.T) {
+	h := newHarness(t, nil)
+	first := clientMsg("K", "1", true, alert("1", AlertClientInitiated))
+	if resp := h.post(first); len(opsOf(resp)) != 0 {
+		t.Fatal("no commands expected")
+	}
+	// The session ended (status-only answer). A new session reusing the
+	// SessionID with an identical first message must be processed afresh.
+	h.cmds.add(t, h.dev.ID, core.CommandRequest{Type: core.CommandRestartDevice}, nil)
+	if resp := h.post(first); len(opsOf(resp)) != 1 {
+		t.Fatalf("stale response replayed for a new session: %+v", resp.SyncBody)
+	}
+	// A real retransmission (same MsgID, same bytes) of a live session is replayed.
+	before := h.cmds.pendingCalls
+	a := h.do(h.cert, first).Body.String()
+	_ = a
+	if h.cmds.pendingCalls != before {
+		t.Errorf("retransmission re-processed")
+	}
+	// Same MsgID but different content is not a retransmission.
+	other := clientMsg("K", "1", true, alert("1", AlertClientInitiated), alert("2", AlertClientEvent))
+	h.post(other)
+	if h.cmds.pendingCalls == before {
+		t.Error("different message with the same MsgID was replayed")
+	}
+}
+
+func TestLargeResponseNotCached(t *testing.T) {
+	h := newHarness(t, nil)
+	prof := winProfile(core.ProfileItem{LocURI: PolicyLocURI("A", "B"), Format: "chr", Type: "text/plain",
+		Data: strings.Repeat("x", maxCachedResponse+1024)})
+	h.cmds.add(t, h.dev.ID, core.CommandRequest{Type: core.CommandInstallProfile, ProfileID: "p1"}, prof)
+	m := &SyncML{SyncHdr: SyncHdr{VerDTD: VerDTD, VerProto: VerProto, SessionID: "M", MsgID: "1",
+		Source: &LocRef{LocURI: testDeviceID}, Meta: &Meta{MaxMsgSize: "100000000"}},
+		SyncBody: SyncBody{Final: true, Commands: []Command{alert("1", AlertClientInitiated)}}}
+	b, _ := m.Marshal()
+	if resp := h.post(b); len(opsOf(resp)) != 1 {
+		t.Fatal("expected the profile command")
+	}
+	h.srv.sessions.mu.Lock()
+	cached := h.srv.sessions.devices[h.dev.ID].cur.lastResponse
+	max := h.srv.sessions.devices[h.dev.ID].cur.maxMsgSize
+	h.srv.sessions.mu.Unlock()
+	if cached != nil {
+		t.Errorf("response of %d+ bytes cached", maxCachedResponse)
+	}
+	if max != maxMaxMsgSize {
+		t.Errorf("MaxMsgSize not capped: %d", max)
 	}
 }
 

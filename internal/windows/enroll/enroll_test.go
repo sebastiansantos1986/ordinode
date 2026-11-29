@@ -409,7 +409,8 @@ func TestEnrollmentRejections(t *testing.T) {
 		{name: "bad CSR signature", csr: badSig, code: "s:Sender", ft: faultMessageFormat},
 		{name: "1024-bit key", csr: smallKey, code: "s:Sender", ft: faultMessageFormat},
 		{name: "PKCS7 value type", mutate: func(s string) string { return strings.Replace(s, "#PKCS10", "#PKCS7", 1) }, code: "s:Sender", ft: faultMessageFormat},
-		{name: "renew request type", mutate: func(s string) string { return strings.Replace(s, "200512/Issue", "200512/Renew", 1) }, code: "s:Sender", ft: faultMessageFormat},
+		{name: "renew without client certificate", mutate: func(s string) string { return strings.Replace(s, "200512/Issue", "200512/Renew", 1) }, code: "s:Sender", ft: faultAuthentication},
+		{name: "unknown request type", mutate: func(s string) string { return strings.Replace(s, "200512/Issue", "200512/Cancel", 1) }, code: "s:Sender", ft: faultMessageFormat},
 		{name: "no BinarySecurityToken", mutate: func(s string) string {
 			return s[:strings.Index(s, "<wsse:BinarySecurityToken")] + s[strings.Index(s, "</wsse:BinarySecurityToken>")+len("</wsse:BinarySecurityToken>"):]
 		}, code: "s:Sender", ft: faultMessageFormat},
@@ -447,6 +448,10 @@ func TestEnrollmentRejections(t *testing.T) {
 			}
 			if tt.enrollErr == nil && len(h.enr.enrolls()) != 0 {
 				t.Errorf("WindowsEnroll must not be called")
+			}
+			// core.WindowsEnroll discards the certificate itself on failure.
+			if n := len(h.enr.discards()); n != 0 {
+				t.Errorf("enroll handler discarded %d certificates (core's job)", n)
 			}
 		})
 	}

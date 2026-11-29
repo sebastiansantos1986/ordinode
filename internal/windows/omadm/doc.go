@@ -15,11 +15,13 @@
 // Request handling (core.PathWindowsManagement, POST only):
 //  1. Identity: cfg.ClientCerts.ClientCert(r) -> cfg.CA.Verify -> fingerprint.
 //     Failure -> 401 (no body).
-//  2. Parse SyncML. SyncHdr: SessionID, MsgID, Source/LocURI (= DeviceID),
-//     Target/LocURI (server URL). Malformed -> 400.
-//  3. Devices.Identify(ctx, windows, fingerprint, Source LocURI)
-//     (ErrUnauthorized -> 401). Context gets core.WithActor("device:"+id).
-//  4. Session state keyed by (DeviceID, SessionID), in memory with TTL
+//  2. Devices.Identify(ctx, windows, fingerprint, "") BEFORE parsing
+//     (ErrUnauthorized -> 401), so unbound certs never reach the parser.
+//  3. Parse SyncML (limits: see NOTES.md; too complex -> 413, malformed ->
+//     400). SyncHdr Source/LocURI must EqualFold Device.Identifier (else
+//     401). Context gets core.WithActor("device:"+id).
+//  4. Session state: one live session per device (a new SessionID replaces
+//     the old one; requests of a device are serialized), in memory with TTL
 //     cfg.SessionTTL: next server MsgID, next CmdID, and the in-flight map
 //     (MsgID, CmdID) -> (command ID, op index).
 //  5. Response SyncHdr: VerDTD 1.2, VerProto DM/1.2, same SessionID, MsgID =

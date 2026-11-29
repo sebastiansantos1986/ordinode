@@ -103,14 +103,27 @@ func TestLoadFileExplicitPathWins(t *testing.T) {
 
 func TestHeaderModeDefault(t *testing.T) {
 	c, err := Load(env(map[string]string{
-		"MDM_SERVER_URL":         "https://mdm.example.com",
-		"MDM_CLIENT_CERT_HEADER": "X-SSL-Client-Cert",
+		"MDM_SERVER_URL":               "https://mdm.example.com",
+		"MDM_CLIENT_CERT_HEADER":       "X-SSL-Client-Cert",
+		"MDM_CLIENT_CERT_PROXY_SECRET": "0123456789abcdef",
+		"MDM_TRUSTED_PROXIES":          "10.0.0.0/8,127.0.0.1",
 	}))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if c.ClientCertMode != ClientCertHeader {
 		t.Errorf("mode = %q", c.ClientCertMode)
+	}
+	if c.AppleAllowMTLSIdentity {
+		t.Error("apple_allow_mtls_identity must default to false")
+	}
+	if c.ClientCertProxySecretHeader != "X-MDM-Proxy-Secret" || c.ClientCertProxySecret != "0123456789abcdef" {
+		t.Errorf("proxy secret config %+v", c)
+	}
+	var buf bytes.Buffer
+	slog.New(slog.NewTextHandler(&buf, nil)).Info("cfg", "c", c)
+	if strings.Contains(buf.String(), "0123456789abcdef") {
+		t.Error("proxy secret logged")
 	}
 }
 
@@ -135,6 +148,11 @@ func TestValidationErrors(t *testing.T) {
 		{"bad bool", map[string]string{"MDM_TLS_AUTO": "maybe"}, "MDM_TLS_AUTO"},
 		{"bad int", map[string]string{"MDM_WINDOWS_POLL_MINUTES": "x"}, "MDM_WINDOWS_POLL_MINUTES"},
 		{"header mode no header", map[string]string{"MDM_CLIENT_CERT_MODE": "header"}, "client_cert_header: required"},
+		{"header mode no secret", map[string]string{"MDM_CLIENT_CERT_HEADER": "X-SSL-Client-Cert"}, "client_cert_proxy_secret: required"},
+		{"header mode short secret", map[string]string{"MDM_CLIENT_CERT_HEADER": "X-SSL-Client-Cert", "MDM_CLIENT_CERT_PROXY_SECRET": "short"}, "client_cert_proxy_secret: required"},
+		{"header mode with own TLS", map[string]string{"MDM_CLIENT_CERT_HEADER": "X-SSL-Client-Cert", "MDM_CLIENT_CERT_PROXY_SECRET": "0123456789abcdef", "MDM_TLS_AUTO": "true"}, "cannot be combined with tls_cert/tls_auto"},
+		{"secret header same as cert header", map[string]string{"MDM_CLIENT_CERT_HEADER": "X-A", "MDM_CLIENT_CERT_PROXY_SECRET": "0123456789abcdef", "MDM_CLIENT_CERT_PROXY_SECRET_HEADER": "x-a"}, "must differ"},
+		{"bad trusted proxies", map[string]string{"MDM_TRUSTED_PROXIES": "10.0.0.0/40"}, "trusted_proxies"},
 		{"bad mode", map[string]string{"MDM_CLIENT_CERT_MODE": "both"}, "client_cert_mode"},
 		{"bad header", map[string]string{"MDM_CLIENT_CERT_HEADER": "X Bad"}, "not a valid HTTP header"},
 		{"short admin token", map[string]string{"MDM_ADMIN_TOKEN": "short"}, "admin_token"},

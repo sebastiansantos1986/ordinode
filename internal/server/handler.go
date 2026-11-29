@@ -48,13 +48,29 @@ func buildHandler(a app) (http.Handler, error) {
 	cfg := a.cfg
 	certs := identity.Extractor{}
 	if cfg.ClientCertMode == config.ClientCertHeader {
-		certs.Header = cfg.ClientCertHeader
+		trusted, err := identity.ParseTrustedProxies(cfg.TrustedProxies)
+		if err != nil {
+			return nil, err
+		}
+		if cfg.TLSEnabled() {
+			return nil, errors.New("client_cert_mode \"header\" cannot be combined with TLS served by this process")
+		}
+		if len(cfg.ClientCertProxySecret) < identity.MinProxySecretLen {
+			return nil, errors.New("client_cert_mode \"header\" requires client_cert_proxy_secret")
+		}
+		certs = identity.Extractor{
+			Header:            cfg.ClientCertHeader,
+			ProxySecretHeader: cfg.ClientCertProxySecretHeader,
+			ProxySecret:       cfg.ClientCertProxySecret,
+			TrustedProxies:    trusted,
+		}
 	}
 	mux := http.NewServeMux()
 
 	// SCEP: the challenge is the macOS enrollment token secret.
 	scepSrv, err := scep.New(scep.Config{
-		CA: a.ca,
+		CA:       a.ca,
+		Renewals: a.svcs.Enrollments, // SCEP RenewalReq -> EnrollmentService.RenewCertificate
 		Validator: scep.ValidatorFunc(func(ctx context.Context, challenge string, _ *x509.CertificateRequest) (string, error) {
 			t, err := a.svcs.Enrollments.CheckToken(ctx, challenge, core.PlatformMacOS)
 			if err != nil {
@@ -72,7 +88,9 @@ func buildHandler(a app) (http.Handler, error) {
 	// Apple MDM.
 	appleSrv, err := mdmserver.New(mdmserver.Config{
 		Devices: a.svcs.Devices, Enrollments: a.svcs.Enrollments, Commands: a.svcs.Commands,
-		CA: a.ca, ClientCerts: certs, ServerURL: cfg.ServerURL, Topic: a.topic,
+		CA: a.ca, ClientCerts: certs, AllowMTLSIdentity: cfg.AppleAllowMTLSIdentity,
+		ProfileIdentifier: mdmserver.DefaultProfileIdentifier,
+		ServerURL:         cfg.ServerURL, Topic: a.topic,
 		Organization: cfg.OrgName, SignProfiles: cfg.SignProfiles && a.signer == nil, IncludeRootCA: true,
 		Log: a.log, // the package adds component=apple-mdm
 	})
@@ -93,7 +111,8 @@ func buildHandler(a app) (http.Handler, error) {
 	winEnroll, err := enroll.New(enroll.Config{
 		Enrollments: a.svcs.Enrollments, CA: a.ca, ServerURL: cfg.ServerURL,
 		ProviderID: cfg.WindowsProviderID, Organization: cfg.OrgName,
-		PollIntervalMinutes: cfg.WindowsPollMinutes, Log: a.log, // the package adds component
+		PollIntervalMinutes: cfg.WindowsPollMinutes, ClientCerts: certs, // renewals authenticate with the current cert
+		Log: a.log, // the package adds component
 	})
 	if err != nil {
 		return nil, fmt.Errorf("windows enrollment: %w", err)
@@ -138,7 +157,9 @@ func buildHandler(a app) (http.Handler, error) {
 	mux.Handle("/ui", http.RedirectHandler(core.PathUIPrefix, http.StatusMovedPermanently))
 	mux.Handle("/{$}", http.RedirectHandler(core.PathUIPrefix, http.StatusFound))
 
-	return logRequests(a.log, recoverPanics(a.log, mux)), nil
+	// certs.Middleware strips the proxy secret header and, for requests that
+	// fail the proxy check, the client-cert header (no-op in TLS mode).
+	return logRequests(a.log, recoverPanics(a.log, certs.Middleware(mux))), nil
 }
 
 // pathAPIHealth is an unauthenticated JSON readiness probe.

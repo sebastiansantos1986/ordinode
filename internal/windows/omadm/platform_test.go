@@ -24,9 +24,8 @@ func TestBuildCommand(t *testing.T) {
 		profile *core.Profile
 		want    []core.WindowsOp
 	}{
-		{"lock", core.CommandRequest{Type: core.CommandDeviceLock, PIN: "123456"}, nil, []core.WindowsOp{
-			{Verb: core.VerbReplace, LocURI: LocURIDevicePasswordEnabled, Format: "int", Type: "text/plain", Data: "0"},
-			{Verb: core.VerbExec, LocURI: LocURIRebootNow, Format: "null"},
+		{"unenroll", core.CommandRequest{Type: core.CommandUnenroll}, nil, []core.WindowsOp{
+			{Verb: core.VerbExec, LocURI: "./Vendor/MSFT/DMClient/Unenroll", Format: "chr", Type: "text/plain", Data: "mdm"},
 		}},
 		{"erase", core.CommandRequest{Type: core.CommandEraseDevice}, nil, []core.WindowsOp{
 			{Verb: core.VerbExec, LocURI: LocURIRemoteWipe, Format: "chr", Type: "text/plain"},
@@ -107,6 +106,27 @@ func TestBuildCommandInvalid(t *testing.T) {
 				t.Fatalf("err = %v, want ErrInvalid", err)
 			}
 		})
+	}
+}
+
+func TestDeviceLockUnsupportedAndUnenrollProviderID(t *testing.T) {
+	cmd := &core.Command{Type: core.CommandDeviceLock}
+	err := NewPlatform().BuildCommand(cmd, core.CommandRequest{Type: core.CommandDeviceLock, PIN: "123456"}, nil)
+	if !errors.Is(err, core.ErrInvalid) || !strings.Contains(err.Error(), "device lock is not supported on Windows") || cmd.WindowsOps != nil {
+		t.Fatalf("lock: %v %+v", err, cmd.WindowsOps)
+	}
+	for _, typ := range NewPlatform().SupportedCommands() {
+		if typ == core.CommandDeviceLock {
+			t.Error("DeviceLock advertised as supported")
+		}
+	}
+	p := NewPlatformWithProviderID(" Contoso-MDM ")
+	cmd = &core.Command{Type: core.CommandUnenroll}
+	if err := p.BuildCommand(cmd, core.CommandRequest{Type: core.CommandUnenroll}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if len(cmd.WindowsOps) != 1 || cmd.WindowsOps[0].Data != "Contoso-MDM" || cmd.WindowsOps[0].Verb != core.VerbExec {
+		t.Errorf("unenroll ops %+v", cmd.WindowsOps)
 	}
 }
 
@@ -237,12 +257,12 @@ func TestParseResultDeviceInformation(t *testing.T) {
 		StorageTotalBytes: 475000 << 20, MemoryBytes: 16384 << 20, WiFiMAC: "AA:BB:CC:DD:EE:FF",
 	}
 	got := *s
-	got.Extra, got.FirewallEnabled, got.FileVaultEnabled = nil, nil, nil
+	got.Extra, got.FirewallEnabled, got.DiskEncryptionEnabled = nil, nil, nil
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("snapshot =\n%+v\nwant\n%+v", got, want)
 	}
-	if s.FirewallEnabled == nil || !*s.FirewallEnabled || s.FileVaultEnabled == nil || !*s.FileVaultEnabled {
-		t.Errorf("security flags: fw=%v bl=%v", s.FirewallEnabled, s.FileVaultEnabled)
+	if s.FirewallEnabled == nil || !*s.FirewallEnabled || s.DiskEncryptionEnabled == nil || !*s.DiskEncryptionEnabled {
+		t.Errorf("security flags: fw=%v bl=%v", s.FirewallEnabled, s.DiskEncryptionEnabled)
 	}
 	if !reflect.DeepEqual(s.Extra, data) {
 		t.Errorf("extra = %v (404/500 must be excluded)", s.Extra)
@@ -258,7 +278,7 @@ func TestParseResultFallbacksAndFlags(t *testing.T) {
 	if s.DeviceName != "LAPTOP-1" {
 		t.Errorf("device name fallback = %q", s.DeviceName)
 	}
-	if s.FirewallEnabled == nil || *s.FirewallEnabled || s.FileVaultEnabled == nil || *s.FileVaultEnabled {
+	if s.FirewallEnabled == nil || *s.FirewallEnabled || s.DiskEncryptionEnabled == nil || *s.DiskEncryptionEnabled {
 		t.Error("expected false flags")
 	}
 	if s.MemoryBytes != int64(8192.5*(1<<20)) || s.StorageTotalBytes != 0 {
@@ -266,7 +286,7 @@ func TestParseResultFallbacksAndFlags(t *testing.T) {
 	}
 	cmd = deviceInfoCommand(t, map[string]string{LocURIFirewallStatus: "4"}, nil)
 	s, _ = NewPlatform().ParseResult(cmd)
-	if s.FirewallEnabled != nil || s.FileVaultEnabled != nil {
+	if s.FirewallEnabled != nil || s.DiskEncryptionEnabled != nil {
 		t.Error("not applicable must stay nil")
 	}
 }

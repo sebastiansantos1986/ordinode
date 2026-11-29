@@ -150,11 +150,34 @@ type Meta struct {
 // ErrMalformed is returned by ParseSyncML for undecodable input.
 var ErrMalformed = errors.New("omadm: malformed SyncML")
 
+// ErrTooComplex is returned (wrapping ErrMalformed) when a message exceeds
+// MaxNesting or MaxCommands.
+var ErrTooComplex = fmt.Errorf("%w: message too complex", ErrMalformed)
+
+// Parser limits. Windows nests at most Atomic/Sequence one or two levels and
+// sends far fewer commands per message.
+const (
+	// MaxNesting bounds Atomic/Sequence nesting depth.
+	MaxNesting = 8
+	// MaxCommands bounds the number of body commands (nested included).
+	MaxCommands = 1000
+	// MaxItems bounds the total number of Items across all commands.
+	MaxItems = 10000
+)
+
+// decodeLimits counts commands/items of one SyncBody while decoding.
+type decodeLimits struct {
+	commands, items int
+}
+
 // ParseSyncML decodes a SyncML message and checks the header fields the
 // server relies on.
 func ParseSyncML(b []byte) (*SyncML, error) {
 	var m SyncML
 	if err := xml.Unmarshal(b, &m); err != nil {
+		if errors.Is(err, ErrTooComplex) {
+			return nil, err
+		}
 		return nil, fmt.Errorf("%w: %v", ErrMalformed, err)
 	}
 	h := &m.SyncHdr
@@ -185,7 +208,7 @@ func (m *SyncML) Marshal() ([]byte, error) {
 
 // UnmarshalXML decodes the body commands in order.
 func (b *SyncBody) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error {
-	cmds, final, err := decodeCommands(d)
+	cmds, final, err := decodeCommands(d, &decodeLimits{})
 	if err != nil {
 		return err
 	}
@@ -193,7 +216,7 @@ func (b *SyncBody) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error {
 	return nil
 }
 
-func decodeCommands(d *xml.Decoder) ([]Command, bool, error) {
+func decodeCommands(d *xml.Decoder, lim *decodeLimits) ([]Command, bool, error) {
 	var cmds []Command
 	final := false
 	for {
@@ -211,7 +234,7 @@ func decodeCommands(d *xml.Decoder) ([]Command, bool, error) {
 				continue
 			}
 			var c Command
-			if err := c.decode(d, t); err != nil {
+			if err := c.decode(d, t, lim, 1); err != nil {
 				return nil, false, err
 			}
 			cmds = append(cmds, c)
@@ -234,9 +257,16 @@ type commandXML struct {
 	Items     []Item   `xml:"Item"`
 }
 
-func (c *Command) decode(d *xml.Decoder, start xml.StartElement) error {
+func (c *Command) decode(d *xml.Decoder, start xml.StartElement, lim *decodeLimits, depth int) error {
 	c.Name = start.Name.Local
+	lim.commands++
+	if lim.commands > MaxCommands {
+		return fmt.Errorf("%w: more than %d commands", ErrTooComplex, MaxCommands)
+	}
 	if c.Name == ElemAtomic || c.Name == ElemSequence {
+		if depth > MaxNesting {
+			return fmt.Errorf("%w: Atomic/Sequence nested deeper than %d", ErrTooComplex, MaxNesting)
+		}
 		// Children: CmdID, NoResp?, Meta?, then commands.
 		for {
 			tok, err := d.Token()
@@ -263,7 +293,7 @@ func (c *Command) decode(d *xml.Decoder, start xml.StartElement) error {
 					}
 				default:
 					var n Command
-					if err := n.decode(d, t); err != nil {
+					if err := n.decode(d, t, lim, depth+1); err != nil {
 						return err
 					}
 					c.Nested = append(c.Nested, n)
@@ -287,6 +317,10 @@ func (c *Command) decode(d *xml.Decoder, start xml.StartElement) error {
 		c.Data, c.HasData = strings.TrimSpace(x.Data.Value), true
 	}
 	c.Items = x.Items
+	lim.items += len(x.Items)
+	if lim.items > MaxItems {
+		return fmt.Errorf("%w: more than %d items", ErrTooComplex, MaxItems)
+	}
 	return nil
 }
 

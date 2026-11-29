@@ -42,6 +42,9 @@ type fakeEnrollments struct {
 	enrollErr   error // WindowsEnroll result
 	checkCalls  []checkCall
 	enrollCalls []core.WindowsEnrollment
+	renewErr    error
+	renewCalls  []renewCall
+	discarded   []*x509.Certificate
 }
 
 type checkCall struct {
@@ -111,10 +114,11 @@ func (f *fakeEnrollments) AppleCheckOut(context.Context, string) error { return 
 // fake pki.CA backed by testutil.CA
 
 type fakeCA struct {
-	ca       *testutil.CA
-	mu       sync.Mutex
-	issueErr error
-	issued   []pki.IssueOptions
+	ca        *testutil.CA
+	mu        sync.Mutex
+	issueErr  error
+	verifyErr error
+	issued    []pki.IssueOptions
 }
 
 var _ pki.CA = (*fakeCA)(nil)
@@ -157,7 +161,20 @@ func (c *fakeCA) IssueFromCSR(_ context.Context, csr *x509.CertificateRequest, o
 func (c *fakeCA) IssueTLSServer(context.Context, []string) (tls.Certificate, error) {
 	return tls.Certificate{}, core.ErrNotImplemented
 }
-func (c *fakeCA) Verify(context.Context, *x509.Certificate) error { return core.ErrNotImplemented }
+
+// Verify checks the chain against the test CA (verifyErr overrides).
+func (c *fakeCA) Verify(_ context.Context, cert *x509.Certificate) error {
+	c.mu.Lock()
+	err := c.verifyErr
+	c.mu.Unlock()
+	if err != nil {
+		return err
+	}
+	if _, err := cert.Verify(x509.VerifyOptions{Roots: c.ca.Pool(), KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}}); err != nil {
+		return fmt.Errorf("fake verify: %v: %w", err, core.ErrUnauthorized)
+	}
+	return nil
+}
 
 func (c *fakeCA) issues() []pki.IssueOptions {
 	c.mu.Lock()
@@ -417,6 +434,39 @@ func parmOf(c *characteristic, name string) (parm, bool) {
 	return parm{}, false
 }
 
-func (f *fakeEnrollments) RenewCertificate(ctx context.Context, platform core.Platform, oldFingerprint string, newCert *x509.Certificate) (*core.Device, error) {
-	return nil, core.ErrNotImplemented
+type renewCall struct {
+	Platform       core.Platform
+	OldFingerprint string
+	NewCert        *x509.Certificate
+}
+
+func (f *fakeEnrollments) RenewCertificate(_ context.Context, platform core.Platform, oldFingerprint string, newCert *x509.Certificate) (*core.Device, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.renewCalls = append(f.renewCalls, renewCall{platform, oldFingerprint, newCert})
+	if f.renewErr != nil {
+		return nil, f.renewErr
+	}
+	return &core.Device{ID: "dev-1", Platform: core.PlatformWindows, Identifier: testDeviceID, Status: core.DeviceStatusEnrolled,
+		Windows: &core.WindowsDeviceState{EnrollmentType: "Device"}}, nil
+}
+
+// DiscardCertificate implements certDiscarder.
+func (f *fakeEnrollments) DiscardCertificate(_ context.Context, c *x509.Certificate) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.discarded = append(f.discarded, c)
+	return nil
+}
+
+func (f *fakeEnrollments) discards() []*x509.Certificate {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]*x509.Certificate(nil), f.discarded...)
+}
+
+func (f *fakeEnrollments) renews() []renewCall {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]renewCall(nil), f.renewCalls...)
 }
