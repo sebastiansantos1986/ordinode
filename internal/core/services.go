@@ -116,6 +116,15 @@ type EnrollmentService interface {
 	// records the enrollment, and enqueues DeviceInformation plus
 	// InstallProfile for existing assignments.
 	WindowsEnroll(ctx context.Context, e WindowsEnrollment) (*Device, error)
+
+	// RenewCertificate binds newCert (whose Certificate row pki already
+	// created) to the enrolled device currently bound to oldFingerprint on
+	// the given platform, carrying over the device's EnrollmentTokenID, and
+	// revokes the old certificate. It fails with ErrUnauthorized when
+	// oldFingerprint is unknown, revoked, unbound, bound to a device that is
+	// not enrolled, or belongs to another platform. Used by SCEP RenewalReq
+	// (macOS) and WSTEP Renew (Windows).
+	RenewCertificate(ctx context.Context, platform Platform, oldFingerprint string, newCert *x509.Certificate) (*Device, error)
 }
 
 // CommandService manages the command queue.

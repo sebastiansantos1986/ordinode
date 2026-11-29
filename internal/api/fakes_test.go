@@ -292,3 +292,7 @@ func (f *fakeAPITokens) Authenticate(_ context.Context, secret string) (*core.AP
 	}
 	return nil, core.ErrUnauthorized
 }
+
+func (f *fakeEnrollments) RenewCertificate(ctx context.Context, platform core.Platform, oldFingerprint string, newCert *x509.Certificate) (*core.Device, error) {
+	return nil, core.ErrNotImplemented
+}

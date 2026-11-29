@@ -416,3 +416,7 @@ func parmOf(c *characteristic, name string) (parm, bool) {
 	}
 	return parm{}, false
 }
+
+func (f *fakeEnrollments) RenewCertificate(ctx context.Context, platform core.Platform, oldFingerprint string, newCert *x509.Certificate) (*core.Device, error) {
+	return nil, core.ErrNotImplemented
+}
