@@ -298,6 +298,14 @@ const (
 	// Windows only: arbitrary OMA-DM operations given in CommandRequest.WindowsOps
 	// (used for Policy CSP Get/Replace and anything not modeled above).
 	CommandWindowsRaw CommandType = "WindowsRaw"
+
+	// CommandUnenroll removes management from the device itself, so managed
+	// payloads do not stay behind after an admin unenroll.
+	// Apple: RemoveProfile of the enrollment profile's PayloadIdentifier
+	// (CommandRequest.ProfileIdentifier; removing it removes every managed
+	// profile). Windows: Exec ./Vendor/MSFT/DMClient/Unenroll with the
+	// ProviderID as data.
+	CommandUnenroll CommandType = "Unenroll"
 )
 
 // CommandStatus is the lifecycle state of a queued command.
