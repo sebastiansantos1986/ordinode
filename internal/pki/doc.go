@@ -8,9 +8,9 @@
 //
 // Templates (core.CertTemplate -> certificate):
 //
-//	CertTemplateAppleIdentity:  subject from CSR; KeyUsage DigitalSignature|KeyEncipherment;
+//	CertTemplateAppleIdentity:  subject CN = IssueOptions.CommonName or "MDM Device Identity" (never the CSR subject/SANs); KeyUsage DigitalSignature|KeyEncipherment;
 //	                            ExtKeyUsage ClientAuth; validity Config.DeviceValidity (default 365d)
-//	CertTemplateWindowsDevice:  subject CN = IssueOptions.CommonName if set else CSR subject;
+//	CertTemplateWindowsDevice:  subject CN = IssueOptions.CommonName (required; no CSR subject/SANs);
 //	                            KeyUsage DigitalSignature|KeyEncipherment; ExtKeyUsage ClientAuth;
 //	                            validity Config.DeviceValidity
 //	CertTemplateTLSServer:      CN = hosts[0], SANs = hosts (IP or DNS); ExtKeyUsage ServerAuth; 825 days max

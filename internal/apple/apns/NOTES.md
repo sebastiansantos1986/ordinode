@@ -21,3 +21,8 @@
 * Invalid notifications (empty token/PushMagic/topic) → `core.ErrInvalid`.
 * `TopicFromCertificate` reads the UID attribute from `Subject.Names`, falling back to
   `RawSubject`. Exported `OIDUserID`.
+* **Topic** (fix agent C): `Client` pushes with its own topic, from the new
+  `ClientConfig.Topic` or else derived from `Certificate`
+  (`TopicFromCertificate`); `Notification.Topic` (which comes from the
+  device's TokenUpdate) is used only when the client has no topic (bare
+  `HTTPClient` in tests). `(*Client).Topic()` reports it.

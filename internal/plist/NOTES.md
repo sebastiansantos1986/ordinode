@@ -34,3 +34,12 @@ working. doc.go was updated accordingly; no exported signature changed.
 * Embedded struct promotion follows encoding/json rules (shallowest wins,
   then tagged, else the ambiguous name is dropped). Decoding into an
   embedded *unexported* nil pointer struct is an error (cannot allocate).
+
+## Decoded-size budget (fix agent C)
+
+Binary decoding charges every decoded data/string byte (UTF-16 strings 5
+bytes per code unit) and every array slot (16 B) / dict entry (48 B)
+against a budget of `8 * len(input) + 1 MiB`; exceeding it returns an error
+wrapping `ErrBinaryPlist`. This stops "many references to one large object"
+amplification (2000 refs to a 1 MiB data object used to allocate ~2 GB).
+mdmserver additionally refuses binary plists on device endpoints (415).

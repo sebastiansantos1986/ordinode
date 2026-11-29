@@ -95,6 +95,12 @@ type ClientConfig struct {
 	HTTPClient *http.Client
 	// Timeout per push (default 15s).
 	Timeout time.Duration
+	// Topic is the push topic used for every push. Empty -> derived from
+	// Certificate (TopicFromCertificate). When the client has a topic,
+	// Notification.Topic (which originates from the device's TokenUpdate)
+	// is ignored; it is only used when no topic is known (tests with a
+	// bare HTTPClient).
+	Topic string
 }
 
 // Client is the HTTP/2 APNs Pusher. It is safe for concurrent use.
@@ -105,6 +111,28 @@ type Client struct {
 	timeout time.Duration
 	sem     chan struct{}
 	now     func() time.Time
+	topic   string // server push topic ("" -> use Notification.Topic)
+}
+
+// Topic returns the push topic the client pushes with ("" if unknown).
+func (c *Client) Topic() string { return c.topic }
+
+func certificateTopic(tc tls.Certificate) string {
+	leaf := tc.Leaf
+	if leaf == nil && len(tc.Certificate) > 0 {
+		var err error
+		if leaf, err = x509.ParseCertificate(tc.Certificate[0]); err != nil {
+			return ""
+		}
+	}
+	if leaf == nil {
+		return ""
+	}
+	t, err := TopicFromCertificate(leaf)
+	if err != nil {
+		return ""
+	}
+	return t
 }
 
 var _ Pusher = (*Client)(nil)
@@ -121,6 +149,10 @@ func NewClient(cfg ClientConfig) (*Client, error) {
 	timeout := cfg.Timeout
 	if timeout <= 0 {
 		timeout = DefaultTimeout
+	}
+	topic := cfg.Topic
+	if topic == "" {
+		topic = certificateTopic(cfg.Certificate)
 	}
 	hc := cfg.HTTPClient
 	if hc == nil {
@@ -151,6 +183,7 @@ func NewClient(cfg ClientConfig) (*Client, error) {
 		timeout: timeout,
 		sem:     make(chan struct{}, MaxConcurrentPushes),
 		now:     time.Now,
+		topic:   topic,
 	}, nil
 }
 
@@ -164,7 +197,11 @@ func (c *Client) Push(ctx context.Context, n Notification) error {
 	if n.PushMagic == "" {
 		return fmt.Errorf("apns: empty PushMagic: %w", core.ErrInvalid)
 	}
-	if n.Topic == "" {
+	topic := c.topic
+	if topic == "" {
+		topic = n.Topic
+	}
+	if topic == "" {
 		return fmt.Errorf("apns: empty topic: %w", core.ErrInvalid)
 	}
 
@@ -191,7 +228,7 @@ func (c *Client) Push(ctx context.Context, n Notification) error {
 		return fmt.Errorf("apns: build request: %w", err)
 	}
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("apns-topic", n.Topic)
+	req.Header.Set("apns-topic", topic)
 	req.Header.Set("apns-push-type", "mdm")
 	req.Header.Set("apns-priority", "10")
 	req.Header.Set("apns-expiration", strconv.FormatInt(c.now().Add(Expiration).Unix(), 10))
@@ -277,7 +314,8 @@ func LoadCertificatePEM(certPEM, keyPEM []byte) (tls.Certificate, error) {
 
 // NewNotifier adapts a Pusher to core.Notifier. Notify pushes only for
 // macOS devices with d.Apple.HasPushToken(); otherwise it returns nil.
-// Topic is d.Apple.Topic.
+// Topic is d.Apple.Topic, but a *Client always pushes with its own
+// (push-certificate) topic instead.
 func NewNotifier(p Pusher) core.Notifier {
 	return notifier{p: p}
 }

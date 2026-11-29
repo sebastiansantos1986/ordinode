@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"testing"
 	"time"
 )
@@ -200,4 +201,56 @@ func FuzzUnmarshal(f *testing.F) {
 
 func readFixtureF(name string) ([]byte, error) {
 	return os.ReadFile(filepath.Join("testdata", name))
+}
+
+// buildAmplifiedBplist returns a binary plist whose top object is an array
+// of n references (2-byte refs) to a single data object of size bytes.
+func buildAmplifiedBplist(n, size int) []byte {
+	out := []byte(bplistMagic)
+	dataOff := len(out)
+	// data object: 0x4F, int marker 0x12 (4-byte length), length, payload
+	out = append(out, 0x4F, 0x12, byte(size>>24), byte(size>>16), byte(size>>8), byte(size))
+	out = append(out, make([]byte, size)...)
+	arrOff := len(out)
+	out = append(out, 0xAF, 0x11, byte(n>>8), byte(n))
+	for i := 0; i < n; i++ {
+		out = append(out, 0, 0) // ref to object 0
+	}
+	tableOff := len(out)
+	for _, off := range []int{dataOff, arrOff} {
+		out = binary.BigEndian.AppendUint32(out, uint32(off))
+	}
+	trailer := make([]byte, 32)
+	trailer[6] = 4
+	trailer[7] = 2
+	binary.BigEndian.PutUint64(trailer[8:], 2)
+	binary.BigEndian.PutUint64(trailer[16:], 1)
+	binary.BigEndian.PutUint64(trailer[24:], uint64(tableOff))
+	return append(out, trailer...)
+}
+
+// Many references to one large object must not amplify ~1 MiB of input into
+// gigabytes of decoded output.
+func TestBinaryDecodedSizeAmplification(t *testing.T) {
+	in := buildAmplifiedBplist(2000, 1<<20)
+	var before, after runtime.MemStats
+	runtime.GC()
+	runtime.ReadMemStats(&before)
+	var v any
+	err := Unmarshal(in, &v)
+	runtime.ReadMemStats(&after)
+	if !errors.Is(err, ErrBinaryPlist) {
+		t.Errorf("want ErrBinaryPlist, got %v", err)
+	}
+	if got := after.TotalAlloc - before.TotalAlloc; got > 64<<20 {
+		t.Errorf("decoding allocated %d MiB for a %d KiB input", got>>20, len(in)>>10)
+	}
+	// A few references to a large object are still fine.
+	v = nil
+	if err := Unmarshal(buildAmplifiedBplist(3, 1<<20), &v); err != nil {
+		t.Fatalf("legit shared refs: %v", err)
+	}
+	if a, ok := v.([]any); !ok || len(a) != 3 || len(a[2].([]byte)) != 1<<20 {
+		t.Fatalf("unexpected decode %T", v)
+	}
 }

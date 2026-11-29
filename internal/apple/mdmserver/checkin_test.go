@@ -7,6 +7,7 @@ import (
 	"crypto/x509"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -14,6 +15,7 @@ import (
 	"testing"
 
 	"mdm/internal/core"
+	"mdm/internal/identity"
 	"mdm/internal/testutil"
 )
 
@@ -340,7 +342,7 @@ func TestIdentity(t *testing.T) {
 	type tc struct {
 		name  string
 		setup func(e *env, req *http.Request, b []byte)
-		mod   func(e *env)
+		mod   func(*Config)
 		want  int
 	}
 	foreign := testutil.NewCA(t)
@@ -381,20 +383,36 @@ func TestIdentity(t *testing.T) {
 			other := e.ca.IssueClient(e.t, "MDM Identity", &e.devKey.PublicKey)
 			r.Header.Set(HeaderMdmSignature, fakeSign(other, b))
 		}, nil, 401},
-		{"mTLS peer cert", func(e *env, r *http.Request, _ []byte) {
+		// Without Config.AllowMTLSIdentity an Mdm-Signature is mandatory.
+		{"mTLS peer cert without signature (default)", func(e *env, r *http.Request, _ []byte) {
 			r.TLS = &tls.ConnectionState{PeerCertificates: []*x509.Certificate{e.devCert}}
-		}, nil, 200},
-		{"mTLS foreign cert", func(_ *env, r *http.Request, _ []byte) {
-			r.TLS = &tls.ConnectionState{PeerCertificates: []*x509.Certificate{foreignCert}}
 		}, nil, 401},
-		{"proxy header cert", func(e *env, r *http.Request, _ []byte) {
+		{"proxy header cert without signature (default)", func(e *env, r *http.Request, _ []byte) {
 			r.Header.Set("X-Client-Cert", strings.ReplaceAll(string(testutil.CertPEM(e.devCert)), "\n", " "))
-		}, nil, 200},
-		{"proxy header garbage", func(_ *env, r *http.Request, _ []byte) { r.Header.Set("X-Client-Cert", "garbage") }, nil, 401},
+			r.Header.Set(identity.DefaultProxySecretHeader, testProxySecret)
+		}, nil, 401},
+		{"mTLS peer cert (AllowMTLSIdentity)", func(e *env, r *http.Request, _ []byte) {
+			r.TLS = &tls.ConnectionState{PeerCertificates: []*x509.Certificate{e.devCert}}
+		}, func(c *Config) { c.AllowMTLSIdentity = true }, 200},
+		{"mTLS foreign cert (AllowMTLSIdentity)", func(_ *env, r *http.Request, _ []byte) {
+			r.TLS = &tls.ConnectionState{PeerCertificates: []*x509.Certificate{foreignCert}}
+		}, func(c *Config) { c.AllowMTLSIdentity = true }, 401},
+		{"proxy header cert (AllowMTLSIdentity)", func(e *env, r *http.Request, _ []byte) {
+			r.Header.Set("X-Client-Cert", strings.ReplaceAll(string(testutil.CertPEM(e.devCert)), "\n", " "))
+			r.Header.Set(identity.DefaultProxySecretHeader, testProxySecret)
+		}, func(c *Config) { c.AllowMTLSIdentity = true }, 200},
+		{"proxy header garbage (AllowMTLSIdentity)", func(_ *env, r *http.Request, _ []byte) {
+			r.Header.Set("X-Client-Cert", "garbage")
+			r.Header.Set(identity.DefaultProxySecretHeader, testProxySecret)
+		}, func(c *Config) { c.AllowMTLSIdentity = true }, 401},
 		{"signature wins over mTLS", func(e *env, r *http.Request, _ []byte) {
 			r.TLS = &tls.ConnectionState{PeerCertificates: []*x509.Certificate{e.devCert}}
 			r.Header.Set(HeaderMdmSignature, fakeSign(e.devCert, []byte("tampered")))
-		}, nil, 401},
+		}, func(c *Config) { c.AllowMTLSIdentity = true }, 401},
+		{"binary plist body rejected", func(e *env, r *http.Request, _ []byte) {
+			r.Body = io.NopCloser(strings.NewReader("bplist00garbage"))
+			r.Header.Set(HeaderMdmSignature, fakeSign(e.devCert, []byte("bplist00garbage")))
+		}, nil, 415},
 		{"cms stub", func(e *env, r *http.Request, b []byte) {
 			e.srv.verifyDetached = func([]byte, []byte) (*x509.Certificate, error) {
 				return nil, fmt.Errorf("cms: %w", core.ErrNotImplemented)
@@ -405,7 +423,7 @@ func TestIdentity(t *testing.T) {
 	for _, tt := range tests {
 		for _, ep := range []string{"checkin", "connect"} {
 			t.Run(tt.name+"/"+ep, func(t *testing.T) {
-				e := newEnv(t, nil)
+				e := newEnv(t, tt.mod)
 				var b []byte
 				var h http.Handler
 				if ep == "checkin" {
@@ -464,5 +482,25 @@ func TestStatusForServiceError(t *testing.T) {
 		if got := statusForServiceError(tt.err); got != tt.want {
 			t.Errorf("%v -> %d, want %d", tt.err, got, tt.want)
 		}
+	}
+}
+
+// Authenticate / TokenUpdate whose Topic differs from the push certificate
+// topic are rejected before reaching the services.
+func TestCheckinTopicMismatch(t *testing.T) {
+	for _, mt := range []string{"Authenticate", "TokenUpdate"} {
+		t.Run(mt, func(t *testing.T) {
+			e := newEnv(t, nil)
+			rec := e.signed(e.srv.CheckinHandler(), mustJSON(t, map[string]any{
+				"MessageType": mt, "UDID": testUDID, "Topic": "com.apple.mgmt.External.attacker",
+				"Token": []byte{1}, "PushMagic": "m",
+			}))
+			if rec.Code != http.StatusBadRequest {
+				t.Fatalf("status = %d, want 400", rec.Code)
+			}
+			if len(e.enr.authCalls) != 0 || len(e.enr.tokenUpdates) != 0 {
+				t.Error("service called despite topic mismatch")
+			}
+		})
 	}
 }

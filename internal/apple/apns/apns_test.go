@@ -436,3 +436,27 @@ func TestNotifier(t *testing.T) {
 		t.Errorf("nil pusher: %v", err)
 	}
 }
+
+// The push topic comes from the server's push certificate, never from the
+// device-supplied Notification.Topic.
+func TestPushUsesCertificateTopic(t *testing.T) {
+	srv, ch := newAPNsServer(t, http.StatusOK, "")
+	c := newTestClient(t, srv, 0)
+	if got := c.Topic(); got != testTopic {
+		t.Fatalf("Topic() = %q, want %q", got, testTopic)
+	}
+	for _, topic := range []string{"com.apple.mgmt.External.attacker", ""} {
+		err := c.Push(context.Background(), Notification{Token: []byte{1}, PushMagic: "m", Topic: topic})
+		if err != nil {
+			t.Fatalf("Push(topic %q): %v", topic, err)
+		}
+		if r := <-ch; r.Header.Get("apns-topic") != testTopic {
+			t.Errorf("apns-topic = %q, want %q", r.Header.Get("apns-topic"), testTopic)
+		}
+	}
+	// ClientConfig.Topic overrides the certificate.
+	c2, err := NewClient(ClientConfig{HTTPClient: http.DefaultClient, Topic: "explicit"})
+	if err != nil || c2.Topic() != "explicit" {
+		t.Fatalf("explicit topic: %v %q", err, c2.Topic())
+	}
+}

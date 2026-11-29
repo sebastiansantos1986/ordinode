@@ -119,8 +119,8 @@ func (s *Server) serveCheckin(w http.ResponseWriter, r *http.Request) {
 			writeEmpty(w)
 			return
 		}
-		if s.cfg.Topic != "" && msg.Topic != "" && msg.Topic != s.cfg.Topic {
-			log.WarnContext(ctx, "device topic differs from push certificate topic", "device_topic", msg.Topic, "topic", s.cfg.Topic)
+		if !s.checkTopic(w, r, &msg) {
+			return
 		}
 		d, err := s.cfg.Enrollments.AppleAuthenticate(ctx, msg.authenticate(), cert)
 		if err != nil {
@@ -142,6 +142,9 @@ func (s *Server) serveCheckin(w http.ResponseWriter, r *http.Request) {
 			// User channel is not supported: acknowledge and ignore.
 			log.DebugContext(ctx, "ignoring user-channel TokenUpdate", "device_id", d.ID)
 			writeEmpty(w)
+			return
+		}
+		if !s.checkTopic(w, r, &msg) {
 			return
 		}
 		if len(msg.Token) == 0 || msg.PushMagic == "" {
@@ -201,6 +204,21 @@ func (s *Server) serveCheckin(w http.ResponseWriter, r *http.Request) {
 		log.WarnContext(ctx, "unsupported check-in message")
 		http.Error(w, "unsupported MessageType", http.StatusBadRequest)
 	}
+}
+
+// checkTopic rejects (400) a device-channel Authenticate / TokenUpdate whose
+// Topic differs from the server's push certificate topic. A device enrolled
+// with our profile always reports our topic; anything else is either a
+// forged message or an enrollment for a different push certificate. (Pushes
+// always use the server's topic regardless, see apns.Client.)
+func (s *Server) checkTopic(w http.ResponseWriter, r *http.Request, msg *checkinMessage) bool {
+	if s.cfg.Topic == "" || msg.Topic == "" || msg.Topic == s.cfg.Topic {
+		return true
+	}
+	s.log.WarnContext(r.Context(), "check-in topic differs from push certificate topic",
+		"message_type", msg.MessageType, "device_topic", msg.Topic, "topic", s.cfg.Topic)
+	http.Error(w, "topic does not match the server push topic", http.StatusBadRequest)
+	return false
 }
 
 // identifyCheckin runs Devices.Identify for a non-Authenticate check-in.

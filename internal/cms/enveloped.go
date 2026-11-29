@@ -218,7 +218,7 @@ func Decrypt(der []byte, cert *x509.Certificate, key crypto.Decrypter) ([]byte, 
 	}
 	block, err := spec.block(cek)
 	if err != nil {
-		return nil, fmt.Errorf("cms: content key: %w", err)
+		return nil, ErrDecryption
 	}
 	bs := block.BlockSize()
 	if len(iv) != bs {
@@ -229,11 +229,7 @@ func Decrypt(der []byte, cert *x509.Certificate, key crypto.Decrypter) ([]byte, 
 	}
 	pt := make([]byte, len(ct))
 	cipher.NewCBCDecrypter(block, iv).CryptBlocks(pt, ct)
-	out, err := pkcs7Unpad(pt, bs)
-	if err != nil {
-		return nil, err
-	}
-	return out, nil
+	return pkcs7Unpad(pt, bs)
 }
 
 // octetsOf returns the octets of an (implicitly tagged) OCTET STRING that may
@@ -295,11 +291,8 @@ func decryptKey(ri *keyTransRecipientInfo, key crypto.Decrypter, keyLen int) ([]
 		// wrong key (Bleichenbacher mitigation); the content padding check
 		// then fails.
 		cek, err := key.Decrypt(rand.Reader, ri.EncryptedKey, &rsa.PKCS1v15DecryptOptions{SessionKeyLen: keyLen})
-		if err != nil {
-			return nil, fmt.Errorf("cms: decrypt content key: %w", err)
-		}
-		if len(cek) != keyLen {
-			return nil, errors.New("cms: content key has wrong length")
+		if err != nil || len(cek) != keyLen {
+			return nil, ErrDecryption
 		}
 		return cek, nil
 	case alg.Equal(oidRSAESOAEP):
@@ -308,11 +301,8 @@ func decryptKey(ri *keyTransRecipientInfo, key crypto.Decrypter, keyLen int) ([]
 			return nil, err
 		}
 		cek, err := key.Decrypt(rand.Reader, ri.EncryptedKey, opts)
-		if err != nil {
-			return nil, fmt.Errorf("cms: decrypt content key: %w", err)
-		}
-		if len(cek) != keyLen {
-			return nil, errors.New("cms: content key has wrong length")
+		if err != nil || len(cek) != keyLen {
+			return nil, ErrDecryption
 		}
 		return cek, nil
 	}
@@ -364,17 +354,27 @@ func pkcs7Pad(b []byte, bs int) []byte {
 	return append(append([]byte(nil), b...), bytes.Repeat([]byte{byte(n)}, n)...)
 }
 
+// pkcs7Unpad strips PKCS#7 padding. Every failure returns the single value
+// ErrDecryption, and the check runs in time independent of the padding
+// value (it always inspects the last block), so a caller cannot build a
+// CBC padding oracle from either the error or its timing.
 func pkcs7Unpad(b []byte, bs int) ([]byte, error) {
-	if len(b) == 0 {
-		return nil, errors.New("cms: empty plaintext")
+	if len(b) == 0 || len(b)%bs != 0 {
+		return nil, ErrDecryption
 	}
 	n := int(b[len(b)-1])
-	if n == 0 || n > bs || n > len(b) {
-		return nil, errors.New("cms: invalid padding (wrong key?)")
+	// good == 1 iff 1 <= n <= bs and the last n bytes all equal n.
+	good := subtle.ConstantTimeLessOrEq(1, n) & subtle.ConstantTimeLessOrEq(n, bs)
+	last := b[len(b)-bs:]
+	for i := 0; i < bs; i++ {
+		// Byte i (from the end, 1-based i+1) is padding iff i < n.
+		inPad := subtle.ConstantTimeLessOrEq(i+1, n)
+		eq := subtle.ConstantTimeByteEq(last[bs-1-i], byte(n))
+		// inPad -> eq
+		good &= subtle.ConstantTimeSelect(inPad, eq, 1)
 	}
-	pad := b[len(b)-n:]
-	if subtle.ConstantTimeCompare(pad, bytes.Repeat([]byte{byte(n)}, n)) != 1 {
-		return nil, errors.New("cms: invalid padding (wrong key?)")
+	if good != 1 {
+		return nil, ErrDecryption
 	}
 	return b[:len(b)-n], nil
 }

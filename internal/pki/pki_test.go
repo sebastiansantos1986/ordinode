@@ -1,6 +1,7 @@
 package pki
 
 import (
+	"bytes"
 	"context"
 	"crypto"
 	"crypto/ecdsa"
@@ -10,13 +11,17 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/asn1"
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"log/slog"
 	"math/big"
 	"net"
 	"os"
 	"path/filepath"
+	"runtime"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -316,25 +321,19 @@ func TestIssueTemplates(t *testing.T) {
 	}{
 		{
 			name: "apple identity rsa", opts: IssueOptions{Template: core.CertTemplateAppleIdentity, EnrollmentTokenID: "tok-1"},
-			cn: "UDID-1", key: rsaKey, wantCN: "UDID-1",
+			cn: "UDID-1", key: rsaKey, wantCN: DeviceIdentityCommonName,
 			wantKU: x509.KeyUsageDigitalSignature | x509.KeyUsageKeyEncipherment, wantEKU: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
 			wantValidity: 365 * day,
 		},
 		{
 			name: "apple identity ec custom validity", opts: IssueOptions{Template: core.CertTemplateAppleIdentity, Validity: 30 * day},
-			cn: "UDID-2", key: ecKey, wantCN: "UDID-2",
+			cn: "UDID-2", key: ecKey, wantCN: DeviceIdentityCommonName,
 			wantKU: x509.KeyUsageDigitalSignature | x509.KeyUsageKeyEncipherment, wantEKU: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
 			wantValidity: 30 * day,
 		},
 		{
 			name: "windows device CN override", opts: IssueOptions{Template: core.CertTemplateWindowsDevice, CommonName: "DEVICE-GUID", EnrollmentTokenID: "tok-2"},
 			cn: "ignored", key: rsaKey, wantCN: "DEVICE-GUID",
-			wantKU: x509.KeyUsageDigitalSignature | x509.KeyUsageKeyEncipherment, wantEKU: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
-			wantValidity: 365 * day,
-		},
-		{
-			name: "windows device CSR subject", opts: IssueOptions{Template: core.CertTemplateWindowsDevice},
-			cn: "from-csr", key: rsaKey, wantCN: "from-csr",
 			wantKU: x509.KeyUsageDigitalSignature | x509.KeyUsageKeyEncipherment, wantEKU: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
 			wantValidity: 365 * day,
 		},
@@ -410,24 +409,55 @@ func TestIssueTLSServerTemplateSANs(t *testing.T) {
 	}
 }
 
-func TestIssueAppleCopiesCSRSANs(t *testing.T) {
+// Device identity certificates get a server-chosen subject; CSR subject,
+// SANs and requested extensions are ignored.
+func TestIssueDeviceIgnoresCSRSubjectSANsAndExtensions(t *testing.T) {
 	ca, _, _ := newTestCA(t)
 	key := testutil.ECKey(t)
+	extraOID := asn1.ObjectIdentifier{1, 2, 3, 4, 5}
 	der, err := x509.CreateCertificateRequest(rand.Reader, &x509.CertificateRequest{
-		Subject:        pkix.Name{CommonName: "dev"},
-		DNSNames:       []string{"dev.local"},
-		EmailAddresses: []string{"u@example.com"},
+		Subject:         pkix.Name{CommonName: "admin", Organization: []string{"Evil Corp"}},
+		DNSNames:        []string{"mdm.example.com"},
+		EmailAddresses:  []string{"u@example.com"},
+		ExtraExtensions: []pkix.Extension{{Id: extraOID, Value: []byte{0x05, 0x00}}},
 	}, key)
 	if err != nil {
 		t.Fatal(err)
 	}
 	csr, _ := x509.ParseCertificateRequest(der)
+	check := func(c *x509.Certificate, wantCN string) {
+		t.Helper()
+		if c.Subject.String() != "CN="+wantCN {
+			t.Errorf("subject = %q, want CN=%s", c.Subject.String(), wantCN)
+		}
+		if len(c.DNSNames)+len(c.EmailAddresses)+len(c.IPAddresses)+len(c.URIs) != 0 {
+			t.Errorf("SANs copied: %v %v %v %v", c.DNSNames, c.EmailAddresses, c.IPAddresses, c.URIs)
+		}
+		for _, e := range c.Extensions {
+			if e.Id.Equal(extraOID) {
+				t.Error("requested extension copied")
+			}
+		}
+	}
 	c, err := ca.IssueFromCSR(context.Background(), csr, IssueOptions{Template: core.CertTemplateAppleIdentity})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if fmt.Sprint(c.DNSNames) != "[dev.local]" || fmt.Sprint(c.EmailAddresses) != "[u@example.com]" {
-		t.Errorf("SANs = %v %v", c.DNSNames, c.EmailAddresses)
+	check(c, DeviceIdentityCommonName)
+	c, err = ca.IssueFromCSR(context.Background(), csr, IssueOptions{Template: core.CertTemplateAppleIdentity, CommonName: "UDID-9"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	check(c, "UDID-9")
+	c, err = ca.IssueFromCSR(context.Background(), csr, IssueOptions{Template: core.CertTemplateWindowsDevice, CommonName: "DEVICE-GUID"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	check(c, "DEVICE-GUID")
+	// The Windows template needs the DeviceID (SSLCLIENTCERTSEARCHCRITERIA
+	// searches for CN=<DeviceID>); it never falls back to the CSR subject.
+	if _, err := ca.IssueFromCSR(context.Background(), csr, IssueOptions{Template: core.CertTemplateWindowsDevice}); !errors.Is(err, core.ErrInvalid) {
+		t.Errorf("windows without CommonName: %v, want ErrInvalid", err)
 	}
 }
 
@@ -488,7 +518,7 @@ func TestIssueRejects(t *testing.T) {
 		{"unknown template", goodCSR, IssueOptions{Template: "bogus"}},
 		{"rsa 1024", smallCSR, IssueOptions{Template: core.CertTemplateAppleIdentity}},
 		{"p224", p224CSR, IssueOptions{Template: core.CertTemplateAppleIdentity}},
-		{"empty subject", emptyCSR, IssueOptions{Template: core.CertTemplateAppleIdentity}},
+		{"empty subject", emptyCSR, IssueOptions{Template: core.CertTemplateProfileSigning}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -769,5 +799,71 @@ func TestSubjectKeyIDMatchesTestutil(t *testing.T) {
 	}
 	if string(ski) != string(tca.Cert.SubjectKeyId) {
 		t.Error("SKI mismatch")
+	}
+}
+
+// An existing ca.key with group/other permissions is loaded with a warning;
+// a world-readable one is refused.
+func TestLoadOrCreateKeyPermissions(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX permissions")
+	}
+	dir := t.TempDir()
+	if _, err := LoadOrCreate(Config{Dir: dir, KeyBits: 2048}, newFakeStore()); err != nil {
+		t.Fatal(err)
+	}
+	keyPath := filepath.Join(dir, KeyFileName)
+	var logs bytes.Buffer
+	cfg := Config{Dir: dir, Log: slog.New(slog.NewTextHandler(&logs, nil))}
+
+	if _, err := LoadOrCreate(cfg, newFakeStore()); err != nil || logs.Len() != 0 {
+		t.Fatalf("0600: err %v logs %q", err, logs.String())
+	}
+	if err := os.Chmod(keyPath, 0o640); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadOrCreate(cfg, newFakeStore()); err != nil {
+		t.Fatalf("0640: %v", err)
+	}
+	if !strings.Contains(logs.String(), "level=WARN") || !strings.Contains(logs.String(), KeyFileName) {
+		t.Errorf("0640: no warning logged: %q", logs.String())
+	}
+	if err := os.Chmod(keyPath, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadOrCreate(cfg, newFakeStore()); err == nil || !strings.Contains(err.Error(), "world-readable") {
+		t.Fatalf("0644: err = %v, want world-readable refusal", err)
+	}
+}
+
+type revokingStore struct{ *fakeStore }
+
+func (s revokingStore) RevokeCertificate(_ context.Context, serial string, at time.Time) error {
+	s.revoke(serial, at)
+	return nil
+}
+
+func TestRevokeAndVerifyTemplate(t *testing.T) {
+	ca, store, _ := newTestCA(t)
+	key := testutil.SharedRSAKey(t)
+	apple := mustIssue(t, ca, IssueOptions{Template: core.CertTemplateAppleIdentity}, "a", key)
+	win := mustIssue(t, ca, IssueOptions{Template: core.CertTemplateWindowsDevice, CommonName: "W"}, "w", key)
+	ctx := context.Background()
+	if err := ca.VerifyTemplate(ctx, apple, core.CertTemplateAppleIdentity); err != nil {
+		t.Errorf("apple: %v", err)
+	}
+	if err := ca.VerifyTemplate(ctx, win, core.CertTemplateAppleIdentity); !errors.Is(err, core.ErrUnauthorized) {
+		t.Errorf("windows cert as apple identity: %v", err)
+	}
+	// fakeStore has no RevokeCertificate.
+	if err := ca.Revoke(ctx, apple); err == nil {
+		t.Error("Revoke without a revoking store succeeded")
+	}
+	rca := New(ca.Certificate(), ca.PrivateKey(), revokingStore{store}, ca.cfg)
+	if err := rca.Revoke(ctx, apple); err != nil {
+		t.Fatal(err)
+	}
+	if err := rca.Verify(ctx, apple); !errors.Is(err, core.ErrUnauthorized) {
+		t.Errorf("revoked cert verified: %v", err)
 	}
 }

@@ -294,6 +294,9 @@ type env struct {
 	signArgs []*x509.Certificate
 }
 
+// testProxySecret is the shared secret of the trusted proxy in tests.
+const testProxySecret = "proxy-secret"
+
 func newEnv(t *testing.T, mod func(*Config)) *env {
 	t.Helper()
 	ca, devCert, devKey := sharedFixtures(t)
@@ -314,7 +317,7 @@ func newEnv(t *testing.T, mod func(*Config)) *env {
 		Enrollments: e.enr,
 		Commands:    e.cmds,
 		CA:          e.fca,
-		ClientCerts: identity.Extractor{Header: "X-Client-Cert"},
+		ClientCerts: identity.Extractor{Header: "X-Client-Cert", ProxySecret: testProxySecret},
 		ServerURL:   "https://mdm.example.com/",
 		Topic:       testTopic,
 		Log:         slog.New(slog.NewTextHandler(io.Discard, nil)),

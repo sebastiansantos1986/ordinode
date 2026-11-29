@@ -41,3 +41,12 @@
 `testdata/` is checked through the mapping functions even without internal/plist; the
 same assertions are repeated through the public parsers with the real plist package
 (skipped via `testutil.SkipIfNotImplemented` while it is a stub).
+
+## Fix agent C additions
+
+- `CommandUnenroll` -> `RemoveProfile(req.ProfileIdentifier)` (the enrollment
+  profile's PayloadIdentifier, filled by core; empty -> ErrInvalid; any
+  stored profile argument is ignored). ParseResult returns (nil, nil) for it.
+  It is in SupportedCommands, so core's admin unenroll is now graceful on macOS.
+- SecurityInfo `FDE_Enabled` sets both `DiskEncryptionEnabled` and the
+  deprecated `FileVaultEnabled`.

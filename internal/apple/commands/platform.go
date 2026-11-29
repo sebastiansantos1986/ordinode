@@ -19,10 +19,15 @@ import (
 //	CommandDeviceLock               -> DeviceLock(req.PIN, req.Message, req.PhoneNumber)
 //	CommandEraseDevice              -> EraseDevice(req.PIN)
 //	CommandRestartDevice            -> RestartDevice
+//	CommandUnenroll                 -> RemoveProfile(req.ProfileIdentifier): the
+//	                                   enrollment profile's PayloadIdentifier
+//	                                   (required; removing it removes every
+//	                                   managed profile and the MDM payload)
 //	anything else                   -> core.ErrInvalid
 //
 // ParseResult: DeviceInformation/SecurityInfo/InstalledApplicationList/
-// ProfileList -> the corresponding Parse* on cmd.Result; others (nil, nil).
+// ProfileList -> the corresponding Parse* on cmd.Result; others (including
+// Unenroll, whose result is a plain Acknowledged/Error) (nil, nil).
 // ValidateProfile: ProfileIdentifier(p.MobileConfig) -> p.Identifier.
 type Platform struct{}
 
@@ -38,6 +43,7 @@ func (Platform) SupportedCommands() []core.CommandType {
 		core.CommandDeviceInformation, core.CommandSecurityInfo, core.CommandInstalledApplicationList,
 		core.CommandProfileList, core.CommandInstallProfile, core.CommandRemoveProfile,
 		core.CommandDeviceLock, core.CommandEraseDevice, core.CommandRestartDevice,
+		core.CommandUnenroll,
 	}
 }
 
@@ -97,6 +103,12 @@ func (Platform) BuildCommand(cmd *core.Command, req core.CommandRequest, profile
 		payload, err = EraseDevice(cmd.ID, req.PIN)
 	case core.CommandRestartDevice:
 		payload, err = RestartDevice(cmd.ID)
+	case core.CommandUnenroll:
+		// Always the enrollment profile identifier; never a stored profile.
+		if req.ProfileIdentifier == "" {
+			return fmt.Errorf("commands: Unenroll requires the enrollment profile identifier: %w", core.ErrInvalid)
+		}
+		payload, err = RemoveProfile(cmd.ID, req.ProfileIdentifier)
 	default:
 		return fmt.Errorf("commands: unsupported macOS command type %q: %w", typ, core.ErrInvalid)
 	}

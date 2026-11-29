@@ -54,3 +54,13 @@
 
 - RSA-PSS signatures, RC2 content encryption, key-agreement / KEK /
   password recipient infos, countersignatures, CRLs (ignored when present).
+
+## Decryption errors (fix agent C)
+
+`Decrypt` returns the single unwrapped value `ErrDecryption` ("cms:
+decryption failed") for every failure after the recipient was found:
+content-key decryption (PKCS#1 v1.5 with SessionKeyLen, OAEP), wrong key
+length, cipher setup and PKCS#7 padding. Padding is checked in constant time
+over the whole last block. Structural errors (bad ASN.1, unknown cipher, no
+matching recipient) still have descriptive errors — they do not depend on
+the plaintext.

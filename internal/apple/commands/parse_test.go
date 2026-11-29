@@ -173,6 +173,7 @@ func TestParseSecurityInfoFixture(t *testing.T) {
 		func(t *testing.T, s *core.InventorySnapshot) {
 			want := core.InventorySnapshot{
 				FileVaultEnabled:                 boolp(true),
+				DiskEncryptionEnabled:            boolp(true),
 				FirewallEnabled:                  boolp(true),
 				SystemIntegrityProtectionEnabled: boolp(true),
 				PasscodePresent:                  boolp(false),
@@ -212,7 +213,7 @@ func TestSecurityInfoVariations(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if !eqBoolPtr(s.FileVaultEnabled, tc.fde) || !eqBoolPtr(s.FirewallEnabled, tc.fw) ||
+			if !eqBoolPtr(s.FileVaultEnabled, tc.fde) || !eqBoolPtr(s.DiskEncryptionEnabled, tc.fde) || !eqBoolPtr(s.FirewallEnabled, tc.fw) ||
 				!eqBoolPtr(s.SystemIntegrityProtectionEnabled, tc.sip) || !eqBoolPtr(s.PasscodePresent, tc.pass) {
 				t.Fatalf("got fde=%s fw=%s sip=%s pass=%s", fmtBoolPtr(s.FileVaultEnabled),
 					fmtBoolPtr(s.FirewallEnabled), fmtBoolPtr(s.SystemIntegrityProtectionEnabled), fmtBoolPtr(s.PasscodePresent))

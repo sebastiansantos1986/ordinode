@@ -7,6 +7,7 @@ import (
 	"crypto/x509"
 	"errors"
 	"fmt"
+	"log/slog"
 	"time"
 
 	"mdm/internal/core"
@@ -69,6 +70,9 @@ type Config struct {
 	DeviceValidity time.Duration
 	// Clock (nil -> core.SystemClock{}).
 	Clock core.Clock
+	// Log receives warnings (e.g. a ca.key readable by group). nil ->
+	// slog.Default().
+	Log *slog.Logger
 }
 
 // Defaults and limits.
@@ -124,6 +128,9 @@ func withDefaults(cfg Config) Config {
 	}
 	if cfg.Clock == nil {
 		cfg.Clock = core.SystemClock{}
+	}
+	if cfg.Log == nil {
+		cfg.Log = slog.Default()
 	}
 	return cfg
 }

@@ -30,7 +30,7 @@ func TestPlatformBasics(t *testing.T) {
 	if p.Platform() != core.PlatformMacOS {
 		t.Fatal(p.Platform())
 	}
-	if len(p.SupportedCommands()) != 9 {
+	if len(p.SupportedCommands()) != 10 {
 		t.Fatalf("supported = %v", p.SupportedCommands())
 	}
 	for _, ct := range p.SupportedCommands() {
@@ -68,6 +68,10 @@ func TestPlatformBuildCommand(t *testing.T) {
 		{"EraseDevice", core.CommandRequest{Type: core.CommandEraseDevice, PIN: "000111"},
 			nil, map[string]any{"RequestType": "EraseDevice", "PIN": "000111"}},
 		{"RestartDevice", core.CommandRequest{Type: core.CommandRestartDevice}, nil, map[string]any{"RequestType": "RestartDevice"}},
+		{"Unenroll", core.CommandRequest{Type: core.CommandUnenroll, ProfileIdentifier: "com.github.mdm.enroll"},
+			nil, map[string]any{"RequestType": "RemoveProfile", "Identifier": "com.github.mdm.enroll"}},
+		{"Unenroll ignores profile", core.CommandRequest{Type: core.CommandUnenroll, ProfileIdentifier: "com.github.mdm.enroll"},
+			stored, map[string]any{"RequestType": "RemoveProfile", "Identifier": "com.github.mdm.enroll"}},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -103,6 +107,7 @@ func TestPlatformBuildCommandErrors(t *testing.T) {
 			&core.Profile{ID: "p", Platform: core.PlatformMacOS}},
 		{"InstallProfile windows profile", core.CommandRequest{Type: core.CommandInstallProfile, ProfileID: "w"}, winProfile},
 		{"RemoveProfile nothing", core.CommandRequest{Type: core.CommandRemoveProfile}, nil},
+		{"Unenroll without enrollment profile identifier", core.CommandRequest{Type: core.CommandUnenroll}, nil},
 		{"DeviceLock bad PIN", core.CommandRequest{Type: core.CommandDeviceLock, PIN: "12ab56"}, nil},
 		{"EraseDevice bad PIN", core.CommandRequest{Type: core.CommandEraseDevice, PIN: "12345"}, nil},
 	}
@@ -130,7 +135,7 @@ func TestPlatformBuildCommandErrors(t *testing.T) {
 func TestPlatformParseResult(t *testing.T) {
 	p := NewPlatform()
 	for _, ct := range []core.CommandType{core.CommandDeviceLock, core.CommandEraseDevice, core.CommandRestartDevice,
-		core.CommandInstallProfile, core.CommandRemoveProfile} {
+		core.CommandInstallProfile, core.CommandRemoveProfile, core.CommandUnenroll} {
 		s, err := p.ParseResult(&core.Command{Type: ct, Result: []byte("anything")})
 		if s != nil || err != nil {
 			t.Errorf("%s: (%v, %v), want (nil, nil)", ct, s, err)
@@ -148,7 +153,9 @@ func TestPlatformParseResult(t *testing.T) {
 		check   func(*core.InventorySnapshot) bool
 	}{
 		{core.CommandDeviceInformation, "device_information.plist", func(s *core.InventorySnapshot) bool { return s.SerialNumber == "C02XK1JFJG5H" }},
-		{core.CommandSecurityInfo, "security_info.plist", func(s *core.InventorySnapshot) bool { return eqBoolPtr(s.FileVaultEnabled, boolp(true)) }},
+		{core.CommandSecurityInfo, "security_info.plist", func(s *core.InventorySnapshot) bool {
+			return eqBoolPtr(s.FileVaultEnabled, boolp(true)) && eqBoolPtr(s.DiskEncryptionEnabled, boolp(true))
+		}},
 		{core.CommandInstalledApplicationList, "installed_application_list.plist", func(s *core.InventorySnapshot) bool { return len(s.InstalledApps) == 3 }},
 		{core.CommandProfileList, "profile_list.plist", func(s *core.InventorySnapshot) bool { return len(s.Profiles) == 3 }},
 	}

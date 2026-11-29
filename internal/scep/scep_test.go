@@ -66,6 +66,41 @@ func (s *certStore) revoke(serial string) {
 	s.rows[serial] = c
 }
 
+// RevokeCertificate makes *certStore a pki.CertRevoker.
+func (s *certStore) RevokeCertificate(_ context.Context, serial string, at time.Time) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	c, ok := s.rows[serial]
+	if !ok {
+		return core.ErrNotFound
+	}
+	c.RevokedAt = &at
+	s.rows[serial] = c
+	return nil
+}
+
+type renewCall struct {
+	platform core.Platform
+	oldFP    string
+	cert     *x509.Certificate
+}
+
+type fakeRenewer struct {
+	mu    sync.Mutex
+	calls []renewCall
+	err   error
+}
+
+func (f *fakeRenewer) RenewCertificate(_ context.Context, p core.Platform, oldFP string, c *x509.Certificate) (*core.Device, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.calls = append(f.calls, renewCall{p, oldFP, c})
+	if f.err != nil {
+		return nil, f.err
+	}
+	return &core.Device{ID: "dev-1", Platform: p}, nil
+}
+
 func (s *certStore) count() int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -117,6 +152,7 @@ type harness struct {
 	ca    *pki.LocalCA
 	store *certStore
 	val   *validator
+	ren   *fakeRenewer
 	srv   *Server
 	mux   *http.ServeMux
 }
@@ -132,7 +168,8 @@ func newHarness(t *testing.T, codec clientCodec) *harness {
 	store := newCertStore()
 	ca := pki.New(tca.Cert, tca.Key, store, pki.Config{})
 	val := &validator{tokens: map[string]string{goodChallenge: goodTokenID}}
-	srv, err := New(Config{CA: ca, Validator: val, Log: slog.New(slog.NewTextHandler(io.Discard, nil))})
+	ren := &fakeRenewer{}
+	srv, err := New(Config{CA: ca, Validator: val, Renewals: ren, Log: slog.New(slog.NewTextHandler(io.Discard, nil))})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -141,7 +178,7 @@ func newHarness(t *testing.T, codec clientCodec) *harness {
 	}
 	mux := http.NewServeMux()
 	srv.Register(mux)
-	return &harness{t: t, codec: codec, ca: ca, store: store, val: val, srv: srv, mux: mux}
+	return &harness{t: t, codec: codec, ca: ca, store: store, val: val, ren: ren, srv: srv, mux: mux}
 }
 
 func (h *harness) do(req *http.Request) *httptest.ResponseRecorder {
@@ -361,7 +398,8 @@ func TestPKCSReqSuccess(t *testing.T) {
 						t.Errorf("senderNonce %x", rep.senderNonce)
 					}
 					cert := rep.cert
-					if cert.Subject.CommonName != "UDID-ABC" {
+					// The subject is chosen by the CA, not copied from the CSR.
+					if cert.Subject.CommonName != pki.DeviceIdentityCommonName {
 						t.Errorf("CN %q", cert.Subject.CommonName)
 					}
 					if !cert.PublicKey.(*rsa.PublicKey).Equal(&c.key.PublicKey) {
@@ -418,7 +456,8 @@ func TestPKIOperationFailures(t *testing.T) {
 					},
 				},
 				{
-					name: "envelope for another recipient", wantFail: FailBadMessageCheck,
+					// Decryption and CSR failures share one failInfo (no oracle).
+					name: "envelope for another recipient", wantFail: FailBadRequest,
 					build: func(t *testing.T, h *harness, c client) []byte {
 						csr, _ := testutil.CSR(t, "dev", c.key, goodChallenge)
 						other := testutil.NewCA(t)
@@ -439,7 +478,7 @@ func TestPKIOperationFailures(t *testing.T) {
 					},
 				},
 				{
-					name: "CSR signature broken", wantFail: FailBadMessageCheck,
+					name: "CSR signature broken", wantFail: FailBadRequest,
 					build: func(t *testing.T, h *harness, c client) []byte {
 						csr, _ := testutil.CSR(t, "devdevdev", c.key, goodChallenge)
 						i := bytes.Index(csr, []byte("devdevdev"))
@@ -480,6 +519,19 @@ func TestPKIOperationFailures(t *testing.T) {
 						fc := foreign.IssueClient(t, "dev", &c.key.PublicKey)
 						csr, _ := testutil.CSR(t, "dev", c.key, "")
 						return h.build(reqSpec{messageType: MessageTypeRenewalReq, transactionID: "t1", nonce: []byte("n"), signerCert: fc, signerKey: c.key, csrDER: csr})
+					},
+				},
+				{
+					name: "renewal signed by windows device cert", wantFail: FailBadRequest,
+					build: func(t *testing.T, h *harness, c client) []byte {
+						_, wcsr := testutil.CSR(t, "W", c.key, "")
+						wc, err := h.ca.IssueFromCSR(context.Background(), wcsr, pki.IssueOptions{Template: core.CertTemplateWindowsDevice, CommonName: "W"})
+						if err != nil {
+							t.Fatal(err)
+						}
+						csr, _ := testutil.CSR(t, "dev", c.key, "")
+						msg := h.build(reqSpec{messageType: MessageTypeRenewalReq, transactionID: "t1", nonce: []byte("n"), signerCert: wc, signerKey: c.key, csrDER: csr})
+						return msg
 					},
 				},
 				{
@@ -567,6 +619,71 @@ func TestRenewalReq(t *testing.T) {
 			}
 			if h.val.numCalls() != calls {
 				t.Error("validator called for RenewalReq")
+			}
+			if len(h.ren.calls) != 1 {
+				t.Fatalf("RenewCertificate calls = %d", len(h.ren.calls))
+			}
+			rc := h.ren.calls[0]
+			if rc.platform != core.PlatformMacOS || rc.oldFP != core.CertFingerprint(old.Raw) || !rc.cert.Equal(rep.cert) {
+				t.Errorf("RenewCertificate(%s, %s, serial %v)", rc.platform, rc.oldFP, rc.cert.SerialNumber)
+			}
+			if rep.cert.Subject.CommonName != pki.DeviceIdentityCommonName || len(rep.cert.DNSNames) != 0 {
+				t.Errorf("renewed subject %v SANs %v", rep.cert.Subject, rep.cert.DNSNames)
+			}
+		})
+	}
+}
+
+// A renewal whose device binding fails revokes the new certificate.
+func TestRenewalReqBindingFailure(t *testing.T) {
+	for _, codec := range codecs() {
+		t.Run(codec.name(), func(t *testing.T) {
+			requireImplemented(t, codec)
+			tests := []struct {
+				name     string
+				err      error
+				noRenew  bool
+				wantHTTP int
+				wantRows int // certificates added by the renewal attempt
+			}{
+				{name: "not bound", err: fmt.Errorf("x: %w", core.ErrUnauthorized), wantHTTP: 200, wantRows: 1},
+				{name: "store down", err: errors.New("db down"), wantHTTP: 500, wantRows: 1},
+				{name: "core not implemented", err: core.ErrNotImplemented, wantHTTP: 500, wantRows: 1},
+				{name: "renewals not configured", noRenew: true, wantHTTP: 200, wantRows: 0},
+			}
+			for _, tt := range tests {
+				t.Run(tt.name, func(t *testing.T) {
+					h := newHarness(t, codec)
+					old, oldKey := h.enroll("UDID-R")
+					h.ren.err = tt.err
+					if tt.noRenew {
+						h.srv.cfg.Renewals = nil
+					}
+					before := h.store.count()
+					csr, _ := testutil.CSR(t, "UDID-R", testutil.RSAKey(t), "")
+					msg := h.build(reqSpec{messageType: MessageTypeRenewalReq, transactionID: "renew-1", nonce: []byte("n"),
+						signerCert: old, signerKey: oldKey, csrDER: csr})
+					rec := h.do(postPKI(msg))
+					if rec.Code != tt.wantHTTP {
+						t.Fatalf("HTTP %d, want %d: %s", rec.Code, tt.wantHTTP, rec.Body)
+					}
+					if rec.Code == 200 {
+						rep := h.parseRep(rec.Body.Bytes(), old, oldKey)
+						if rep.status != StatusFailure || rep.failInfo != FailBadRequest {
+							t.Fatalf("status %s failInfo %s", rep.status, rep.failInfo)
+						}
+					}
+					if got := h.store.count() - before; got != tt.wantRows {
+						t.Fatalf("rows added = %d, want %d", got, tt.wantRows)
+					}
+					h.store.mu.Lock()
+					defer h.store.mu.Unlock()
+					for serial, row := range h.store.rows {
+						if serial != core.SerialString(old.SerialNumber) && row.RevokedAt == nil {
+							t.Errorf("certificate %s of failed renewal not revoked", serial)
+						}
+					}
+				})
 			}
 		})
 	}

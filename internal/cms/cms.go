@@ -25,6 +25,12 @@ var ErrNoSigner = errors.New("cms: signer certificate not found")
 // ErrVerification: signature or message digest mismatch.
 var ErrVerification = errors.New("cms: verification failed")
 
+// ErrDecryption is the single error Decrypt returns for every failure after
+// the recipient was found: content-key decryption, wrong key length, and
+// content padding. Callers must not be able to tell these apart (padding
+// oracle); it is returned unwrapped and with a fixed message.
+var ErrDecryption = errors.New("cms: decryption failed")
+
 // Attribute is one CMS attribute with a single value. Value is the complete
 // DER TLV of that value (e.g. a PrintableString or OCTET STRING); when
 // encoding, it becomes the only element of the attribute's SET OF values.

@@ -31,11 +31,22 @@ func (f ValidatorFunc) ValidateChallenge(ctx context.Context, challenge string, 
 	return f(ctx, challenge, csr)
 }
 
+// CertificateRenewer binds a certificate issued for a RenewalReq to the
+// enrolled device of the signing (old) certificate.
+// core.EnrollmentService implements it.
+type CertificateRenewer interface {
+	RenewCertificate(ctx context.Context, platform core.Platform, oldFingerprint string, newCert *x509.Certificate) (*core.Device, error)
+}
+
 // Config configures the SCEP server.
 type Config struct {
 	CA        pki.CA             // required
 	Validator ChallengeValidator // required
-	Log       *slog.Logger       // nil -> slog.Default()
+	// Renewals handles RenewalReq (wire core.Services.Enrollments). nil ->
+	// every RenewalReq gets FAILURE/badRequest. Renewal also requires CA to
+	// be a *pki.LocalCA (template check and rollback revocation).
+	Renewals CertificateRenewer
+	Log      *slog.Logger // nil -> slog.Default()
 }
 
 // Server is the SCEP HTTP handler. It is stateless and safe for concurrent use.

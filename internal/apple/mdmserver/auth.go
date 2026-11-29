@@ -1,6 +1,7 @@
 package mdmserver
 
 import (
+	"bytes"
 	"context"
 	"crypto/x509"
 	"encoding/base64"
@@ -36,6 +37,13 @@ func (s *Server) readBody(w http.ResponseWriter, r *http.Request) ([]byte, bool)
 	}
 	if len(body) == 0 {
 		http.Error(w, "empty request body", http.StatusBadRequest)
+		return nil, false
+	}
+	// Devices send XML plists for check-in and connect. Binary plists are
+	// refused up front (before signature verification and decoding) to keep
+	// the binary decoder off the unauthenticated attack surface.
+	if bytes.HasPrefix(body, []byte("bplist")) {
+		http.Error(w, "binary property lists are not accepted", http.StatusUnsupportedMediaType)
 		return nil, false
 	}
 	return body, true
@@ -83,6 +91,9 @@ func (s *Server) requestCertificate(ctx context.Context, r *http.Request, body [
 		}
 		cert = c
 	} else {
+		if !s.cfg.AllowMTLSIdentity {
+			return nil, fmt.Errorf("%w: missing Mdm-Signature", errIdentity)
+		}
 		c, err := s.cfg.ClientCerts.ClientCert(r)
 		if err != nil {
 			if errors.Is(err, identity.ErrNoCertificate) {

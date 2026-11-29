@@ -23,9 +23,11 @@
 //  3. PKCSReq: extract challengePassword attribute (OID 1.2.840.113549.1.9.7,
 //     PrintableString or UTF8String) from the CSR and call
 //     ChallengeValidator.ValidateChallenge -> enrollment token ID.
-//     RenewalReq: the outer signer cert must pass pki.CA.Verify; no
-//     challenge is required and the token ID is "" (renewal re-binding of
-//     the device is a post-MVP item).
+//     RenewalReq: requires Config.Renewals; the outer signer cert must be an
+//     apple-identity cert passing pki.LocalCA.VerifyTemplate; no challenge;
+//     token ID "". After issuance Renewals.RenewCertificate(macos,
+//     fingerprint(signer), newCert) binds it; on error the new cert is
+//     revoked and FAILURE (or HTTP 500 for transient errors) is returned.
 //  4. ca.IssueFromCSR(ctx, csr, IssueOptions{Template: CertTemplateAppleIdentity,
 //     EnrollmentTokenID: tokenID}).
 //  5. CertRep: degenerate SignedData of [issued cert] -> EnvelopedData to the
@@ -34,7 +36,8 @@
 //     pkiStatus=0 (SUCCESS), transactionID (echo), recipientNonce (= request
 //     senderNonce), senderNonce (fresh 16 bytes).
 //     On validation failure: pkiStatus=2 (FAILURE), failInfo=2 (badRequest)
-//     or 0 (badAlg)/1 (badMessageCheck) as appropriate, no encrypted content.
+//     or 0 (badAlg)/1 (badMessageCheck, outer signature only), no encrypted
+//     content. Decryption and CSR failures are all badRequest (no oracle).
 //
 // Attribute value encodings: messageType, pkiStatus, failInfo, transactionID
 // are PrintableString; senderNonce and recipientNonce are OCTET STRING.

@@ -50,3 +50,42 @@ commands and enrollprofile packages and skips via `SkipIfNotImplemented`.
 ## Contract problems found
 
 None blocking.
+
+## Security fixes (fix agent C)
+
+* **Mdm-Signature required by default.** Check-in and connect requests must
+  carry a valid `Mdm-Signature` (the enrollment profile always sets
+  `SignMessage=true`). New `Config.AllowMTLSIdentity bool` (default false)
+  re-enables the old fallback to `Config.ClientCerts` (mTLS peer cert or
+  proxy header) when the header is absent. **For agent D / cmd wiring:**
+  expose it as an explicit opt-in (e.g. `MDM_APPLE_ALLOW_MTLS_IDENTITY` /
+  `apple_allow_mtls_identity`, default false) and pass it in
+  `internal/server/handler.go` (agent B) as `mdmserver.Config{...,
+  AllowMTLSIdentity: cfg.AppleAllowMTLSIdentity}`. Document it as "only for
+  deployments where a TLS-terminating proxy strips client-supplied cert
+  headers and every device is known to send client certs; weaker than
+  Mdm-Signature".
+* **Binary plists refused** with 415 on check-in and connect (checked right
+  after reading the body, before signature verification). Devices only send
+  XML. `internal/plist` still decodes binary plists, with a decoded-size
+  budget.
+* **Push topic.** Authenticate / TokenUpdate (device channel) with a
+  non-empty `Topic` different from `Config.Topic` -> 400, services not
+  called. (An empty Topic is tolerated; pushes never use the device topic
+  anyway: `apns.Client` always pushes with its push-certificate topic.)
+
+## E2E follow-ups
+
+* `internal/e2e/lifecycle_test.go` (TestMacLifecycle, "Admin unenroll"):
+  macOS now supports `CommandUnenroll` (RemoveProfile of the enrollment
+  profile), so `POST /devices/{id}/unenroll` on an enrolled Mac is graceful:
+  status `unenrolling`, an Unenroll command is queued, and the next connect
+  `Idle` gets **200 with a RemoveProfile command** instead of 401. Replace
+  the 401 assertion with: connect Idle -> 200 and the returned command has
+  `RequestType == "RemoveProfile"` and `Identifier == <enrollment
+  PayloadIdentifier>` (default `com.github.mdm.enroll`); acknowledge it
+  (`Status: Acknowledged`, that CommandUUID) -> device status `unenrolled`;
+  then connect Idle -> 401. (Or send CheckOut instead of the ack.) The exact
+  outcome depends on core's graceful-unenroll code (agent A); run the suite.
+* No e2e test sends unsigned (mTLS-only) Apple requests or binary plists, and
+  the e2e device sends the server topic, so nothing else should change.

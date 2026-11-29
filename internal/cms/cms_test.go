@@ -541,3 +541,47 @@ func TestParseGarbage(t *testing.T) {
 		})
 	}
 }
+
+// Padding failures must be indistinguishable from any other content
+// decryption failure (no CBC padding oracle): one error value.
+func TestDecryptPaddingErrorsIndistinguishable(t *testing.T) {
+	ca := testutil.NewCA(t)
+	rc, rk := ca.IssueClientRSA(t, "recipient")
+	pt := bytes.Repeat([]byte("A"), 32) // full padding block: 16 x 0x10
+	der, err := Encrypt(pt, []*x509.Certificate{rc}, AES256CBC)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The ciphertext ends the encoding; flipping the last byte of the
+	// second-to-last block flips the final plaintext (padding) byte.
+	tamper := func(x byte) []byte {
+		d := append([]byte(nil), der...)
+		d[len(d)-17] ^= x
+		return d
+	}
+	var msgs []string
+	for _, x := range []byte{0x10 /* pad byte 0 */, 0xFF /* > block size */, 0x18 /* n=8, bytes mismatch */, 0x11 /* n=1 valid! */} {
+		_, err := Decrypt(tamper(x), rc, rk)
+		if x == 0x11 {
+			// Padding 0x01 is valid; decryption succeeds with garbage.
+			continue
+		}
+		if !errors.Is(err, ErrDecryption) {
+			t.Fatalf("tamper %#x: err = %v, want ErrDecryption", x, err)
+		}
+		msgs = append(msgs, err.Error())
+	}
+	for _, m := range msgs[1:] {
+		if m != msgs[0] {
+			t.Errorf("distinguishable errors: %q vs %q", msgs[0], m)
+		}
+	}
+	for _, b := range [][]byte{{}, {1, 2, 3, 0}, bytes.Repeat([]byte{17}, 16), append(bytes.Repeat([]byte{0}, 14), 2, 3)} {
+		if _, err := pkcs7Unpad(b, 16); err != ErrDecryption {
+			t.Errorf("pkcs7Unpad(%x) = %v, want ErrDecryption", b, err)
+		}
+	}
+	if out, err := pkcs7Unpad(append([]byte("abc"), bytes.Repeat([]byte{13}, 13)...), 16); err != nil || string(out) != "abc" {
+		t.Errorf("valid padding: %q %v", out, err)
+	}
+}

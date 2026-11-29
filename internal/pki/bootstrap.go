@@ -9,8 +9,10 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"log/slog"
 	"os"
 	"path/filepath"
+	"runtime"
 )
 
 // LoadOrCreate loads Dir/ca.crt + Dir/ca.key, or creates and writes them if
@@ -38,6 +40,9 @@ func LoadOrCreate(cfg Config, store CertStore) (*LocalCA, error) {
 	}
 	switch {
 	case certExists && keyExists:
+		if err := checkKeyPermissions(keyPath, cfg.Log); err != nil {
+			return nil, err
+		}
 		cert, key, err := loadFiles(certPath, keyPath)
 		if err != nil {
 			return nil, err
@@ -67,6 +72,27 @@ func LoadOrCreate(cfg Config, store CertStore) (*LocalCA, error) {
 		return nil, err
 	}
 	return New(cert, key, store, cfg), nil
+}
+
+// checkKeyPermissions refuses a world-readable CA key and warns when group
+// or other have any permission on it. Skipped on Windows (no POSIX modes).
+func checkKeyPermissions(keyPath string, log *slog.Logger) error {
+	if runtime.GOOS == "windows" {
+		return nil
+	}
+	fi, err := os.Stat(keyPath)
+	if err != nil {
+		return fmt.Errorf("pki: stat %s: %w", keyPath, err)
+	}
+	perm := fi.Mode().Perm()
+	if perm&0o004 != 0 {
+		return fmt.Errorf("pki: CA key %s is world-readable (mode %04o); run chmod 600 %s", keyPath, perm, keyPath)
+	}
+	if perm&0o077 != 0 {
+		log.Warn("pki: CA key is accessible by group/other; chmod 600 recommended",
+			"path", keyPath, "mode", fmt.Sprintf("%04o", perm))
+	}
+	return nil
 }
 
 func exists(p string) (bool, error) {

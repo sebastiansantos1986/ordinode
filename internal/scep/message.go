@@ -97,22 +97,21 @@ func (s *Server) handlePKIMessage(ctx context.Context, msg []byte) ([]byte, erro
 		return s.fail(req, FailBadRequest, errors.New("no pkcsPKIEnvelope content"))
 	}
 
-	csrDER, err := s.cms.Decrypt(sd.Content, s.cfg.CA.Certificate(), s.cfg.CA.PrivateKey())
+	csr, err := s.decryptCSR(sd.Content)
 	if err != nil {
 		if errors.Is(err, core.ErrNotImplemented) {
 			return nil, err
 		}
-		return s.fail(req, FailBadMessageCheck, fmt.Errorf("decrypt pkcsPKIEnvelope: %w", err))
-	}
-	csr, err := x509.ParseCertificateRequest(csrDER)
-	if err != nil {
-		return s.fail(req, FailBadRequest, fmt.Errorf("parse CSR: %w", err))
-	}
-	if err := csr.CheckSignature(); err != nil {
-		return s.fail(req, FailBadMessageCheck, fmt.Errorf("CSR signature: %w", err))
+		// Decryption, CSR parsing and CSR signature failures all produce
+		// the same FAILURE/badRequest CertRep, so the response cannot serve
+		// as a CBC padding (or other decryption) oracle.
+		return s.fail(req, FailBadRequest, err)
 	}
 
-	var tokenID string
+	var (
+		tokenID string
+		renewal bool
+	)
 	switch req.messageType {
 	case MessageTypePKCSReq:
 		challenge, err := challengePassword(csr)
@@ -128,9 +127,10 @@ func (s *Server) handlePKIMessage(ctx context.Context, msg []byte) ([]byte, erro
 			return s.fail(req, FailBadRequest, fmt.Errorf("challenge rejected: %w", err))
 		}
 	case MessageTypeRenewalReq:
-		if err := s.cfg.CA.Verify(ctx, req.signer); err != nil {
+		if err := s.checkRenewalSigner(ctx, req.signer); err != nil {
 			return s.fail(req, FailBadRequest, fmt.Errorf("renewal signer: %w", err))
 		}
+		renewal = true
 	}
 
 	cert, err := s.cfg.CA.IssueFromCSR(ctx, csr, issueOptions(tokenID))
@@ -139,6 +139,11 @@ func (s *Server) handlePKIMessage(ctx context.Context, msg []byte) ([]byte, erro
 			return s.fail(req, FailBadRequest, fmt.Errorf("issue: %w", err))
 		}
 		return nil, fmt.Errorf("scep: issue certificate: %w", err)
+	}
+	if renewal {
+		if out, err := s.bindRenewal(ctx, req, cert); out != nil || err != nil {
+			return out, err
+		}
 	}
 
 	degenerate, err := s.cms.DegenerateCertificates([]*x509.Certificate{cert})
@@ -159,6 +164,82 @@ func (s *Server) handlePKIMessage(ctx context.Context, msg []byte) ([]byte, erro
 		"enrollment_token_id", tokenID,
 		"not_after", cert.NotAfter)
 	return out, nil
+}
+
+// decryptCSR decrypts the pkcsPKIEnvelope and parses and checks the CSR.
+// All failures are reported the same way by the caller; the steps run to
+// completion without branching on which one failed beyond the error value.
+func (s *Server) decryptCSR(envelope []byte) (*x509.CertificateRequest, error) {
+	csrDER, err := s.cms.Decrypt(envelope, s.cfg.CA.Certificate(), s.cfg.CA.PrivateKey())
+	if err != nil {
+		if errors.Is(err, core.ErrNotImplemented) {
+			return nil, err
+		}
+		return nil, fmt.Errorf("decrypt pkcsPKIEnvelope: %w", err)
+	}
+	csr, err := x509.ParseCertificateRequest(csrDER)
+	if err != nil {
+		return nil, fmt.Errorf("parse CSR: %w", err)
+	}
+	if err := csr.CheckSignature(); err != nil {
+		return nil, fmt.Errorf("CSR signature: %w", err)
+	}
+	return csr, nil
+}
+
+// templateVerifier / revoker are implemented by *pki.LocalCA.
+type templateVerifier interface {
+	VerifyTemplate(ctx context.Context, cert *x509.Certificate, tmpl core.CertTemplate) error
+}
+
+type revoker interface {
+	Revoke(ctx context.Context, cert *x509.Certificate) error
+}
+
+// checkRenewalSigner accepts only an apple-identity certificate issued by
+// our CA (pki.CA.Verify: valid, recorded, not revoked) when renewals are
+// configured. Whether it is bound to an enrolled macOS device is checked by
+// CertificateRenewer.RenewCertificate after issuance (rolled back on error).
+func (s *Server) checkRenewalSigner(ctx context.Context, signer *x509.Certificate) error {
+	if s.cfg.Renewals == nil {
+		return errors.New("certificate renewal is not configured")
+	}
+	tv, ok := s.cfg.CA.(templateVerifier)
+	if !ok {
+		return errors.New("CA cannot verify certificate templates")
+	}
+	return tv.VerifyTemplate(ctx, signer, core.CertTemplateAppleIdentity)
+}
+
+// bindRenewal binds the renewed cert to the device of the signer cert. On
+// failure the new certificate is revoked and a FAILURE CertRep (identity
+// errors) or an internal error (transient errors, so the client retries)
+// is returned; (nil, nil) means success.
+func (s *Server) bindRenewal(ctx context.Context, req *pkiRequest, cert *x509.Certificate) ([]byte, error) {
+	oldFP := core.CertFingerprint(req.signer.Raw)
+	d, err := s.cfg.Renewals.RenewCertificate(ctx, core.PlatformMacOS, oldFP, cert)
+	if err == nil {
+		if d != nil {
+			s.log.Info("scep: renewed device certificate", "device_id", d.ID,
+				"old_fingerprint", oldFP, "serial", core.SerialString(cert.SerialNumber))
+		}
+		return nil, nil
+	}
+	if rv, ok := s.cfg.CA.(revoker); ok {
+		if rerr := rv.Revoke(ctx, cert); rerr != nil {
+			s.log.Error("scep: could not revoke certificate of failed renewal",
+				"serial", core.SerialString(cert.SerialNumber), "err", rerr)
+		}
+	} else {
+		s.log.Error("scep: CA cannot revoke certificate of failed renewal",
+			"serial", core.SerialString(cert.SerialNumber))
+	}
+	switch {
+	case errors.Is(err, core.ErrUnauthorized), errors.Is(err, core.ErrNotFound),
+		errors.Is(err, core.ErrInvalid), errors.Is(err, core.ErrConflict):
+		return s.fail(req, FailBadRequest, fmt.Errorf("renewal binding: %w", err))
+	}
+	return nil, fmt.Errorf("scep: renewal binding: %w", err)
 }
 
 func issueOptions(tokenID string) pki.IssueOptions {

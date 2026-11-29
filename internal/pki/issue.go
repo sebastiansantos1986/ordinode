@@ -22,6 +22,10 @@ import (
 	"mdm/internal/core"
 )
 
+// DeviceIdentityCommonName is the subject CN of apple-identity certificates
+// when IssueOptions.CommonName is empty (the CSR subject is never used).
+const DeviceIdentityCommonName = "MDM Device Identity"
+
 // maxSerialAttempts bounds the retry loop on serial collisions (ErrConflict).
 const maxSerialAttempts = 5
 
@@ -89,6 +93,9 @@ func (ca *LocalCA) IssueFromCSR(ctx context.Context, csr *x509.CertificateReques
 	if err := checkPublicKey(csr.PublicKey); err != nil {
 		return nil, err
 	}
+	// Only the CSR's public key is ever used for device templates; requested
+	// extensions are never copied for any template (x509.CreateCertificate
+	// only emits what tmpl carries).
 	tmpl := &x509.Certificate{
 		Subject:               csr.Subject,
 		BasicConstraintsValid: true,
@@ -97,11 +104,25 @@ func (ca *LocalCA) IssueFromCSR(ctx context.Context, csr *x509.CertificateReques
 	var validity time.Duration
 	switch opts.Template {
 	case core.CertTemplateAppleIdentity:
+		// Server-chosen subject, no SANs: the device controls the CSR, and
+		// nothing it asks for (CN=admin, DNS names, ...) may end up in a
+		// certificate signed by our CA.
+		cn := opts.CommonName
+		if cn == "" {
+			cn = DeviceIdentityCommonName
+		}
+		tmpl.Subject = pkix.Name{CommonName: cn}
 		tmpl.KeyUsage = x509.KeyUsageDigitalSignature | x509.KeyUsageKeyEncipherment
 		tmpl.ExtKeyUsage = []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}
-		copySANs(tmpl, csr)
 		validity = ca.cfg.DeviceValidity
 	case core.CertTemplateWindowsDevice:
+		// Subject CN=<DeviceID> (opts.CommonName) is required: the
+		// provisioning document's SSLCLIENTCERTSEARCHCRITERIA searches the
+		// cert store for exactly that subject.
+		if opts.CommonName == "" {
+			return nil, invalid("windows-device certificates require IssueOptions.CommonName (DeviceID)")
+		}
+		tmpl.Subject = pkix.Name{CommonName: opts.CommonName}
 		tmpl.KeyUsage = x509.KeyUsageDigitalSignature | x509.KeyUsageKeyEncipherment
 		tmpl.ExtKeyUsage = []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}
 		validity = ca.cfg.DeviceValidity
@@ -309,6 +330,46 @@ func (ca *LocalCA) Verify(ctx context.Context, cert *x509.Certificate) error {
 	}
 	if row.RevokedAt != nil {
 		return unauthorized("certificate serial %s revoked at %s", serial, row.RevokedAt.UTC().Format(time.RFC3339))
+	}
+	return nil
+}
+
+// CertRevoker is the optional store capability used by LocalCA.Revoke
+// (core.Store implements it).
+type CertRevoker interface {
+	RevokeCertificate(ctx context.Context, serial string, at time.Time) error
+}
+
+// Revoke marks cert revoked in the store. It fails if the store does not
+// implement CertRevoker. Used by SCEP to roll back a renewal whose device
+// binding failed.
+func (ca *LocalCA) Revoke(ctx context.Context, cert *x509.Certificate) error {
+	if cert == nil {
+		return invalid("nil certificate")
+	}
+	r, ok := ca.store.(CertRevoker)
+	if !ok {
+		return fmt.Errorf("pki: certificate store cannot revoke")
+	}
+	if err := r.RevokeCertificate(ctx, core.SerialString(cert.SerialNumber), ca.now()); err != nil {
+		return fmt.Errorf("pki: revoke certificate: %w", err)
+	}
+	return nil
+}
+
+// VerifyTemplate is Verify plus a check that the store records cert as
+// issued from template tmpl (e.g. only apple-identity certificates may sign
+// a SCEP RenewalReq). Any failure wraps core.ErrUnauthorized.
+func (ca *LocalCA) VerifyTemplate(ctx context.Context, cert *x509.Certificate, tmpl core.CertTemplate) error {
+	if err := ca.Verify(ctx, cert); err != nil {
+		return err
+	}
+	row, err := ca.store.GetCertificateBySerial(ctx, core.SerialString(cert.SerialNumber))
+	if err != nil {
+		return unauthorized("certificate serial not recorded (%v)", err)
+	}
+	if row.Template != tmpl {
+		return unauthorized("certificate template %q, want %q", row.Template, tmpl)
 	}
 	return nil
 }

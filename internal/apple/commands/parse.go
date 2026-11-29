@@ -264,6 +264,9 @@ func securityInfoFromMap(m map[string]any) (*core.InventorySnapshot, error) {
 		case "FDE_Enabled":
 			if s.FileVaultEnabled = asBoolPtr(v); s.FileVaultEnabled == nil {
 				setExtra(s, k, v)
+			} else {
+				fde := *s.FileVaultEnabled
+				s.DiskEncryptionEnabled = &fde
 			}
 		case "SystemIntegrityProtectionEnabled":
 			if s.SystemIntegrityProtectionEnabled = asBoolPtr(v); s.SystemIntegrityProtectionEnabled == nil {

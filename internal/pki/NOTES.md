@@ -12,8 +12,19 @@ Decisions where the contract was silent:
   NotAfter is additionally capped at the CA's NotAfter.
 * **Accepted CSR keys**: RSA >= 2048 bits, ECDSA P-256/P-384/P-521. Others
   -> `ErrInvalid`. A CSR with an empty subject and no SANs -> `ErrInvalid`.
-* **SANs**: apple-identity and tls-server copy DNS/email/IP/URI SANs from
-  the CSR; windows-device and profile-signing do not.
+* **Subjects/SANs** (fix agent C): device templates never use the CSR
+  subject, SANs or requested extensions. apple-identity: `CN =
+  IssueOptions.CommonName`, default `DeviceIdentityCommonName` ("MDM Device
+  Identity"). windows-device: `CN = IssueOptions.CommonName` (the DeviceID,
+  required -> ErrInvalid otherwise; matches SSLCLIENTCERTSEARCHCRITERIA
+  `Subject=CN=<DeviceID>`). tls-server still copies DNS/email/IP/URI SANs;
+  profile-signing keeps the CSR subject. Requested CSR extensions are never
+  copied for any template.
+* **Additions**: `(*LocalCA).Revoke(ctx, cert)` (needs a store implementing
+  `CertRevoker`, which core.Store does), `(*LocalCA).VerifyTemplate(ctx,
+  cert, template)` (Verify + recorded template), `Config.Log`.
+* **ca.key permissions**: on load, a world-readable key is refused; any
+  group/other permission bit logs a warning (POSIX only).
 * **Serials**: 16 random bytes with the top bit cleared (positive DER
   INTEGER, <= 127 bits), retried up to 5 times on `ErrConflict`.
 * **Store**: a nil `CertStore` makes issuance fail and Verify return

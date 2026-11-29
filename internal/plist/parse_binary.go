@@ -23,6 +23,27 @@ type bplist struct {
 	refSize    int
 	inProgress []bool // cycle detection
 	budget     int    // remaining object visits (guards against shared-reference blowup)
+	bytes      uint64 // remaining decoded-output bytes (guards against size amplification)
+}
+
+// Decoded output may be at most decodedBytesFactor times the input size plus
+// decodedBytesSlack. Without this bound, many references to one large
+// data/string object turn ~1 MiB of input into gigabytes of allocations
+// (each reference decodes to its own copy). Legitimate plists share mostly
+// small objects (dict keys), which fit comfortably.
+const (
+	decodedBytesFactor = 8
+	decodedBytesSlack  = 1 << 20
+)
+
+// charge accounts for n bytes of decoded output.
+func (b *bplist) charge(n uint64) error {
+	if n > b.bytes {
+		b.bytes = 0
+		return bperr("decoded size exceeds limit")
+	}
+	b.bytes -= n
+	return nil
 }
 
 func bperr(format string, args ...any) error {
@@ -66,6 +87,7 @@ func parseBinary(data []byte) (any, error) {
 	}
 	b.inProgress = make([]bool, numObjects)
 	b.budget = 1<<20 + 64*int(numObjects)
+	b.bytes = decodedBytesFactor*uint64(len(data)) + decodedBytesSlack
 	return b.object(topObject, 0)
 }
 
@@ -202,6 +224,9 @@ func (b *bplist) object(ref uint64, depth int) (any, error) {
 		if err != nil {
 			return nil, err
 		}
+		if err := b.charge(n); err != nil {
+			return nil, err
+		}
 		return append([]byte{}, p...), nil
 	case 0x5: // ASCII string
 		n, start, err := b.count(off, lo)
@@ -210,6 +235,9 @@ func (b *bplist) object(ref uint64, depth int) (any, error) {
 		}
 		p, err := b.need(start, n)
 		if err != nil {
+			return nil, err
+		}
+		if err := b.charge(n); err != nil {
 			return nil, err
 		}
 		return string(p), nil
@@ -223,6 +251,10 @@ func (b *bplist) object(ref uint64, depth int) (any, error) {
 		}
 		p, err := b.need(start, 2*n)
 		if err != nil {
+			return nil, err
+		}
+		// uint16 scratch + up to 3 UTF-8 bytes per code unit
+		if err := b.charge(5 * n); err != nil {
 			return nil, err
 		}
 		u := make([]uint16, n)
@@ -248,6 +280,9 @@ func (b *bplist) object(ref uint64, depth int) (any, error) {
 		if err != nil {
 			return nil, err
 		}
+		if err := b.charge(16 * n); err != nil { // interface slots
+			return nil, err
+		}
 		b.inProgress[ref] = true
 		defer func() { b.inProgress[ref] = false }()
 		a := make([]any, len(refs))
@@ -267,6 +302,9 @@ func (b *bplist) object(ref uint64, depth int) (any, error) {
 		}
 		refs, err := b.refs(start, 2*n)
 		if err != nil {
+			return nil, err
+		}
+		if err := b.charge(48 * n); err != nil { // map entry overhead
 			return nil, err
 		}
 		b.inProgress[ref] = true

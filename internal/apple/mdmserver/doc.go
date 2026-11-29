@@ -21,6 +21,8 @@
 //	    Content-Disposition: attachment; filename="enroll.mobileconfig".
 //
 //	core.PathAppleCheckin PUT|POST plist, dispatch on MessageType:
+//	    Authenticate / TokenUpdate whose Topic is set and differs from
+//	                         Config.Topic -> 400 (before calling the services)
 //	    Authenticate      -> Enrollments.AppleAuthenticate(msg, cert) -> 200 empty
 //	    TokenUpdate       -> Identify; if UserID present (user channel) -> 200 ignore;
 //	                         else Enrollments.AppleTokenUpdate -> 200 empty
@@ -42,9 +44,13 @@
 //	        ErrNotFound -> 200 with EMPTY body (ends the session)
 //
 // Device identity (check-in and connect):
+//  0. Bodies starting with "bplist" (binary plists) -> 415 before anything
+//     else; devices send XML.
 //  1. If header "Mdm-Signature" is present: base64-decode (std encoding,
 //     ignore whitespace) and cms.VerifyDetached(sig, body); signer cert.
-//  2. Else Config.ClientCerts.ClientCert(r) (mTLS or proxy header).
+//  2. Else, only if Config.AllowMTLSIdentity (default false):
+//     Config.ClientCerts.ClientCert(r) (mTLS or proxy header). Without it a
+//     request lacking Mdm-Signature -> 401.
 //  3. CA.Verify(ctx, cert). Any failure -> 401.
 //  4. Except for Authenticate, Devices.Identify(ctx, macos,
 //     core.CertFingerprint(cert.Raw), identifier) (ErrUnauthorized -> 401).

@@ -25,9 +25,17 @@ type Config struct {
 	Enrollments core.EnrollmentService // required
 	Commands    core.CommandService    // required
 	CA          pki.CA                 // required
-	// ClientCerts extracts mTLS / proxy-header certs (fallback when no
-	// Mdm-Signature header is present).
+	// ClientCerts extracts mTLS / proxy-header certs. They are only used as
+	// the device identity when AllowMTLSIdentity is true.
 	ClientCerts identity.Extractor
+	// AllowMTLSIdentity lets check-in / connect requests without an
+	// Mdm-Signature header authenticate with the mTLS (or proxy-header)
+	// client certificate instead. Off by default: the enrollment profile
+	// always sets SignMessage=true, so every genuine device request carries
+	// an Mdm-Signature, and a header-supplied certificate (which a
+	// misconfigured proxy may pass through from the client) is not proof of
+	// key possession on its own.
+	AllowMTLSIdentity bool
 	// ServerURL is the external base URL, e.g. "https://mdm.example.com".
 	ServerURL string // required
 	// Topic is the APNs topic of the push certificate ("" -> enrollment
