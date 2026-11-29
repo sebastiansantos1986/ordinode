@@ -138,15 +138,65 @@ func TestUI(t *testing.T) {
 			"windows_items": []any{map[string]any{"loc_uri": "./Device/Vendor/MSFT/Policy/Config/Browser/AllowCookies", "format": "int", "data": "1"}}},
 		"PUT /profiles/{param}": map[string]any{"name": "UI test", "description": "x",
 			"windows_items": []any{map[string]any{"loc_uri": "./Device/Vendor/MSFT/Policy/Config/Browser/AllowCookies", "format": "int", "data": "2"}}},
-		"POST /enrollment-tokens": map[string]any{"description": "ui", "platform": "macos", "max_uses": 0},
-		"POST /api-tokens":        map[string]any{"name": "ui2", "expires_at": nil},
+		"POST /enrollment-tokens":            map[string]any{"description": "ui", "platform": "macos", "max_uses": 0},
+		"POST /api-tokens":                   map[string]any{"name": "ui2", "expires_at": nil},
+		"POST /devices/{param}/actions/lock": map[string]any{"pin": "123456", "message": "Call IT"},
 	}
+	// Remote lock is macOS only: the lock action goes to the Mac.
+	deviceFor := map[string]string{"POST /devices/{param}/actions/lock": md.ID}
+	// The response fields the UI reads exist (checked before the
+	// destructive calls below remove the device).
+	for path, fields := range map[string][]string{
+		"/info":                                 {"actor", "can_manage_api_tokens", "server_url", "push_configured", "platforms", "version"},
+		"/devices/" + md.ID:                     {"id", "platform", "status", "identifier", "serial_number", "device_name", "model", "os_version", "last_seen_at", "enrolled_at", "enrollment_token_id"},
+		"/devices/" + wd.ID:                     {"id", "platform", "status", "windows", "last_seen_at"},
+		"/devices/" + md.ID + "/inventory":      {"items", "next_offset"},
+		"/devices/" + md.ID + "/commands":       {"items", "next_offset"},
+		"/devices/" + md.ID + "/enrollments":    {"items"},
+		"/commands?status=acknowledged&limit=1": {"items", "next_offset"},
+	} {
+		var obj map[string]any
+		e.mustAPI(200, "GET", path, nil, &obj)
+		for _, f := range fields {
+			if _, ok := obj[f]; !ok {
+				t.Errorf("GET %s: response has no field %q read by the UI", path, f)
+			}
+		}
+	}
+	itemFields := func(path string, fields ...string) {
+		var l struct{ Items []map[string]any }
+		e.mustAPI(200, "GET", path, nil, &l)
+		if len(l.Items) == 0 {
+			t.Errorf("GET %s: no items", path)
+			return
+		}
+		// Items can be partial (inventory snapshots carry only what one
+		// command reported), so a field must appear in at least one item.
+		for _, f := range fields {
+			found := false
+			for _, it := range l.Items {
+				if _, ok := it[f]; ok {
+					found = true
+				}
+			}
+			if !found {
+				t.Errorf("GET %s: no item has field %q read by the UI", path, f)
+			}
+		}
+	}
+	itemFields("/devices/"+md.ID+"/inventory?limit=25", "collected_at", "model_name", "os_version", "disk_encryption_enabled", "installed_apps")
+	itemFields("/devices/"+md.ID+"/commands?limit=50", "id", "device_id", "type", "status", "created_at", "completed_at", "attempts")
+	itemFields("/devices/"+md.ID+"/enrollments", "started_at", "cert_fingerprint")
+	itemFields("/audit?limit=8", "time", "actor", "action", "target_type", "target_id")
+
 	// Destructive calls last, deletes of the device very last.
 	sort.SliceStable(calls, func(i, j int) bool { return rank(calls[i]) < rank(calls[j]) })
-	_ = md
 	for _, c := range calls {
 		key := c.Method + " " + c.Path
 		path := resolve(c.Path)
+		if id, ok := deviceFor[key]; ok {
+			path = strings.Replace(path, wd.ID, id, 1)
+		}
 		var st int
 		var b []byte
 		if body, ok := bodies[key]; ok {
@@ -174,12 +224,12 @@ func TestUI(t *testing.T) {
 
 // Query strings the UI builds (see qs() calls in app.js).
 var uiQueries = map[string][]string{
-	"/commands":                  {"status=queued&status=sent&status=notnow&limit=500", "status=acknowledged&type=DeviceLock&limit=50&offset=50"},
-	"/devices":                   {"platform=windows&search=DESKTOP&limit=50", "limit=500", "platform=macos&limit=50&offset=50", "status=unenrolling&limit=100"},
+	"/commands":                  {"status=queued&status=sent&status=notnow&limit=500", "status=acknowledged&type=DeviceLock&limit=50&offset=50", "status=acknowledged&type=DeviceInformation&limit=500"},
+	"/devices":                   {"platform=windows&search=DESKTOP&limit=50", "limit=500", "platform=macos&limit=50&offset=50", "status=unenrolling&limit=100", "platform=macos&search=C02&status=enrolled&limit=25&offset=25"},
 	"/devices/{param}/inventory": {"limit=25"},
-	"/devices/{param}/commands":  {"limit=50"},
+	"/devices/{param}/commands":  {"limit=50", "limit=50&offset=50"},
 	"/profiles":                  {"platform=windows&limit=500"},
-	"/audit":                     {"action=command.queued&limit=500", "target_type=device&actor=api:bootstrap&limit=100&offset=100"},
+	"/audit":                     {"limit=8", "action=command.queued&limit=500", "target_type=device&actor=api:bootstrap&limit=100&offset=100"},
 	"/enrollment-tokens":         {"limit=500"},
 	"/api-tokens":                {"limit=500"},
 }

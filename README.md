@@ -1,12 +1,14 @@
-# mdm
+# Ordinode
 
-An open-source mobile device management server for **macOS** (Apple MDM
-protocol: SCEP-based enrollment profiles, check-in, command queue, APNs push)
-and **Windows** (MS-MDE2 enrollment with Discovery/XCEP/WSTEP and OMA-DM
-management over SyncML), written in Go using only the standard library. It
-ships as a single binary with an admin REST API (`/api/v1`) and an embedded
-web UI (`/ui/`), backed by an in-memory store for development or PostgreSQL
-for production.
+Ordinode is an open-source device management platform for **macOS** (Apple
+MDM protocol: SCEP-based enrollment profiles, check-in, command queue, APNs
+push) and **Windows** (MS-MDE2 enrollment with Discovery/XCEP/WSTEP and
+OMA-DM management over SyncML), written in Go using only the standard
+library. It ships as a single binary, `ordinode`, with an admin REST API
+(`/api/v1`) and **Ordinode Console**, the embedded admin dashboard (`/ui/`),
+backed by an in-memory store for development or PostgreSQL for production.
+**Ordinode Agent**, an on-device agent for Windows health checks and
+remediation, is planned and not part of this version.
 
 See [ARCHITECTURE.md](ARCHITECTURE.md) for the design, request flows and
 module contracts.
@@ -29,9 +31,12 @@ module contracts.
   automatically.
 - **Inventory** snapshots, enrollment tokens (single- or multi-use, expiring),
   API tokens, audit log of every change.
-- **Admin UI** at `/ui/`: devices, device detail with lock (macOS) /
-  erase / restart / unenroll / allow re-enrollment, profiles, commands,
-  enrollment, audit log, settings. No external assets; works at phone width.
+- **Ordinode Console** at `/ui/`: dashboard, computer inventory with
+  filters, sorting and mass actions, computer records (inventory categories,
+  management commands — lock (macOS) / wipe / restart / unenroll / allow
+  re-enrollment — and history), configuration profiles, management commands,
+  enrollment invitations, audit log and API tokens. No external assets;
+  works at phone width.
 
 ## Quick start (in-memory store)
 
@@ -51,11 +56,11 @@ server issue its own TLS certificate (`MDM_TLS_AUTO=true`), but devices will
 then need the CA (`data/ca/ca.crt`) installed as trusted.
 
 ```sh
-make build          # bin/ordinode
+make build          # bin/ordinode (= go build -o bin/ordinode ./cmd/ordinode)
 make test vet       # tests and go vet
 make check          # vet + test + gofmt check
 ./bin/ordinode -version
-./bin/ordinode -config /etc/mdm/config.json
+./bin/ordinode -config /etc/ordinode/config.json
 ```
 
 Health checks: `GET /healthz` (liveness, plain `ok`) and `GET /api/v1/health`
@@ -102,7 +107,7 @@ behind a load balancer.
 - Pick the external base URL, e.g. `https://mdm.example.com`, and set
   `MDM_SERVER_URL`. Every URL given to devices is derived from it.
 - Devices must trust the server certificate: use a certificate from a public
-  CA (Let's Encrypt via Caddy is easiest). Plain HTTP only works for the UI
+  CA (Let's Encrypt via Caddy is easiest). Plain HTTP only works for Ordinode Console
   and API during development.
 - **Windows discovery**: when a user types `user@example.com`, Windows looks
   up `https://enterpriseenrollment.example.com/EnrollmentServer/Discovery.svc`.
@@ -112,7 +117,7 @@ behind a load balancer.
 - **Client certificates**: Windows authenticates every OMA-DM session with
   the device certificate issued at enrollment (macOS normally signs requests
   with `Mdm-Signature` instead). Either
-  - terminate TLS in mdmserver (`MDM_TLS_CERT`/`MDM_TLS_KEY`), which requests
+  - terminate TLS in `ordinode` (`MDM_TLS_CERT`/`MDM_TLS_KEY`), which requests
     an optional client certificate (`client_cert_mode=tls`), or
   - terminate TLS at a reverse proxy that *requests* (not verifies) a client
     certificate and forwards it in a header, and set
@@ -120,14 +125,14 @@ behind a load balancer.
     `MDM_CLIENT_CERT_PROXY_SECRET`. Supported encodings: URL-escaped PEM
     (nginx `$ssl_client_escaped_cert`), base64 DER (Caddy
     `{http.request.tls.client.certificate_der_base64}`), Envoy XFCC.
-    mdmserver verifies the certificate against its own CA.
+    `ordinode` verifies the certificate against its own CA.
     The proxy must send the shared secret in `X-MDM-Proxy-Secret`
     (`MDM_CLIENT_CERT_PROXY_SECRET_HEADER`) on every request and overwrite
     or strip any client-supplied copy of both headers; requests without the
     correct secret are treated as carrying no client certificate.
     `MDM_TRUSTED_PROXIES` can additionally restrict the source address.
     Header mode cannot be combined with `MDM_TLS_CERT`/`MDM_TLS_AUTO`.
-    **Still make mdmserver reachable only through the proxy** (bind it to
+    **Still make `ordinode` reachable only through the proxy** (bind it to
     localhost or a private network). See `deploy/Caddyfile` and
     `deploy/nginx.conf.example`.
 
@@ -160,8 +165,8 @@ development push certificates).
 
 ### 4. Enroll devices
 
-In the UI, open **Enrollment**, create a token, and copy the secret (shown
-once).
+In Ordinode Console, open **Computers › Enrollment invitations**, create an
+invitation (enrollment token), and copy the secret (shown once).
 
 - **macOS**: open the profile download link (`/mdm/apple/enroll?token=…`) in
   Safari on the Mac, then install it under System Settings › General ›
@@ -169,7 +174,7 @@ once).
 - **Windows**: Settings › Accounts › Access work or school › **Enroll only in
   device management**; enter any email address at your domain (or the server
   address when asked), then any user name and the token secret as password.
-  The `ms-device-enrollment:` link shown in the UI does the same.
+  The `ms-device-enrollment:` link shown in Ordinode Console does the same.
 
 By default the enrollment profile is signed with the server CA. Set
 `MDM_PROFILE_SIGNING_CERT`/`MDM_PROFILE_SIGNING_KEY` to sign it with a
@@ -184,7 +189,7 @@ publicly trusted certificate instead, so macOS shows it as verified.
   expire: 90 days by default, at most 365 days. The name `bootstrap` is
   reserved. In the audit log the bootstrap token appears as `api:bootstrap`
   and API tokens as `api:token:<token id>` (the name is recorded in the
-  `api_token.created` event; the UI shows it next to the actor).
+  `api_token.created` event; Ordinode Console shows it next to the actor).
 - **macOS device requests** must carry a valid `Mdm-Signature` (the
   enrollment profile sets `SignMessage`); check-in and connect requests
   without it are rejected, even when a TLS/proxy client certificate is
@@ -201,12 +206,12 @@ publicly trusted certificate instead, so macOS shows it as verified.
   enrollment presenting the same identifier (Apple UDID / Windows DeviceID),
   even with a valid enrollment secret. When you re-enroll such a device
   yourself (reinstall, reset), first click **Allow re-enrollment** on the
-  device page (`POST /api/v1/devices/{id}/allow-reenroll`): the next
+  computer record (Management tab) (`POST /api/v1/devices/{id}/allow-reenroll`): the next
   enrollment with that identifier within 24 hours replaces the current
   certificate. The approval is one-shot and audited
   (`device.reenroll_allowed`). Unenrolled and deleted devices can enroll
   again without approval.
-- **Unenroll** (UI button or `POST /api/v1/devices/{id}/unenroll`) first
+- **Unenroll** (Console button or `POST /api/v1/devices/{id}/unenroll`) first
   tells the device to remove management (macOS: removes the enrollment
   profile and with it every managed profile; Windows: DMClient unenroll) and
   sets the status to `unenrolling`. When the device answers (command result,
@@ -215,7 +220,7 @@ publicly trusted certificate instead, so macOS shows it as verified.
   never answers is finished after 72 hours. **Delete** removes the record
   immediately without contacting the device.
 - **Remote lock is not supported for Windows** in this version (the API
-  answers 400 and the UI hides it); use Erase for a lost PC. macOS lock
+  answers 400 and Ordinode Console disables it); use Erase for a lost PC. macOS lock
   requires a 6-digit PIN; erasing a Mac asks you to type the device name.
 - **Limits**: request bodies ≤ 32 MiB; profile payloads (decoded
   `.mobileconfig` or Windows settings) ≤ 1 MiB (413 `request_too_large`).
@@ -262,7 +267,7 @@ query string (the profile download URL carries the token secret).
 
 All endpoints under `/api/v1/` except `/health` and `/openapi.json` require
 `Authorization: Bearer <token>` (the bootstrap token or an API token created
-in Settings). Request bodies are JSON and need
+in Ordinode Console under Settings › API tokens). Request bodies are JSON and need
 `Content-Type: application/json` (415 otherwise). The full endpoint list is
 in [internal/api/doc.go](internal/api/doc.go); an OpenAPI 3.1 description
 is served at `/api/v1/openapi.json`. Examples:
