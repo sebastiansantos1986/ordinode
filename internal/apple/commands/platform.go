@@ -3,7 +3,7 @@ package commands
 import (
 	"fmt"
 
-	"mdm/internal/core"
+	"github.com/sebastiansantos1986/ordinode/internal/core"
 )
 
 // Platform is the macOS core.PlatformCommands implementation.

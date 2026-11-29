@@ -11,9 +11,9 @@ import (
 	"strings"
 	"testing"
 
-	"mdm/internal/core"
-	"mdm/internal/store/storetest"
-	"mdm/migrations"
+	"github.com/sebastiansantos1986/ordinode/internal/core"
+	"github.com/sebastiansantos1986/ordinode/internal/store/storetest"
+	"github.com/sebastiansantos1986/ordinode/migrations"
 )
 
 // TestConformance runs the shared suite against a real database through the

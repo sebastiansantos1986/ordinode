@@ -11,8 +11,8 @@ import (
 	"net/http"
 	"strings"
 
-	"mdm/internal/core"
-	"mdm/internal/identity"
+	"github.com/sebastiansantos1986/ordinode/internal/core"
+	"github.com/sebastiansantos1986/ordinode/internal/identity"
 )
 
 // HeaderMdmSignature is the Apple request-signing header: base64 of a

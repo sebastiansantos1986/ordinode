@@ -10,7 +10,7 @@ import (
 	"sort"
 	"strings"
 
-	"mdm/internal/core"
+	"github.com/sebastiansantos1986/ordinode/internal/core"
 )
 
 // Config configures the API.

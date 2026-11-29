@@ -12,7 +12,7 @@ import (
 	"strconv"
 	"strings"
 
-	"mdm/internal/core"
+	"github.com/sebastiansantos1986/ordinode/internal/core"
 )
 
 // maxBodyBytes bounds every request body (32 MiB, see doc.go).

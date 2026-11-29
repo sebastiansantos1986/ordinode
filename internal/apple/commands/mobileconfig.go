@@ -5,8 +5,8 @@ import (
 	"errors"
 	"fmt"
 
-	"mdm/internal/cms"
-	"mdm/internal/core"
+	"github.com/sebastiansantos1986/ordinode/internal/cms"
+	"github.com/sebastiansantos1986/ordinode/internal/core"
 )
 
 var utf8BOM = []byte{0xEF, 0xBB, 0xBF}

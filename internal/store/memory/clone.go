@@ -3,7 +3,7 @@ package memory
 import (
 	"time"
 
-	"mdm/internal/core"
+	"github.com/sebastiansantos1986/ordinode/internal/core"
 )
 
 // Deep-copy helpers. Every time is normalized to UTC on copy so that values

@@ -19,12 +19,12 @@ import (
 	"sync"
 	"testing"
 
-	"mdm/internal/apple/commands"
-	"mdm/internal/apple/enrollprofile"
-	"mdm/internal/core"
-	"mdm/internal/identity"
-	"mdm/internal/pki"
-	"mdm/internal/testutil"
+	"github.com/sebastiansantos1986/ordinode/internal/apple/commands"
+	"github.com/sebastiansantos1986/ordinode/internal/apple/enrollprofile"
+	"github.com/sebastiansantos1986/ordinode/internal/core"
+	"github.com/sebastiansantos1986/ordinode/internal/identity"
+	"github.com/sebastiansantos1986/ordinode/internal/pki"
+	"github.com/sebastiansantos1986/ordinode/internal/testutil"
 )
 
 // --- fake core services

@@ -16,7 +16,7 @@ import (
 	"testing"
 	"time"
 
-	"mdm/internal/testutil"
+	"github.com/sebastiansantos1986/ordinode/internal/testutil"
 )
 
 type signerFixture struct {

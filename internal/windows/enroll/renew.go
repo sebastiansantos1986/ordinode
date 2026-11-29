@@ -12,8 +12,8 @@ import (
 	"strings"
 	"time"
 
-	"mdm/internal/core"
-	"mdm/internal/pki"
+	"github.com/sebastiansantos1986/ordinode/internal/core"
+	"github.com/sebastiansantos1986/ordinode/internal/pki"
 )
 
 // Certificate renewal (MS-MDE2 §3.5 / "Certificate Renewal" in the Windows

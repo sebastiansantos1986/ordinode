@@ -7,7 +7,7 @@ import (
 	"fmt"
 	"unicode/utf16"
 
-	"mdm/internal/cms"
+	"github.com/sebastiansantos1986/ordinode/internal/cms"
 )
 
 // SCEP signed-attribute OIDs (RFC 8894 §3.2.1.2): id-VeriSign 2.16.840.1.113733

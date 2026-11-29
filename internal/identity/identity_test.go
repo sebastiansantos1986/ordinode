@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"mdm/internal/testutil"
+	"github.com/sebastiansantos1986/ordinode/internal/testutil"
 )
 
 func TestIdentityHeader(t *testing.T) {

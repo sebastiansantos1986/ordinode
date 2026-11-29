@@ -4,7 +4,7 @@ import (
 	"crypto"
 	"crypto/x509"
 
-	"mdm/internal/cms"
+	"github.com/sebastiansantos1986/ordinode/internal/cms"
 )
 
 // cmsCodec is the subset of internal/cms used by the server. It exists so

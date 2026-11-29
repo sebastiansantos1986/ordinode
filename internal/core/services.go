@@ -51,7 +51,7 @@ type Deps struct {
 
 // DefaultAppleEnrollmentProfileIdentifier equals
 // mdmserver.DefaultProfileIdentifier.
-const DefaultAppleEnrollmentProfileIdentifier = "com.github.mdm.enroll"
+const DefaultAppleEnrollmentProfileIdentifier = "com.ordinode.enroll"
 
 // Unenroll reasons reported by the device itself. DeviceService.Unenroll
 // with one of these finishes immediately (the device already removed

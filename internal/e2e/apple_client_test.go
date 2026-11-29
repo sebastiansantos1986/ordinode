@@ -12,10 +12,10 @@ import (
 	"strings"
 	"testing"
 
-	"mdm/internal/cms"
-	"mdm/internal/core"
-	"mdm/internal/plist"
-	"mdm/internal/testutil"
+	"github.com/sebastiansantos1986/ordinode/internal/cms"
+	"github.com/sebastiansantos1986/ordinode/internal/core"
+	"github.com/sebastiansantos1986/ordinode/internal/plist"
+	"github.com/sebastiansantos1986/ordinode/internal/testutil"
 )
 
 // SCEP attribute OIDs (RFC 8894 §3.2.1.2).
@@ -417,7 +417,7 @@ func (m *macDevice) ack(cmd map[string]any) map[string]any {
 		}
 	case "ProfileList":
 		r["ProfileList"] = []any{
-			map[string]any{"PayloadIdentifier": "com.github.mdm.enroll", "PayloadDisplayName": "MDM", "PayloadUUID": core.NewID(), "PayloadVersion": int64(1), "IsManaged": true},
+			map[string]any{"PayloadIdentifier": "com.ordinode.enroll", "PayloadDisplayName": "MDM", "PayloadUUID": core.NewID(), "PayloadVersion": int64(1), "IsManaged": true},
 		}
 	}
 	return m.connect(r)

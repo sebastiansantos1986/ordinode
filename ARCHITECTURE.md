@@ -1,6 +1,6 @@
 # MDM server — architecture and module contracts
 
-Single Go binary (`cmd/mdmserver`, module `mdm`, Go 1.24, **standard library
+Single Go binary (`cmd/ordinode`, module `mdm`, Go 1.24, **standard library
 only**) that manages macOS devices over the Apple MDM protocol and Windows
 devices over MS-MDE2 + OMA-DM. A platform-neutral core (devices, enrollment
 tokens, command queue, profiles, assignments, inventory, audit) sits behind
@@ -99,7 +99,7 @@ Key decisions
 | `/ManagementServer/MDM.svc` | POST | windows/omadm |
 | `/api/v1/…` | see `internal/api/doc.go` | api |
 | `/ui/` | GET | web |
-| `/healthz` | GET | cmd/mdmserver |
+| `/healthz` | GET | cmd/ordinode |
 
 Every HTTP package exposes `Register(mux *http.ServeMux)` that mounts its
 handlers on these method-less patterns; handlers check methods themselves (405
@@ -122,7 +122,7 @@ store/memory                     -> core
 store/postgres                   -> core, migrations
 api                              -> core
 web                              -> core
-cmd/mdmserver                    -> everything
+cmd/ordinode                    -> everything
 *_test.go anywhere               -> additionally testutil (and the package's own allowed imports)
 ```
 
@@ -644,9 +644,9 @@ var OIDChallengePassword asn1.ObjectIdentifier
   `bootstrap` is reserved. Profile payloads ≤ 1 MiB (413).
 * Tests: listed in `internal/api/doc.go`.
 
-### #12 `web/` + `cmd/mdmserver` + `internal/config` + `deploy/` + `README.md` + `Makefile`
+### #12 `web/` + `cmd/ordinode` + `internal/config` + `deploy/` + `README.md` + `Makefile`
 
-* Files: `web/**`, `cmd/mdmserver/**`, `internal/config/**`, `deploy/**`
+* Files: `web/**`, `cmd/ordinode/**`, `internal/config/**`, `deploy/**`
   (Dockerfile — multi-stage, `go get github.com/jackc/pgx/v5` + `-tags postgres`;
   docker-compose.yml with postgres), `README.md` (add Running/Configuration/
   Apple push cert/Windows enrollment sections), `Makefile`.
@@ -654,7 +654,7 @@ var OIDChallengePassword asn1.ObjectIdentifier
 * API: `config.Config`, `config.Load(getenv func(string) string) (*Config, error)`
   (env names in `internal/config/config.go`), `web.FS() fs.FS`,
   `web.Handler() http.Handler`.
-* Server: the wiring in `cmd/mdmserver/main.go` is the reference; add slog
+* Server: the wiring in `cmd/ordinode/main.go` is the reference; add slog
   level, `MDM_TLS_AUTO` via `CA.IssueTLSServer(host of server_url)`,
   `tls.RequestClientCert`, timeouts, graceful shutdown on SIGINT/SIGTERM,
   `/ui` → `/ui/` redirect and `/` → `/ui/`.

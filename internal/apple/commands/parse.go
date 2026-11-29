@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"strings"
 
-	"mdm/internal/core"
+	"github.com/sebastiansantos1986/ordinode/internal/core"
 )
 
 // ErrorChainItem is one element of a response ErrorChain.

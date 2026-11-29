@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"mdm/internal/core"
+	"github.com/sebastiansantos1986/ordinode/internal/core"
 )
 
 var tokenTests = []test{

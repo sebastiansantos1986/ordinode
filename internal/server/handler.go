@@ -14,17 +14,17 @@ import (
 	"strconv"
 	"time"
 
-	"mdm/internal/api"
-	"mdm/internal/apple/enrollprofile"
-	"mdm/internal/apple/mdmserver"
-	"mdm/internal/config"
-	"mdm/internal/core"
-	"mdm/internal/identity"
-	"mdm/internal/pki"
-	"mdm/internal/scep"
-	"mdm/internal/windows/enroll"
-	"mdm/internal/windows/omadm"
-	"mdm/web"
+	"github.com/sebastiansantos1986/ordinode/internal/api"
+	"github.com/sebastiansantos1986/ordinode/internal/apple/enrollprofile"
+	"github.com/sebastiansantos1986/ordinode/internal/apple/mdmserver"
+	"github.com/sebastiansantos1986/ordinode/internal/config"
+	"github.com/sebastiansantos1986/ordinode/internal/core"
+	"github.com/sebastiansantos1986/ordinode/internal/identity"
+	"github.com/sebastiansantos1986/ordinode/internal/pki"
+	"github.com/sebastiansantos1986/ordinode/internal/scep"
+	"github.com/sebastiansantos1986/ordinode/internal/windows/enroll"
+	"github.com/sebastiansantos1986/ordinode/internal/windows/omadm"
+	"github.com/sebastiansantos1986/ordinode/web"
 )
 
 // app holds everything buildHandler wires together.

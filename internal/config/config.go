@@ -4,7 +4,7 @@
 //
 // Imports: stdlib and mdm/internal/identity (stdlib-only leaf).
 //
-// OWNER: implementer #12 (only cmd/mdmserver consumes this package, so the
+// OWNER: implementer #12 (only cmd/ordinode consumes this package, so the
 // struct may grow, but keep the env names below stable — README and deploy/
 // document them).
 //
@@ -65,7 +65,7 @@ import (
 	"strconv"
 	"strings"
 
-	"mdm/internal/identity"
+	"github.com/sebastiansantos1986/ordinode/internal/identity"
 )
 
 // Client certificate modes.

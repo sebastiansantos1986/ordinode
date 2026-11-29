@@ -10,8 +10,8 @@ import (
 	"fmt"
 	"testing"
 
-	"mdm/internal/cms"
-	"mdm/internal/testutil"
+	"github.com/sebastiansantos1986/ordinode/internal/cms"
+	"github.com/sebastiansantos1986/ordinode/internal/testutil"
 )
 
 // clientCodec is what the test-side SCEP client needs on top of the

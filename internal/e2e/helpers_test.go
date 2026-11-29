@@ -29,10 +29,10 @@ import (
 	"testing"
 	"time"
 
-	"mdm/internal/config"
-	"mdm/internal/core"
-	"mdm/internal/server"
-	"mdm/internal/testutil"
+	"github.com/sebastiansantos1986/ordinode/internal/config"
+	"github.com/sebastiansantos1986/ordinode/internal/core"
+	"github.com/sebastiansantos1986/ordinode/internal/server"
+	"github.com/sebastiansantos1986/ordinode/internal/testutil"
 )
 
 const proxyCertHeader = "X-SSL-Client-Cert"
@@ -281,7 +281,7 @@ func newEnvWith(t *testing.T, behindProxy bool, extraEnv func(dir string) map[st
 		e.srv.TLS = app.TLSConfig
 	}
 	e.srv.Config.ErrorLog = errLog
-	// cmd/mdmserver serves with http.Server.ServeTLS, which enables HTTP/2.
+	// cmd/ordinode serves with http.Server.ServeTLS, which enables HTTP/2.
 	e.srv.EnableHTTP2 = true
 	e.srv.StartTLS()
 	t.Cleanup(func() {

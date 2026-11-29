@@ -5,7 +5,7 @@ import (
 	"database/sql"
 	"time"
 
-	"mdm/internal/core"
+	"github.com/sebastiansantos1986/ordinode/internal/core"
 )
 
 // deviceCols lists every devices column (migrations/0001_init.sql) in the

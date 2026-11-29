@@ -10,7 +10,7 @@ import (
 	"strings"
 	"time"
 
-	"mdm/internal/core"
+	"github.com/sebastiansantos1986/ordinode/internal/core"
 )
 
 // XML namespaces and URIs used by MS-MDE2 / MS-XCEP / MS-WSTEP.

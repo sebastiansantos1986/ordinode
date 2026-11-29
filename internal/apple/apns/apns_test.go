@@ -17,8 +17,8 @@ import (
 	"testing"
 	"time"
 
-	"mdm/internal/core"
-	"mdm/internal/testutil"
+	"github.com/sebastiansantos1986/ordinode/internal/core"
+	"github.com/sebastiansantos1986/ordinode/internal/testutil"
 )
 
 const testTopic = "com.apple.mgmt.External.0c1f7b4e-5e2a-4d8a-9a43-8a1c2b3d4e5f"

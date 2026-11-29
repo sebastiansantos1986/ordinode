@@ -11,12 +11,12 @@ import (
 	"reflect"
 	"testing"
 
-	"mdm/internal/apple/commands"
-	"mdm/internal/apple/enrollprofile"
-	"mdm/internal/cms"
-	"mdm/internal/core"
-	"mdm/internal/plist"
-	"mdm/internal/testutil"
+	"github.com/sebastiansantos1986/ordinode/internal/apple/commands"
+	"github.com/sebastiansantos1986/ordinode/internal/apple/enrollprofile"
+	"github.com/sebastiansantos1986/ordinode/internal/cms"
+	"github.com/sebastiansantos1986/ordinode/internal/core"
+	"github.com/sebastiansantos1986/ordinode/internal/plist"
+	"github.com/sebastiansantos1986/ordinode/internal/testutil"
 )
 
 // realEnv is newEnv with every seam restored to the production function.

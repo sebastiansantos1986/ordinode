@@ -6,7 +6,7 @@ import (
 	"sync"
 	"time"
 
-	"mdm/internal/core"
+	"github.com/sebastiansantos1986/ordinode/internal/core"
 )
 
 // Hand-written fakes: every method delegates to an optional func field and

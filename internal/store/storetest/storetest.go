@@ -40,7 +40,7 @@ import (
 	"testing"
 	"time"
 
-	"mdm/internal/core"
+	"github.com/sebastiansantos1986/ordinode/internal/core"
 )
 
 // Run executes the full conformance suite.

@@ -83,7 +83,7 @@ None blocking.
   `Idle` gets **200 with a RemoveProfile command** instead of 401. Replace
   the 401 assertion with: connect Idle -> 200 and the returned command has
   `RequestType == "RemoveProfile"` and `Identifier == <enrollment
-  PayloadIdentifier>` (default `com.github.mdm.enroll`); acknowledge it
+  PayloadIdentifier>` (default `com.ordinode.enroll`); acknowledge it
   (`Status: Acknowledged`, that CommandUUID) -> device status `unenrolled`;
   then connect Idle -> 401. (Or send CheckOut instead of the ack.) The exact
   outcome depends on core's graceful-unenroll code (agent A); run the suite.

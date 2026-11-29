@@ -12,9 +12,9 @@ import (
 	"testing"
 	"time"
 
-	"mdm/internal/core"
-	"mdm/internal/plist"
-	"mdm/internal/testutil"
+	"github.com/sebastiansantos1986/ordinode/internal/core"
+	"github.com/sebastiansantos1986/ordinode/internal/plist"
+	"github.com/sebastiansantos1986/ordinode/internal/testutil"
 )
 
 // Tests for the protections added after the security review: device

@@ -5,8 +5,8 @@ import (
 	"net/http"
 	"strconv"
 
-	"mdm/internal/apple/commands"
-	"mdm/internal/core"
+	"github.com/sebastiansantos1986/ordinode/internal/apple/commands"
+	"github.com/sebastiansantos1986/ordinode/internal/core"
 )
 
 func (s *Server) serveConnect(w http.ResponseWriter, r *http.Request) {

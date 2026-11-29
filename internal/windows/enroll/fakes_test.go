@@ -21,9 +21,9 @@ import (
 	"testing"
 	"time"
 
-	"mdm/internal/core"
-	"mdm/internal/pki"
-	"mdm/internal/testutil"
+	"github.com/sebastiansantos1986/ordinode/internal/core"
+	"github.com/sebastiansantos1986/ordinode/internal/pki"
+	"github.com/sebastiansantos1986/ordinode/internal/testutil"
 )
 
 const (

@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"mdm/internal/testutil"
+	"github.com/sebastiansantos1986/ordinode/internal/testutil"
 )
 
 // syncBuffer is a goroutine-safe log sink.
@@ -36,7 +36,7 @@ func TestVersionFlag(t *testing.T) {
 	if err := run(context.Background(), []string{"-version"}, func(string) string { return "" }, &out, io.Discard, nil); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(out.String(), "mdmserver "+version) {
+	if !strings.Contains(out.String(), "ordinode "+version) {
 		t.Errorf("output %q", out.String())
 	}
 }

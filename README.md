@@ -39,7 +39,7 @@ Requires Go 1.24.
 
 ```sh
 make run
-# = MDM_SERVER_URL=http://localhost:8080 MDM_ADMIN_TOKEN=dev-admin-token-change-me ./bin/mdmserver
+# = MDM_SERVER_URL=http://localhost:8080 MDM_ADMIN_TOKEN=dev-admin-token-change-me ./bin/ordinode
 ```
 
 Open <http://localhost:8080/ui/> and sign in with `dev-admin-token-change-me`.
@@ -51,11 +51,11 @@ server issue its own TLS certificate (`MDM_TLS_AUTO=true`), but devices will
 then need the CA (`data/ca/ca.crt`) installed as trusted.
 
 ```sh
-make build          # bin/mdmserver
+make build          # bin/ordinode
 make test vet       # tests and go vet
 make check          # vet + test + gofmt check
-./bin/mdmserver -version
-./bin/mdmserver -config /etc/mdm/config.json
+./bin/ordinode -version
+./bin/ordinode -config /etc/mdm/config.json
 ```
 
 Health checks: `GET /healthz` (liveness, plain `ok`) and `GET /api/v1/health`

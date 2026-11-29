@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"mdm/internal/core"
+	"github.com/sebastiansantos1986/ordinode/internal/core"
 )
 
 // TestMacOSLifecycle covers token refresh, the user channel, cancel,
@@ -181,7 +181,7 @@ func TestMacOSLifecycle(t *testing.T) {
 	if requestType(cmd) != "RemoveProfile" {
 		t.Fatalf("admin unenroll delivered %v, want RemoveProfile", cmd)
 	}
-	if id, _ := cmd["Command"].(map[string]any)["Identifier"].(string); id != "com.github.mdm.enroll" {
+	if id, _ := cmd["Command"].(map[string]any)["Identifier"].(string); id != "com.ordinode.enroll" {
 		t.Errorf("RemoveProfile identifier %q, want the enrollment profile", id)
 	}
 	if next := m2.ack(cmd); next != nil {

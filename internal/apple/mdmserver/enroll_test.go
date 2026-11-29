@@ -6,8 +6,8 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"mdm/internal/apple/enrollprofile"
-	"mdm/internal/core"
+	"github.com/sebastiansantos1986/ordinode/internal/apple/enrollprofile"
+	"github.com/sebastiansantos1986/ordinode/internal/core"
 )
 
 func TestEnrollHandler(t *testing.T) {

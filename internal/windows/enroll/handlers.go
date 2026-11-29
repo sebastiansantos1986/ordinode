@@ -11,8 +11,8 @@ import (
 	"strings"
 	"time"
 
-	"mdm/internal/core"
-	"mdm/internal/pki"
+	"github.com/sebastiansantos1986/ordinode/internal/core"
+	"github.com/sebastiansantos1986/ordinode/internal/pki"
 )
 
 // maxEnrollmentVersion is the highest EnrollmentVersion we answer with.

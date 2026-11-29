@@ -6,10 +6,10 @@ import (
 	"sync"
 	"testing"
 
-	"mdm/internal/cms"
-	"mdm/internal/core"
-	"mdm/internal/plist"
-	"mdm/internal/testutil"
+	"github.com/sebastiansantos1986/ordinode/internal/cms"
+	"github.com/sebastiansantos1986/ordinode/internal/core"
+	"github.com/sebastiansantos1986/ordinode/internal/plist"
+	"github.com/sebastiansantos1986/ordinode/internal/testutil"
 )
 
 func decodeCommand(t *testing.T, payload []byte) (string, map[string]any) {
@@ -68,10 +68,10 @@ func TestPlatformBuildCommand(t *testing.T) {
 		{"EraseDevice", core.CommandRequest{Type: core.CommandEraseDevice, PIN: "000111"},
 			nil, map[string]any{"RequestType": "EraseDevice", "PIN": "000111"}},
 		{"RestartDevice", core.CommandRequest{Type: core.CommandRestartDevice}, nil, map[string]any{"RequestType": "RestartDevice"}},
-		{"Unenroll", core.CommandRequest{Type: core.CommandUnenroll, ProfileIdentifier: "com.github.mdm.enroll"},
-			nil, map[string]any{"RequestType": "RemoveProfile", "Identifier": "com.github.mdm.enroll"}},
-		{"Unenroll ignores profile", core.CommandRequest{Type: core.CommandUnenroll, ProfileIdentifier: "com.github.mdm.enroll"},
-			stored, map[string]any{"RequestType": "RemoveProfile", "Identifier": "com.github.mdm.enroll"}},
+		{"Unenroll", core.CommandRequest{Type: core.CommandUnenroll, ProfileIdentifier: "com.ordinode.enroll"},
+			nil, map[string]any{"RequestType": "RemoveProfile", "Identifier": "com.ordinode.enroll"}},
+		{"Unenroll ignores profile", core.CommandRequest{Type: core.CommandUnenroll, ProfileIdentifier: "com.ordinode.enroll"},
+			stored, map[string]any{"RequestType": "RemoveProfile", "Identifier": "com.ordinode.enroll"}},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {

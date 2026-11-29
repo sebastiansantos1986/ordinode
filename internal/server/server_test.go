@@ -13,11 +13,11 @@ import (
 	"testing"
 	"time"
 
-	"mdm/internal/config"
-	"mdm/internal/core"
-	"mdm/internal/pki"
-	"mdm/internal/store/memory"
-	"mdm/internal/testutil"
+	"github.com/sebastiansantos1986/ordinode/internal/config"
+	"github.com/sebastiansantos1986/ordinode/internal/core"
+	"github.com/sebastiansantos1986/ordinode/internal/pki"
+	"github.com/sebastiansantos1986/ordinode/internal/store/memory"
+	"github.com/sebastiansantos1986/ordinode/internal/testutil"
 )
 
 func testConfig(t *testing.T, env map[string]string) *config.Config {

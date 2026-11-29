@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"mdm/internal/apple/commands"
-	"mdm/internal/core"
+	"github.com/sebastiansantos1986/ordinode/internal/apple/commands"
+	"github.com/sebastiansantos1986/ordinode/internal/core"
 )
 
 func connectBody(t *testing.T, status, uuid string, extra map[string]any) []byte {

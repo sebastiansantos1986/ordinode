@@ -31,7 +31,7 @@ const (
 	// Admin (internal/api, web)
 	PathAPIPrefix = "/api/v1/" // REST JSON API; everything below requires a bearer token
 	PathUIPrefix  = "/ui/"     // embedded web UI
-	PathHealth    = "/healthz" // GET -> 200 "ok" (registered by cmd/mdmserver)
+	PathHealth    = "/healthz" // GET -> 200 "ok" (registered by cmd/ordinode)
 )
 
 // JoinURL joins the external base URL (e.g. "https://mdm.example.com" or

@@ -4,8 +4,8 @@ import (
 	"bytes"
 	"testing"
 
-	"mdm/internal/core"
-	"mdm/internal/plist"
+	"github.com/sebastiansantos1986/ordinode/internal/core"
+	"github.com/sebastiansantos1986/ordinode/internal/plist"
 )
 
 func TestProfiles(t *testing.T) {

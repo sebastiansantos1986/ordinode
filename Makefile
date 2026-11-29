@@ -1,6 +1,6 @@
 # OWNER: implementer #12.
 GO          ?= go
-BIN         ?= bin/mdmserver
+BIN         ?= bin/ordinode
 VERSION     ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 PGX_VERSION ?= v5.7.2
 LDFLAGS     := -s -w -X main.version=$(VERSION)
@@ -14,7 +14,7 @@ PG_MODFILE  := bin/go.postgres.mod
 all: check build
 
 build:
-	$(GO) build -trimpath -ldflags "$(LDFLAGS)" -o $(BIN) ./cmd/mdmserver
+	$(GO) build -trimpath -ldflags "$(LDFLAGS)" -o $(BIN) ./cmd/ordinode
 
 # Requires network access to fetch the pgx driver (not available in the dev sandbox).
 build-postgres:
@@ -22,7 +22,7 @@ build-postgres:
 	cp go.mod $(PG_MODFILE)
 	@if [ -f go.sum ]; then cp go.sum bin/go.postgres.sum; else : > bin/go.postgres.sum; fi
 	$(GO) get -modfile=$(PG_MODFILE) github.com/jackc/pgx/v5@$(PGX_VERSION)
-	$(GO) build -modfile=$(PG_MODFILE) -tags postgres -trimpath -ldflags "$(LDFLAGS)" -o $(BIN) ./cmd/mdmserver
+	$(GO) build -modfile=$(PG_MODFILE) -tags postgres -trimpath -ldflags "$(LDFLAGS)" -o $(BIN) ./cmd/ordinode
 
 test:
 	$(GO) test ./...
@@ -44,7 +44,7 @@ run: build
 	./$(BIN)
 
 docker:
-	docker build -f deploy/Dockerfile --build-arg VERSION=$(VERSION) --build-arg PGX_VERSION=$(PGX_VERSION) -t mdmserver:$(VERSION) .
+	docker build -f deploy/Dockerfile --build-arg VERSION=$(VERSION) --build-arg PGX_VERSION=$(PGX_VERSION) -t ordinode:$(VERSION) .
 
 clean:
 	rm -rf bin data

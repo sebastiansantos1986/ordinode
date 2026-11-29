@@ -11,7 +11,7 @@ import (
 	"strconv"
 	"strings"
 
-	"mdm/internal/core"
+	"github.com/sebastiansantos1986/ordinode/internal/core"
 )
 
 // Defaults applied by New and BuildProvisioningDoc.

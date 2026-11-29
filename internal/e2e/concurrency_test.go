@@ -5,7 +5,7 @@ import (
 	"sync"
 	"testing"
 
-	"mdm/internal/core"
+	"github.com/sebastiansantos1986/ordinode/internal/core"
 )
 
 // TestConcurrentDevices enrolls and manages several Macs and PCs at once

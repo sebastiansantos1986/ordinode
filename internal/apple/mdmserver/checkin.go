@@ -4,7 +4,7 @@ import (
 	"crypto/x509"
 	"net/http"
 
-	"mdm/internal/core"
+	"github.com/sebastiansantos1986/ordinode/internal/core"
 )
 
 // Check-in MessageType values (Apple Device Management "Check-in").

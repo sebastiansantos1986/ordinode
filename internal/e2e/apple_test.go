@@ -6,8 +6,8 @@ import (
 	"strings"
 	"testing"
 
-	"mdm/internal/core"
-	"mdm/internal/testutil"
+	"github.com/sebastiansantos1986/ordinode/internal/core"
+	"github.com/sebastiansantos1986/ordinode/internal/testutil"
 )
 
 // enrollMac runs the whole macOS enrollment (token -> profile -> SCEP ->

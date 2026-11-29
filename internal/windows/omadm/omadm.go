@@ -13,9 +13,9 @@ import (
 	"strings"
 	"time"
 
-	"mdm/internal/core"
-	"mdm/internal/identity"
-	"mdm/internal/pki"
+	"github.com/sebastiansantos1986/ordinode/internal/core"
+	"github.com/sebastiansantos1986/ordinode/internal/identity"
+	"github.com/sebastiansantos1986/ordinode/internal/pki"
 )
 
 // Config configures the management endpoint.

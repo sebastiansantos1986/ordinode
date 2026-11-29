@@ -19,7 +19,7 @@ import (
 	"strings"
 	"time"
 
-	"mdm/internal/core"
+	"github.com/sebastiansantos1986/ordinode/internal/core"
 )
 
 // DeviceIdentityCommonName is the subject CN of apple-identity certificates

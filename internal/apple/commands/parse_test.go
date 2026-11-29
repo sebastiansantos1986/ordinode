@@ -5,8 +5,8 @@ import (
 	"reflect"
 	"testing"
 
-	"mdm/internal/core"
-	"mdm/internal/testutil"
+	"github.com/sebastiansantos1986/ordinode/internal/core"
+	"github.com/sebastiansantos1986/ordinode/internal/testutil"
 )
 
 // parseBoth runs a mapping function on the fixture decoded by the test-only

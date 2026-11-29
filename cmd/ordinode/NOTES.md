@@ -1,4 +1,4 @@
-# cmd/mdmserver notes (implementer #12)
+# cmd/ordinode notes (implementer #12)
 
 - **Wiring lives in `internal/server`** (integration step): `server.New(ctx, cfg, Options)` builds store, CA, APNs, services, handler and TLS config; `main` only parses flags, sets up logging, listens and shuts down. Handler tests moved to `internal/server/server_test.go`.
 - **Dedicated profile-signing certificate**: `mdmserver.Config` can only sign

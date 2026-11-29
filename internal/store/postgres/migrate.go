@@ -7,7 +7,7 @@ import (
 	"sort"
 	"strings"
 
-	"mdm/migrations"
+	"github.com/sebastiansantos1986/ordinode/migrations"
 )
 
 // migrationLockID is the pg_advisory_lock key serializing Migrate across

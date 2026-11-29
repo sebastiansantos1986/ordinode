@@ -9,9 +9,9 @@ import (
 	"errors"
 	"fmt"
 
-	"mdm/internal/cms"
-	"mdm/internal/core"
-	"mdm/internal/pki"
+	"github.com/sebastiansantos1986/ordinode/internal/cms"
+	"github.com/sebastiansantos1986/ordinode/internal/core"
+	"github.com/sebastiansantos1986/ordinode/internal/pki"
 )
 
 // pkiRequest holds the envelope-level fields of an incoming pkiMessage.

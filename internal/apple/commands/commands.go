@@ -4,8 +4,8 @@ import (
 	"errors"
 	"fmt"
 
-	"mdm/internal/core"
-	"mdm/internal/plist"
+	"github.com/sebastiansantos1986/ordinode/internal/core"
+	"github.com/sebastiansantos1986/ordinode/internal/plist"
 )
 
 // Apple RequestType values (equal to the core.CommandType names for the

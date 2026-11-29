@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"time"
 
-	"mdm/internal/core"
+	"github.com/sebastiansantos1986/ordinode/internal/core"
 )
 
 // --- Inventory -------------------------------------------------------------------

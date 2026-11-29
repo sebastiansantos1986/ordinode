@@ -6,7 +6,7 @@ import (
 	"sync"
 	"time"
 
-	"mdm/internal/core"
+	"github.com/sebastiansantos1986/ordinode/internal/core"
 )
 
 // Session state is kept in process memory. LIMITATION: with more than one

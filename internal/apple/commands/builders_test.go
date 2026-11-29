@@ -6,9 +6,9 @@ import (
 	"reflect"
 	"testing"
 
-	"mdm/internal/core"
-	"mdm/internal/plist"
-	"mdm/internal/testutil"
+	"github.com/sebastiansantos1986/ordinode/internal/core"
+	"github.com/sebastiansantos1986/ordinode/internal/plist"
+	"github.com/sebastiansantos1986/ordinode/internal/testutil"
 )
 
 const testUUID = "6F1D3C2B-9A8E-4F70-B1C2-D3E4F5A6B7C8"

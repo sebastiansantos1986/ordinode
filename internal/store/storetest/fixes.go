@@ -4,7 +4,7 @@ import (
 	"testing"
 	"time"
 
-	"mdm/internal/core"
+	"github.com/sebastiansantos1986/ordinode/internal/core"
 )
 
 // Cases added with migration 0002 (unenrolling status, re-enroll approval,

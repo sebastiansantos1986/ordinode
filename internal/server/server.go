@@ -1,7 +1,7 @@
 // Package server is the full mdmserver wiring (store, CA, APNs, services,
 // every protocol handler, admin API and UI on one mux). It was extracted
-// from cmd/mdmserver so integration tests (internal/e2e) can build exactly
-// the handler the binary serves; cmd/mdmserver only adds flag parsing,
+// from cmd/ordinode so integration tests (internal/e2e) can build exactly
+// the handler the binary serves; cmd/ordinode only adds flag parsing,
 // logging setup, the listener and graceful shutdown.
 package server
 
@@ -15,15 +15,15 @@ import (
 	"net/http"
 	"time"
 
-	"mdm/internal/apple/apns"
-	"mdm/internal/apple/commands"
-	"mdm/internal/apple/mdmserver"
-	"mdm/internal/config"
-	"mdm/internal/core"
-	"mdm/internal/pki"
-	"mdm/internal/store/memory"
-	"mdm/internal/store/postgres"
-	"mdm/internal/windows/omadm"
+	"github.com/sebastiansantos1986/ordinode/internal/apple/apns"
+	"github.com/sebastiansantos1986/ordinode/internal/apple/commands"
+	"github.com/sebastiansantos1986/ordinode/internal/apple/mdmserver"
+	"github.com/sebastiansantos1986/ordinode/internal/config"
+	"github.com/sebastiansantos1986/ordinode/internal/core"
+	"github.com/sebastiansantos1986/ordinode/internal/pki"
+	"github.com/sebastiansantos1986/ordinode/internal/store/memory"
+	"github.com/sebastiansantos1986/ordinode/internal/store/postgres"
+	"github.com/sebastiansantos1986/ordinode/internal/windows/omadm"
 )
 
 // Options are process-level settings that are not part of config.Config.

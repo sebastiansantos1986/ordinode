@@ -18,7 +18,7 @@ import (
 	"strings"
 	"time"
 
-	"mdm/internal/core"
+	"github.com/sebastiansantos1986/ordinode/internal/core"
 )
 
 // APNs endpoints. MDM push certificates work only against production.

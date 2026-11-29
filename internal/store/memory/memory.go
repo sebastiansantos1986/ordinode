@@ -19,7 +19,7 @@ import (
 	"sync"
 	"time"
 
-	"mdm/internal/core"
+	"github.com/sebastiansantos1986/ordinode/internal/core"
 )
 
 // Store implements core.Store in memory.

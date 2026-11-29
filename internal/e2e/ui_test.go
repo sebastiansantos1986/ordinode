@@ -8,8 +8,8 @@ import (
 	"strings"
 	"testing"
 
-	"mdm/internal/core"
-	"mdm/web"
+	"github.com/sebastiansantos1986/ordinode/internal/core"
+	"github.com/sebastiansantos1986/ordinode/web"
 )
 
 // uiCall is one API call site found in app.js.

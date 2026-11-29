@@ -10,7 +10,7 @@ import (
 	"log/slog"
 	"time"
 
-	"mdm/internal/core"
+	"github.com/sebastiansantos1986/ordinode/internal/core"
 )
 
 // CertStore is the subset of core.Store used by the CA (core.Store satisfies it).
@@ -46,7 +46,7 @@ type CA interface {
 
 	// IssueTLSServer creates a fresh ECDSA P-256 key and a CertTemplateTLSServer
 	// certificate for hosts (DNS names or IPs); the returned tls.Certificate
-	// chain is [leaf, CA]. Used by cmd/mdmserver when TLS is enabled without
+	// chain is [leaf, CA]. Used by cmd/ordinode when TLS is enabled without
 	// a configured certificate.
 	IssueTLSServer(ctx context.Context, hosts []string) (tls.Certificate, error)
 

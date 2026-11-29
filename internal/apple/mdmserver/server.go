@@ -10,13 +10,13 @@ import (
 	"sync"
 	"time"
 
-	"mdm/internal/apple/commands"
-	"mdm/internal/apple/enrollprofile"
-	"mdm/internal/cms"
-	"mdm/internal/core"
-	"mdm/internal/identity"
-	"mdm/internal/pki"
-	"mdm/internal/plist"
+	"github.com/sebastiansantos1986/ordinode/internal/apple/commands"
+	"github.com/sebastiansantos1986/ordinode/internal/apple/enrollprofile"
+	"github.com/sebastiansantos1986/ordinode/internal/cms"
+	"github.com/sebastiansantos1986/ordinode/internal/core"
+	"github.com/sebastiansantos1986/ordinode/internal/identity"
+	"github.com/sebastiansantos1986/ordinode/internal/pki"
+	"github.com/sebastiansantos1986/ordinode/internal/plist"
 )
 
 // Config configures the Apple MDM endpoints.
@@ -42,7 +42,7 @@ type Config struct {
 	// profile download answers 503).
 	Topic string
 	// ProfileIdentifier is the enrollment profile PayloadIdentifier
-	// (default "com.github.mdm.enroll").
+	// (default "com.ordinode.enroll").
 	ProfileIdentifier string
 	// Organization shown in the profile.
 	Organization string
@@ -54,7 +54,7 @@ type Config struct {
 }
 
 // DefaultProfileIdentifier is used when Config.ProfileIdentifier is empty.
-const DefaultProfileIdentifier = "com.github.mdm.enroll"
+const DefaultProfileIdentifier = "com.ordinode.enroll"
 
 // MaxBodyBytes is the maximum accepted check-in / connect request body.
 const MaxBodyBytes = 32 << 20

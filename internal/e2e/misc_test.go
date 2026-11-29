@@ -10,12 +10,12 @@ import (
 	"testing"
 	"time"
 
-	"mdm/internal/cms"
-	"mdm/internal/config"
-	"mdm/internal/core"
-	"mdm/internal/plist"
-	"mdm/internal/server"
-	"mdm/internal/testutil"
+	"github.com/sebastiansantos1986/ordinode/internal/cms"
+	"github.com/sebastiansantos1986/ordinode/internal/config"
+	"github.com/sebastiansantos1986/ordinode/internal/core"
+	"github.com/sebastiansantos1986/ordinode/internal/plist"
+	"github.com/sebastiansantos1986/ordinode/internal/server"
+	"github.com/sebastiansantos1986/ordinode/internal/testutil"
 )
 
 // TestProfileSigningCert: a dedicated signing certificate (with chain)

@@ -1,10 +1,10 @@
-// Command mdmserver is the single MDM server binary: Apple MDM (enrollment
+// Command ordinode is the single MDM server binary: Apple MDM (enrollment
 // profile, SCEP, check-in, connect), Windows MS-MDE2 enrollment + OMA-DM,
 // the admin REST API (/api/v1/) and the embedded admin UI (/ui/).
 //
 // Usage:
 //
-//	mdmserver [-config file.json] [-version]
+//	ordinode [-config file.json] [-version]
 //
 // Configuration comes from defaults < JSON file < MDM_* environment
 // variables; see internal/config and README.md.
@@ -25,9 +25,9 @@ import (
 	"syscall"
 	"time"
 
-	"mdm/internal/config"
-	"mdm/internal/core"
-	"mdm/internal/server"
+	"github.com/sebastiansantos1986/ordinode/internal/config"
+	"github.com/sebastiansantos1986/ordinode/internal/core"
+	"github.com/sebastiansantos1986/ordinode/internal/server"
 )
 
 // version is set with -ldflags "-X main.version=...".
@@ -40,7 +40,7 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	if err := run(ctx, os.Args[1:], os.Getenv, os.Stdout, os.Stderr, nil); err != nil {
-		fmt.Fprintln(os.Stderr, "mdmserver:", err)
+		fmt.Fprintln(os.Stderr, "ordinode:", err)
 		os.Exit(1)
 	}
 }
@@ -49,7 +49,7 @@ func main() {
 // until ctx is canceled. If ready is non-nil it receives the bound listener
 // address once the server accepts connections (used by tests).
 func run(ctx context.Context, args []string, getenv func(string) string, stdout, stderr io.Writer, ready chan<- string) error {
-	fs := flag.NewFlagSet("mdmserver", flag.ContinueOnError)
+	fs := flag.NewFlagSet("ordinode", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	configPath := fs.String("config", "", "path of a JSON config file (overrides MDM_CONFIG_FILE)")
 	showVersion := fs.Bool("version", false, "print the version and exit")
@@ -60,7 +60,7 @@ func run(ctx context.Context, args []string, getenv func(string) string, stdout,
 		return fmt.Errorf("unexpected arguments: %s", strings.Join(fs.Args(), " "))
 	}
 	if *showVersion {
-		fmt.Fprintln(stdout, "mdmserver", version)
+		fmt.Fprintln(stdout, "ordinode", version)
 		return nil
 	}
 
@@ -70,7 +70,7 @@ func run(ctx context.Context, args []string, getenv func(string) string, stdout,
 	}
 	log := newLogger(cfg, stderr)
 	slog.SetDefault(log)
-	log.Info("starting mdmserver", "version", version, "config", cfg)
+	log.Info("starting ordinode", "version", version, "config", cfg)
 	warnConfig(cfg, log)
 
 	app, err := server.New(ctx, cfg, server.Options{Log: log, Version: version})

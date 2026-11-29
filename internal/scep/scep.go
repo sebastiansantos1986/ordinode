@@ -11,13 +11,13 @@ import (
 	"net/http"
 	"strings"
 
-	"mdm/internal/core"
-	"mdm/internal/pki"
+	"github.com/sebastiansantos1986/ordinode/internal/core"
+	"github.com/sebastiansantos1986/ordinode/internal/pki"
 )
 
 // ChallengeValidator authorises a PKCSReq. It returns the enrollment token
 // ID to record on the issued certificate, or an error (any error -> SCEP
-// FAILURE badRequest). cmd/mdmserver wires it to
+// FAILURE badRequest). cmd/ordinode wires it to
 // core.EnrollmentService.CheckToken(ctx, challenge, core.PlatformMacOS).
 type ChallengeValidator interface {
 	ValidateChallenge(ctx context.Context, challenge string, csr *x509.CertificateRequest) (tokenID string, err error)

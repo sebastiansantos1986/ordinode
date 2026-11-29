@@ -1,15 +1,15 @@
-# Caddy in front of mdmserver: public TLS certificates (automatic HTTPS),
+# Caddy in front of the Ordinode server: public TLS certificates (automatic HTTPS),
 # requests (but does not verify) a client certificate and forwards it to
-# mdmserver in X-SSL-Client-Cert as base64 DER. mdmserver verifies it
-# against its own CA (pki.CA.Verify). Configure mdmserver with
+# the Ordinode server in X-SSL-Client-Cert as base64 DER. the Ordinode server verifies it
+# against its own CA (pki.CA.Verify). Configure the Ordinode server with
 #   MDM_CLIENT_CERT_HEADER=X-SSL-Client-Cert
 #   MDM_CLIENT_CERT_PROXY_SECRET=<same value as below>
-# and make sure mdmserver is reachable ONLY through this proxy.
+# and make sure the Ordinode server is reachable ONLY through this proxy.
 #
 # MDM_DOMAIN:         host of MDM_SERVER_URL, e.g. mdm.example.com
 # MDM_ENROLL_DOMAIN:  enterpriseenrollment.<email domain> (Windows discovery)
 # MDM_CLIENT_CERT_PROXY_SECRET: shared secret (>= 16 chars, e.g.
-#                     `openssl rand -hex 32`); mdmserver ignores the
+#                     `openssl rand -hex 32`); the Ordinode server ignores the
 #                     certificate header on requests without it.
 
 {$MDM_DOMAIN}, {$MDM_ENROLL_DOMAIN} {

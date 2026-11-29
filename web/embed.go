@@ -10,7 +10,7 @@ import (
 	"io/fs"
 	"net/http"
 
-	"mdm/internal/core"
+	"github.com/sebastiansantos1986/ordinode/internal/core"
 )
 
 //go:embed static
