@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import SwiftUI
 
@@ -72,9 +73,10 @@ final class AgentModel: ObservableObject {
         statusMessage = "Uploading managed inventory…"
         do {
             if !AgentIdentity.isEnrolled {
-                let enrollment = try await client.enroll(snapshot: snapshot, settings: settings)
+                let enrollment = try await enrollWithRetry(snapshot)
                 settings.agentID = enrollment.agent.id
                 settings.deviceID = enrollment.deviceId
+                settings.usedEnrollmentTokenHash = Self.tokenHash(settings.enrollmentToken)
                 settings.enrollmentToken = "" // single-use: the client certificate is the credential now
                 saveSettings()
             }
@@ -85,6 +87,11 @@ final class AgentModel: ObservableObject {
             lastSync = Date()
             statusMessage = "Managed and connected"
             await pollForNotifications()
+        } catch let error as APIError where error.status == 401 && AgentIdentity.isEnrolled && !settings.enrollmentToken.isEmpty {
+            // Revoked, but an administrator provided a new token: start over with a new identity.
+            AgentIdentity.reset()
+            state = .failed
+            statusMessage = "Ordinode no longer accepts this agent; enrolling again with the new token."
         } catch let error as APIError where error.status == 401 {
             // Revoked agent or deleted device: do not loop. Wait for an administrator to reinstall
             // (or for a new token in the managed preferences).
@@ -93,6 +100,21 @@ final class AgentModel: ObservableObject {
         } catch {
             state = .failed
             statusMessage = error.localizedDescription
+        }
+    }
+
+    /// Enrolls; an MDM install ticket answers 409 until the Mac's MDM client has reported the agent
+    /// installation, so retry every 30 seconds for up to 10 minutes (the token is kept on failure).
+    private func enrollWithRetry(_ snapshot: DeviceSnapshot) async throws -> EnrollmentResponse {
+        var attempt = 0
+        while true {
+            do {
+                return try await client.enroll(snapshot: snapshot, settings: settings)
+            } catch let error as APIError where error.isRetryLater && attempt < 20 {
+                attempt += 1
+                statusMessage = "Waiting for the MDM installation to be confirmed…"
+                try await Task.sleep(for: .seconds(30))
+            }
         }
     }
 
@@ -135,7 +157,14 @@ final class AgentModel: ObservableObject {
         // preferences for com.ordinode.agent; they win over the local settings.
         let managed = UserDefaults(suiteName: "com.ordinode.agent")
         if let url = managed?.string(forKey: "ServerURL"), !url.isEmpty { settings.serverURL = url }
-        if !AgentIdentity.isEnrolled, let token = managed?.string(forKey: "EnrollmentToken"), !token.isEmpty { settings.enrollmentToken = token }
+        if !AgentIdentity.isEnrolled, let token = managed?.string(forKey: "EnrollmentToken"), !token.isEmpty,
+           Self.tokenHash(token) != settings.usedEnrollmentTokenHash {
+            settings.enrollmentToken = token
+        }
+    }
+
+    static func tokenHash(_ token: String) -> String {
+        SHA256.hash(data: Data(token.utf8)).map { String(format: "%02x", $0) }.joined()
     }
 
     private func saveSnapshot(_ value: DeviceSnapshot) {

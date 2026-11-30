@@ -13,6 +13,10 @@ if (Test-Path $settingsPath) {
     if ($thumb) { Get-ChildItem Cert:\LocalMachine\My | Where-Object { $_.Thumbprint -eq $thumb } | Remove-Item -DeleteKey -ErrorAction SilentlyContinue }
   } catch { }
 }
+# CSRs left pending by an interrupted enrollment (their keys live in the machine key store).
+Get-ChildItem Cert:\LocalMachine\REQUEST -ErrorAction SilentlyContinue | Where-Object { $_.Subject -eq 'CN=ordinode-agent-request' } | Remove-Item -DeleteKey -ErrorAction SilentlyContinue
+# Any other certificate this agent was issued (renewals interrupted half-way).
+Get-ChildItem Cert:\LocalMachine\My -ErrorAction SilentlyContinue | Where-Object { $_.Subject -like 'CN=ordinode-agent:*' } | Remove-Item -DeleteKey -ErrorAction SilentlyContinue
 Unregister-ScheduledTask -TaskName 'Ordinode Agent' -Confirm:$false -ErrorAction SilentlyContinue
 Remove-Item (Join-Path $env:ProgramFiles 'Ordinode') -Recurse -Force -ErrorAction SilentlyContinue
 Remove-Item (Join-Path $env:ProgramData 'Ordinode') -Recurse -Force -ErrorAction SilentlyContinue

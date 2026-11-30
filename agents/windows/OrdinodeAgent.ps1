@@ -5,11 +5,13 @@
 .DESCRIPTION
   Read-only. Runs as SYSTEM from the "Ordinode Agent" scheduled task (see Install-OrdinodeAgent.ps1).
 
-  Identity (no shared secrets): on first run the agent creates an RSA 2048 key in the
-  LocalMachine certificate store, sends a PKCS#10 CSR with the short-lived enrollment token to
-  POST /agent/v1/enroll, and receives a client certificate issued by Ordinode's CA. Every other call
-  (heartbeat, inventory, policy) authenticates with that certificate (mutual TLS). The enrollment
-  token is deleted once enrollment succeeded. The agent renews its certificate when the server asks.
+  Identity (no shared secrets): on first run the agent creates an RSA 2048 key inside the
+  LocalMachine key store with CertEnroll (Software KSP, not exportable), sends the PKCS#10 CSR with
+  the short-lived enrollment token (or the MDM install ticket "ticket:...") to POST /agent/v1/enroll,
+  and installs the client certificate issued by Ordinode's CA on that key in Cert:\LocalMachine\My.
+  Every other call (heartbeat, inventory) authenticates with that certificate (mutual TLS,
+  Invoke-RestMethod -Certificate). The token is deleted once enrollment succeeded. The agent renews
+  its certificate when the server asks.
 
   Each run sends a heartbeat and the inventory (OS version and build, installed apps, installed
   updates, BitLocker, signed-in user). It never installs, removes or changes anything on the device.
@@ -20,8 +22,8 @@
   Log:       C:\ProgramData\Ordinode\agent.log
   The folder is readable only by SYSTEM and Administrators.
 
-  STATUS: skeleton port for the PatchOps -> Ordinode merge. Module M4 must validate it on
-  Windows 10 22H2 / Windows 11 (Windows PowerShell 5.1, .NET Framework 4.7.2+) before release.
+  STATUS: written for Windows PowerShell 5.1 (Windows 10 22H2 / Windows 11) but NOT yet run on a
+  real Windows machine. Run Test-OrdinodeAgent.ps1 on a test PC before release.
 
 .PARAMETER Inventory
   Print the inventory JSON and exit without contacting Ordinode (to check what would be sent).
@@ -38,6 +40,7 @@ $DataDirectory = Join-Path $env:ProgramData 'Ordinode'
 $SettingsPath = Join-Path $DataDirectory 'agent.json'
 $SecretsPath = Join-Path $DataDirectory 'secrets.bin'
 $LogPath = Join-Path $DataDirectory 'agent.log'
+$CaPath = Join-Path $DataDirectory 'server-ca.cer'
 $AgentApi = '/agent/v1'
 
 function Write-AgentLog([string]$Message) {
@@ -83,32 +86,59 @@ function Save-AgentSecrets($Secrets) {
 
 # ---------- identity: key, CSR, client certificate ----------
 
-# Creates a fresh RSA 2048 key and returns @{ Key; Csr (DER bytes) }. The subject is ignored by the
-# server (it sets CN=ordinode-agent:<agent id>); requested extensions are never copied.
-function New-AgentCsr {
-  $rsa = [Security.Cryptography.RSA]::Create(2048)
-  $request = New-Object Security.Cryptography.X509Certificates.CertificateRequest(
-    'CN=ordinode-agent-request', $rsa, [Security.Cryptography.HashAlgorithmName]::SHA256,
-    [Security.Cryptography.RSASignaturePadding]::Pkcs1)
-  return @{ Key = $rsa; Csr = $request.CreateSigningRequest() }
+# CertEnroll constants (certenroll.h).
+$XcnContextMachine = 2            # X509CertificateEnrollmentContext.ContextMachine
+$XcnExportNone = 0                # X509PrivateKeyExportFlags.XCN_NCRYPT_ALLOW_EXPORT_NONE
+$XcnAllUsages = 0xffffff          # X509PrivateKeyUsageFlags.XCN_NCRYPT_ALLOW_ALL_USAGES
+$XcnBase64 = 1                    # EncodingType.XCN_CRYPT_STRING_BASE64 (no header)
+$XcnAllowUntrustedRoot = 4        # InstallResponseRestrictionFlags.AllowUntrustedRoot
+$CsrSubject = 'CN=ordinode-agent-request'
+
+# Removes CSRs this agent left pending in the machine REQUEST store (their keys too).
+function Remove-AgentPendingRequests {
+  Get-ChildItem Cert:\LocalMachine\REQUEST -ErrorAction SilentlyContinue |
+    Where-Object { $_.Subject -eq $CsrSubject } |
+    Remove-Item -DeleteKey -ErrorAction SilentlyContinue
 }
 
-# Joins the issued certificate with its key and stores it in LocalMachine\My with a
-# non-exportable, persisted machine key. Returns the thumbprint.
-function Install-AgentCertificate([byte[]]$CertificateDer, $Key) {
-  $issued = New-Object Security.Cryptography.X509Certificates.X509Certificate2(,$CertificateDer)
-  $withKey = [Security.Cryptography.X509Certificates.RSACertificateExtensions]::CopyWithPrivateKey($issued, $Key)
-  # Round trip through a PFX (random password) so the key is persisted in the machine key store.
-  $bytes = New-Object byte[] 32
-  [Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($bytes)
-  $password = [Convert]::ToBase64String($bytes)
-  $pfx = $withKey.Export([Security.Cryptography.X509Certificates.X509ContentType]::Pfx, $password)
-  $flags = [Security.Cryptography.X509Certificates.X509KeyStorageFlags]'MachineKeySet,PersistKeySet'
-  $persisted = New-Object Security.Cryptography.X509Certificates.X509Certificate2($pfx, $password, $flags)
-  $store = New-Object Security.Cryptography.X509Certificates.X509Store('My', 'LocalMachine')
-  $store.Open('ReadWrite')
-  try { $store.Add($persisted) } finally { $store.Close() }
-  return $persisted.Thumbprint
+# Creates an RSA 2048 key INSIDE the machine key store (Software KSP, export policy "none", ACL
+# SYSTEM + Administrators) and a PKCS#10 request for it, with CertEnroll. The private key never
+# exists outside the key store. Returns @{ Enrollment (COM object, kept for InstallResponse);
+# Csr (base64 DER) }. The server ignores the subject and sets CN=ordinode-agent:<agent id>.
+function New-AgentCsr {
+  Remove-AgentPendingRequests
+  $key = New-Object -ComObject X509Enrollment.CX509PrivateKey
+  $key.ProviderName = 'Microsoft Software Key Storage Provider'
+  $key.Length = 2048
+  $key.MachineContext = $true
+  $key.ExportPolicy = $XcnExportNone
+  $key.KeyUsage = $XcnAllUsages
+  $key.SecurityDescriptor = 'D:P(A;;GA;;;SY)(A;;GA;;;BA)'
+  $key.Create()
+
+  $request = New-Object -ComObject X509Enrollment.CX509CertificateRequestPkcs10
+  $request.InitializeFromPrivateKey($XcnContextMachine, $key, '')
+  $subject = New-Object -ComObject X509Enrollment.CX500DistinguishedName
+  $subject.Encode($CsrSubject, 0)
+  $request.Subject = $subject
+  $hash = New-Object -ComObject X509Enrollment.CObjectId
+  $hash.InitializeFromAlgorithmName(1, 0, 0, 'SHA256')   # XCN_CRYPT_HASH_ALG_OID_GROUP_ID
+  $request.HashAlgorithm = $hash
+
+  $enrollment = New-Object -ComObject X509Enrollment.CX509Enrollment
+  $enrollment.InitializeFromRequest($request)
+  $csr = $enrollment.CreateRequest($XcnBase64) -replace '\s', ''
+  return @{ Enrollment = $enrollment; Csr = $csr }
+}
+
+# Installs the issued certificate (base64 DER) on the pending request created by New-AgentCsr: the
+# certificate lands in Cert:\LocalMachine\My joined to the non-exportable key. Returns the thumbprint.
+function Install-AgentCertificate([string]$CertificateBase64, $Identity) {
+  $Identity.Enrollment.InstallResponse($XcnAllowUntrustedRoot, $CertificateBase64, $XcnBase64, '')
+  $issued = New-Object Security.Cryptography.X509Certificates.X509Certificate2(, [Convert]::FromBase64String($CertificateBase64))
+  $installed = Get-ChildItem Cert:\LocalMachine\My | Where-Object { $_.Thumbprint -eq $issued.Thumbprint } | Select-Object -First 1
+  if (-not $installed -or -not $installed.HasPrivateKey) { throw 'The agent certificate was not installed with its private key.' }
+  return $installed.Thumbprint
 }
 
 function Remove-AgentCertificate([string]$Thumbprint) {
@@ -119,7 +149,42 @@ function Remove-AgentCertificate([string]$Thumbprint) {
 function Get-AgentCertificate {
   $thumb = $script:Settings.cert_thumbprint
   if (-not $thumb) { return $null }
-  return Get-ChildItem Cert:\LocalMachine\My | Where-Object { $_.Thumbprint -eq $thumb } | Select-Object -First 1
+  return Get-ChildItem Cert:\LocalMachine\My | Where-Object { $_.Thumbprint -eq $thumb -and $_.HasPrivateKey } | Select-Object -First 1
+}
+
+# Optional: trust a server certificate issued by Ordinode's own CA (tls_auto) without adding that CA
+# to the machine's root store. The CA file comes from Install-OrdinodeAgent.ps1 -ServerCACertificate
+# (or from the enrollment response, when settings.pin_server_ca is true). A static C# callback is used
+# because PowerShell script blocks cannot run on the .NET I/O threads that validate certificates.
+function Enable-ServerCAPinning([string]$CaPath) {
+  if (-not $CaPath -or -not (Test-Path $CaPath)) { return }
+  if (-not ('OrdinodeTrust' -as [type])) {
+    Add-Type -TypeDefinition @'
+using System.Net;
+using System.Net.Security;
+using System.Security.Cryptography.X509Certificates;
+public static class OrdinodeTrust {
+  static X509Certificate2 ca;
+  public static void Pin(string path) {
+    ca = new X509Certificate2(path);
+    ServicePointManager.ServerCertificateValidationCallback = Validate;
+  }
+  static bool Validate(object sender, X509Certificate cert, X509Chain chain, SslPolicyErrors errors) {
+    if (errors == SslPolicyErrors.None) return true;
+    // Name mismatch or no certificate: never accepted.
+    if ((errors & ~SslPolicyErrors.RemoteCertificateChainErrors) != 0 || cert == null) return false;
+    X509Chain c = new X509Chain();
+    c.ChainPolicy.RevocationMode = X509RevocationMode.NoCheck;
+    c.ChainPolicy.VerificationFlags = X509VerificationFlags.AllowUnknownCertificateAuthority;
+    c.ChainPolicy.ExtraStore.Add(ca);
+    if (!c.Build(new X509Certificate2(cert))) return false;
+    X509Certificate2 root = c.ChainElements[c.ChainElements.Count - 1].Certificate;
+    return root.Thumbprint == ca.Thumbprint;
+  }
+}
+'@
+  }
+  [OrdinodeTrust]::Pin($CaPath)
 }
 
 # ---------- inventory (read-only) ----------
@@ -230,12 +295,15 @@ function Get-StatusCode($ErrorRecord) {
   try { return [int]$ErrorRecord.Exception.Response.StatusCode } catch { return 0 }
 }
 
+# Enrolls with the stored enrollment token (or MDM install ticket "ticket:...").
+# 409 means "the device has not confirmed the MDM install yet" (tickets only): retry for ~10 minutes,
+# then keep the ticket for the next scheduled run.
 function Register-OrdinodeAgent($Snapshot, $Secrets) {
   if (-not $Secrets.enrollment_token) { throw 'No enrollment token is stored. Reinstall with a new -EnrollmentToken from the Ordinode console (Computers > Agents).' }
   $identity = New-AgentCsr
   $body = [ordered]@{
     token = $Secrets.enrollment_token
-    csr = [Convert]::ToBase64String($identity.Csr)
+    csr = $identity.Csr
     platform = 'windows'
     serial_number = $Snapshot.serial_number
     hostname = $Snapshot.hostname
@@ -244,14 +312,31 @@ function Register-OrdinodeAgent($Snapshot, $Secrets) {
     assigned_user = $Snapshot.assigned_user
     agent_version = $AgentVersion
   }
-  $response = Invoke-Ordinode 'Post' '/enroll' $body $null
+  $response = $null
+  for ($attempt = 1; -not $response; $attempt++) {
+    try {
+      $response = Invoke-Ordinode 'Post' '/enroll' $body $null
+    } catch {
+      $status = Get-StatusCode $_
+      if ($status -eq 409 -and $attempt -lt 20) {
+        Write-AgentLog 'Enrollment: the MDM install is not confirmed yet; retrying in 30 seconds'
+        Start-Sleep -Seconds 30
+        continue
+      }
+      Remove-AgentPendingRequests
+      throw
+    }
+  }
   $old = $script:Settings.cert_thumbprint
-  $script:Settings.cert_thumbprint = Install-AgentCertificate ([Convert]::FromBase64String($response.certificate)) $identity.Key
+  $script:Settings.cert_thumbprint = Install-AgentCertificate $response.certificate $identity
   $script:Settings.agent_id = $response.agent.id
   $script:Settings.device_id = $response.device_id
+  if ($script:Settings.pin_server_ca -and $response.ca_certificates) {
+    [IO.File]::WriteAllBytes($CaPath, [Convert]::FromBase64String(@($response.ca_certificates)[0]))
+  }
   Save-AgentSettings $script:Settings
-  Remove-AgentCertificate $old
-  # Enrollment tokens are single-purpose and short-lived: forget it once it worked.
+  if ($old -and $old -ne $script:Settings.cert_thumbprint) { Remove-AgentCertificate $old }
+  # Enrollment tokens and tickets are single-use and short-lived: forget it once it worked.
   $Secrets.enrollment_token = $null
   Save-AgentSecrets $Secrets
   Write-AgentLog "Enrolled as agent $($response.agent.id) on device $($response.device_id)"
@@ -259,11 +344,16 @@ function Register-OrdinodeAgent($Snapshot, $Secrets) {
 
 function Update-OrdinodeCertificate($Certificate) {
   $identity = New-AgentCsr
-  $response = Invoke-Ordinode 'Post' '/renew' @{ csr = [Convert]::ToBase64String($identity.Csr) } $Certificate
+  try {
+    $response = Invoke-Ordinode 'Post' '/renew' @{ csr = $identity.Csr } $Certificate
+  } catch {
+    Remove-AgentPendingRequests
+    throw
+  }
   $old = $script:Settings.cert_thumbprint
-  $script:Settings.cert_thumbprint = Install-AgentCertificate ([Convert]::FromBase64String($response.certificate)) $identity.Key
+  $script:Settings.cert_thumbprint = Install-AgentCertificate $response.certificate $identity
   Save-AgentSettings $script:Settings
-  Remove-AgentCertificate $old
+  if ($old -and $old -ne $script:Settings.cert_thumbprint) { Remove-AgentCertificate $old }
   Write-AgentLog 'Renewed the agent certificate'
 }
 
@@ -295,10 +385,19 @@ function Send-OrdinodeReport($Snapshot) {
 function Invoke-OrdinodeCycle {
   [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
   $script:Settings = Read-AgentSettings
-  foreach ($name in 'agent_id', 'device_id', 'cert_thumbprint', 'unauthorized_at', 'force_enroll') {
+  foreach ($name in 'agent_id', 'device_id', 'cert_thumbprint', 'unauthorized_at', 'force_enroll', 'pin_server_ca', 'allow_http') {
     if (-not ($script:Settings.PSObject.Properties.Name -contains $name)) { $script:Settings | Add-Member -NotePropertyName $name -NotePropertyValue $null }
   }
+  if ($script:Settings.server_url -notmatch '^https://' -and $script:Settings.server_url -notmatch '^http://(localhost|127\.0\.0\.1)(:|/|$)' -and -not $script:Settings.allow_http) {
+    throw 'The server URL must use https.'
+  }
+  Enable-ServerCAPinning $CaPath
   $secrets = Read-AgentSecrets
+  # After a 401 without a token to enroll again with, back off for an hour (never loop).
+  if ($script:Settings.unauthorized_at -and -not $secrets.enrollment_token) {
+    $since = [DateTime]::Parse($script:Settings.unauthorized_at, [Globalization.CultureInfo]::InvariantCulture).ToUniversalTime()
+    if (((Get-Date).ToUniversalTime() - $since).TotalHours -lt 1) { Write-AgentLog 'Not accepted by Ordinode (401); waiting for an administrator'; return }
+  }
   $snapshot = Get-OrdinodeInventory
   if ($script:Settings.force_enroll -or -not $script:Settings.cert_thumbprint -or -not (Get-AgentCertificate)) {
     Register-OrdinodeAgent $snapshot $secrets

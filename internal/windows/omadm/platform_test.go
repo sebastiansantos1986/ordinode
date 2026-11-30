@@ -144,6 +144,8 @@ func TestSupportedCommandsAllBuild(t *testing.T) {
 			pr = prof
 		case core.CommandWindowsRaw:
 			req.WindowsOps = []core.WindowsOp{{Verb: core.VerbGet, LocURI: "./DevInfo/Man"}}
+		case core.CommandInstallAgent:
+			req.AgentInstall = testAgentInstall()
 		}
 		cmd := &core.Command{Type: typ}
 		if err := p.BuildCommand(cmd, req, pr); err != nil || len(cmd.WindowsOps) == 0 {
@@ -310,6 +312,42 @@ func TestParseResultOtherTypes(t *testing.T) {
 	for _, typ := range []core.CommandType{core.CommandDeviceLock, core.CommandInstallProfile, core.CommandEraseDevice} {
 		if s, err := NewPlatform().ParseResult(&core.Command{Type: typ, WindowsResults: []core.WindowsOpResult{{Status: 200}}}); s != nil || err != nil {
 			t.Errorf("%s: %+v %v", typ, s, err)
+		}
+	}
+}
+
+func testAgentInstall() *core.AgentInstallRequest {
+	return &core.AgentInstallRequest{
+		Package: core.AgentPackage{Platform: core.PlatformWindows, Version: "2.0.0.0", URL: "https://dl.example.com/a.msi",
+			SHA256: strings.Repeat("ab", 32), SizeBytes: 10, ProductCode: "{AF9257BA-6BBD-4624-AA9B-0182D50292C3}"},
+		ServerURL: "https://mdm.example.com", EnrollmentSecret: "ticket:0123456789abcdefABCDEF",
+	}
+}
+
+// TestBuildAgentInstall covers the routing of the agent-install command
+// types to internal/agentinstall (M4 file-level grant).
+func TestBuildAgentInstall(t *testing.T) {
+	p := NewPlatform()
+	cmd := &core.Command{Type: core.CommandInstallAgent}
+	if err := p.BuildCommand(cmd, core.CommandRequest{Type: core.CommandInstallAgent, AgentInstall: testAgentInstall()}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if len(cmd.WindowsOps) != 2 || cmd.WindowsOps[0].Verb != core.VerbAdd || cmd.WindowsOps[1].Verb != core.VerbExec ||
+		!strings.HasSuffix(cmd.WindowsOps[1].LocURI, "/DownloadInstall") || cmd.WindowsOps[1].Format != "xml" {
+		t.Fatalf("ops = %+v", cmd.WindowsOps)
+	}
+	for name, req := range map[string]core.CommandRequest{
+		"no agent_install":  {Type: core.CommandInstallAgent},
+		"config on windows": {Type: core.CommandInstallAgentConfig, AgentInstall: testAgentInstall()},
+	} {
+		cmd := &core.Command{Type: req.Type}
+		if err := p.BuildCommand(cmd, req, nil); !errors.Is(err, core.ErrInvalid) || cmd.WindowsOps != nil {
+			t.Errorf("%s: err=%v ops=%v", name, err, cmd.WindowsOps)
+		}
+	}
+	for _, typ := range p.SupportedCommands() {
+		if typ == core.CommandInstallAgentConfig {
+			t.Error("InstallAgentConfig advertised on Windows")
 		}
 	}
 }

@@ -3,6 +3,7 @@ package commands
 import (
 	"fmt"
 
+	"github.com/sebastiansantos1986/ordinode/internal/agentinstall"
 	"github.com/sebastiansantos1986/ordinode/internal/core"
 )
 
@@ -23,6 +24,11 @@ import (
 //	                                   enrollment profile's PayloadIdentifier
 //	                                   (required; removing it removes every
 //	                                   managed profile and the MDM payload)
+//	CommandInstallAgentConfig       -> agentinstall.ApplePayload (InstallProfile of the
+//	                                   generated com.ordinode.agent managed-preferences
+//	                                   profile; req.AgentInstall required)
+//	CommandInstallAgent             -> agentinstall.ApplePayload (InstallEnterpriseApplication
+//	                                   with an inline manifest; req.AgentInstall required)
 //	anything else                   -> core.ErrInvalid
 //
 // ParseResult: DeviceInformation/SecurityInfo/InstalledApplicationList/
@@ -43,7 +49,7 @@ func (Platform) SupportedCommands() []core.CommandType {
 		core.CommandDeviceInformation, core.CommandSecurityInfo, core.CommandInstalledApplicationList,
 		core.CommandProfileList, core.CommandInstallProfile, core.CommandRemoveProfile,
 		core.CommandDeviceLock, core.CommandEraseDevice, core.CommandRestartDevice,
-		core.CommandUnenroll,
+		core.CommandUnenroll, core.CommandInstallAgentConfig, core.CommandInstallAgent,
 	}
 }
 
@@ -109,6 +115,11 @@ func (Platform) BuildCommand(cmd *core.Command, req core.CommandRequest, profile
 			return fmt.Errorf("commands: Unenroll requires the enrollment profile identifier: %w", core.ErrInvalid)
 		}
 		payload, err = RemoveProfile(cmd.ID, req.ProfileIdentifier)
+	case core.CommandInstallAgentConfig, core.CommandInstallAgent:
+		if req.AgentInstall == nil {
+			return fmt.Errorf("commands: %s requires agent_install: %w", typ, core.ErrInvalid)
+		}
+		payload, err = agentinstall.ApplePayload(cmd.ID, typ, *req.AgentInstall)
 	default:
 		return fmt.Errorf("commands: unsupported macOS command type %q: %w", typ, core.ErrInvalid)
 	}

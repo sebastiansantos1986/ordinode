@@ -3,6 +3,7 @@ package commands
 import (
 	"errors"
 	"reflect"
+	"strings"
 	"sync"
 	"testing"
 
@@ -30,7 +31,7 @@ func TestPlatformBasics(t *testing.T) {
 	if p.Platform() != core.PlatformMacOS {
 		t.Fatal(p.Platform())
 	}
-	if len(p.SupportedCommands()) != 10 {
+	if len(p.SupportedCommands()) != 12 {
 		t.Fatalf("supported = %v", p.SupportedCommands())
 	}
 	for _, ct := range p.SupportedCommands() {
@@ -110,6 +111,10 @@ func TestPlatformBuildCommandErrors(t *testing.T) {
 		{"Unenroll without enrollment profile identifier", core.CommandRequest{Type: core.CommandUnenroll}, nil},
 		{"DeviceLock bad PIN", core.CommandRequest{Type: core.CommandDeviceLock, PIN: "12ab56"}, nil},
 		{"EraseDevice bad PIN", core.CommandRequest{Type: core.CommandEraseDevice, PIN: "12345"}, nil},
+		{"InstallAgent without agent_install", core.CommandRequest{Type: core.CommandInstallAgent}, nil},
+		{"InstallAgentConfig without agent_install", core.CommandRequest{Type: core.CommandInstallAgentConfig}, nil},
+		{"InstallAgent windows package", core.CommandRequest{Type: core.CommandInstallAgent,
+			AgentInstall: &core.AgentInstallRequest{Package: core.AgentPackage{Platform: core.PlatformWindows}}}, nil},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -292,4 +297,30 @@ func TestPlatformConcurrent(t *testing.T) {
 		}()
 	}
 	wg.Wait()
+}
+
+// TestPlatformBuildAgentInstall covers the routing of the two agent-install
+// command types to internal/agentinstall (M4 file-level grant).
+func TestPlatformBuildAgentInstall(t *testing.T) {
+	ai := &core.AgentInstallRequest{
+		Package: core.AgentPackage{Platform: core.PlatformMacOS, Version: "2.0.0", URL: "https://dl.example.com/a.pkg",
+			SHA256: strings.Repeat("ab", 32), SizeBytes: 10, BundleIdentifier: "com.ordinode.agent"},
+		ServerURL: "https://mdm.example.com", EnrollmentSecret: "ticket:0123456789abcdefABCDEF",
+	}
+	for typ, want := range map[core.CommandType]string{
+		core.CommandInstallAgent:       "InstallEnterpriseApplication",
+		core.CommandInstallAgentConfig: "InstallProfile",
+	} {
+		cmd := &core.Command{ID: testUUID, Platform: core.PlatformMacOS, Type: typ}
+		if err := NewPlatform().BuildCommand(cmd, core.CommandRequest{Type: typ, AgentInstall: ai}, nil); err != nil {
+			t.Fatalf("%s: %v", typ, err)
+		}
+		uuid, got := decodeCommand(t, cmd.ApplePayload)
+		if uuid != testUUID || got["RequestType"] != want {
+			t.Errorf("%s: uuid=%q RequestType=%v", typ, uuid, got["RequestType"])
+		}
+		if typ == core.CommandInstallAgent && strings.Contains(string(cmd.ApplePayload), ai.EnrollmentSecret) {
+			t.Error("InstallAgent payload carries the enrollment secret")
+		}
+	}
 }

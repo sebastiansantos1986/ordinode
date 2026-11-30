@@ -12,6 +12,8 @@ LAUNCH_AGENTS_DIRECTORY="$HOME/Library/LaunchAgents"
 LAUNCH_AGENT="$LAUNCH_AGENTS_DIRECTORY/com.ordinode.agent.plist"
 SUPPORT_DIRECTORY="$HOME/Library/Application Support/OrdinodeAgent"
 
+: "${ORDINODE_SERVER_URL:?set ORDINODE_SERVER_URL to your Ordinode server, e.g. https://mdm.example.com}"
+case "$ORDINODE_SERVER_URL" in https://*|http://127.0.0.1*|http://localhost*) ;; *) echo "Use an https:// server URL." >&2; exit 1 ;; esac
 "$SCRIPT_DIRECTORY/build.sh"
 mkdir -p "$INSTALL_DIRECTORY"
 
@@ -25,7 +27,7 @@ fi
 codesign --verify --deep --strict "$INSTALLED_APP"
 mkdir -p "$SUPPORT_DIRECTORY"
 cat > "$SUPPORT_DIRECTORY/settings.json" <<JSON
-{"serverURL":"${ORDINODE_SERVER_URL:-http://localhost:8080}","enrollmentToken":"","agentID":null,"deviceID":null}
+{"serverURL":"${ORDINODE_SERVER_URL%/}","enrollmentToken":"","agentID":null,"deviceID":null}
 JSON
 : "${ORDINODE_ENROLLMENT_TOKEN:?set ORDINODE_ENROLLMENT_TOKEN to a token from the Ordinode console}"
 security add-generic-password -U -s com.ordinode.agent -a enrollment-token -w "$ORDINODE_ENROLLMENT_TOKEN" -T "$INSTALLED_APP/Contents/MacOS/OrdinodeAgent" >/dev/null

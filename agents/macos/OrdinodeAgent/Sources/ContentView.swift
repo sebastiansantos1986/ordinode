@@ -174,7 +174,7 @@ private struct SettingsView: View {
     @EnvironmentObject private var model: AgentModel
     var body: some View {
         Form {
-            PageHeader(title: "Agent settings", subtitle: "Local POC connection settings")
+            PageHeader(title: "Agent settings", subtitle: "Server address and one-time enrollment token (managed preferences win)")
             Section("Control plane") {
                 TextField("Server URL", text: $model.settings.serverURL)
                 SecureField("Enrollment token", text: $model.settings.enrollmentToken)

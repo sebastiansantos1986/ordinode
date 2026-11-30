@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/sebastiansantos1986/ordinode/internal/agentinstall"
 	"github.com/sebastiansantos1986/ordinode/internal/core"
 )
 
@@ -108,6 +109,11 @@ func ReplacePolicyOp(area, policy, format, data string) core.WindowsOp {
 //	CommandRestartDevice     -> {Exec, LocURIRebootNow, "null", "", ""}
 //	CommandWindowsRaw        -> req.WindowsOps verbatim (validated: known verb,
 //	                            LocURI starts with "./", non-empty)
+//	CommandInstallAgent      -> agentinstall.WindowsOps (EnterpriseDesktopAppManagement
+//	                            MSI DownloadInstall: Add node + Exec MsiInstallJob;
+//	                            req.AgentInstall required)
+//	CommandInstallAgentConfig-> core.ErrInvalid (macOS only; the MSI command line
+//	                            carries the server URL and ticket on Windows)
 //	anything else            -> core.ErrInvalid
 type Platform struct {
 	providerID string // "" = DefaultProviderID
@@ -141,7 +147,7 @@ func (Platform) SupportedCommands() []core.CommandType {
 	return []core.CommandType{
 		core.CommandDeviceInformation, core.CommandInstallProfile, core.CommandRemoveProfile,
 		core.CommandEraseDevice, core.CommandRestartDevice,
-		core.CommandWindowsRaw, core.CommandUnenroll,
+		core.CommandWindowsRaw, core.CommandUnenroll, core.CommandInstallAgent,
 	}
 }
 
@@ -220,6 +226,17 @@ func (p Platform) BuildCommand(cmd *core.Command, req core.CommandRequest, profi
 			op.Verb = verb
 			ops = append(ops, op)
 		}
+	case core.CommandInstallAgent:
+		if req.AgentInstall == nil {
+			return invalid("InstallAgent requires agent_install")
+		}
+		built, err := agentinstall.WindowsOps(*req.AgentInstall)
+		if err != nil {
+			return err
+		}
+		ops = built
+	case core.CommandInstallAgentConfig:
+		return invalid("InstallAgentConfig is macOS only (Windows passes the settings on the MSI command line)")
 	default:
 		return invalid("unsupported command type %q for windows", typ)
 	}

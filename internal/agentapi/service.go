@@ -2,7 +2,12 @@ package agentapi
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
 	"log/slog"
+	"sync"
+	"time"
 
 	"github.com/sebastiansantos1986/ordinode/internal/core"
 	"github.com/sebastiansantos1986/ordinode/internal/pki"
@@ -24,8 +29,13 @@ type ServiceConfig struct {
 }
 
 // Service implements the agent-side services.
+//
+// All read-modify-write sequences that span several store calls (enroll
+// linking, settings documents, install tickets, pending links) run under
+// mu. Ordinode runs a single replica (docs/merge-patchops.md, risk 6).
 type Service struct {
 	cfg ServiceConfig
+	mu  sync.Mutex
 }
 
 var (
@@ -33,138 +43,96 @@ var (
 	_ core.NotificationService = (*Service)(nil)
 	_ core.AgentDeployer       = (*Service)(nil)
 	_ core.EnrollmentHook      = (*Service)(nil)
+	_ LinkApprover             = (*Service)(nil)
 )
 
 // NewService validates cfg (ErrInvalid when a required field is missing).
-func NewService(cfg ServiceConfig) (*Service, error) { return nil, core.ErrNotImplemented }
-
-// --- core.AgentService ---
-
-// CreateToken implements core.AgentService.
-func (s *Service) CreateToken(ctx context.Context, req core.CreateAgentTokenRequest) (*core.AgentEnrollmentToken, string, error) {
-	return nil, "", core.ErrNotImplemented
+func NewService(cfg ServiceConfig) (*Service, error) {
+	switch {
+	case cfg.Store == nil:
+		return nil, fmt.Errorf("agentapi: Store is required: %w", core.ErrInvalid)
+	case cfg.CA == nil:
+		return nil, fmt.Errorf("agentapi: CA is required: %w", core.ErrInvalid)
+	case cfg.Commands == nil:
+		return nil, fmt.Errorf("agentapi: Commands is required: %w", core.ErrInvalid)
+	case cfg.Audit == nil:
+		return nil, fmt.Errorf("agentapi: Audit is required: %w", core.ErrInvalid)
+	}
+	if cfg.Clock == nil {
+		cfg.Clock = core.SystemClock{}
+	}
+	if cfg.IDs == nil {
+		cfg.IDs = core.RandomIDs{}
+	}
+	if cfg.Log == nil {
+		cfg.Log = slog.Default()
+	}
+	return &Service{cfg: cfg}, nil
 }
 
-// ListTokens implements core.AgentService.
-func (s *Service) ListTokens(ctx context.Context, p core.Page) ([]core.AgentEnrollmentToken, error) {
-	return nil, core.ErrNotImplemented
+func (s *Service) now() time.Time { return s.cfg.Clock.Now().UTC() }
+
+func invalidf(format string, a ...any) error {
+	return fmt.Errorf("agentapi: "+format+": %w", append(a, core.ErrInvalid)...)
 }
 
-// RevokeToken implements core.AgentService.
-func (s *Service) RevokeToken(ctx context.Context, id string) error { return core.ErrNotImplemented }
-
-// Enroll implements core.AgentService.
-func (s *Service) Enroll(ctx context.Context, req core.AgentEnrollRequest) (*core.AgentEnrollResult, error) {
-	return nil, core.ErrNotImplemented
+// audit records an event; failures are logged, never returned (the state
+// change already happened). Details never contain secrets.
+func (s *Service) audit(ctx context.Context, action, targetType, targetID string, details map[string]string) {
+	if err := s.cfg.Audit.Record(ctx, core.AuditEvent{Action: action, TargetType: targetType, TargetID: targetID, Details: details}); err != nil {
+		s.cfg.Log.Warn("agentapi: audit failed", "action", action, "err", err)
+	}
 }
 
-// Renew implements core.AgentService.
-func (s *Service) Renew(ctx context.Context, agentID string, req core.AgentRenewRequest) (*core.AgentEnrollResult, error) {
-	return nil, core.ErrNotImplemented
+// getSetting decodes a JSON setting into v; found=false when unset.
+func (s *Service) getSetting(ctx context.Context, key string, v any) (bool, error) {
+	b, err := s.cfg.Store.GetSetting(ctx, key)
+	if errors.Is(err, core.ErrNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if err := json.Unmarshal(b, v); err != nil {
+		return false, fmt.Errorf("agentapi: setting %s: %v", key, err)
+	}
+	return true, nil
 }
 
-// Identify implements core.AgentService.
-func (s *Service) Identify(ctx context.Context, fingerprint string) (*core.Agent, error) {
-	return nil, core.ErrNotImplemented
+func (s *Service) putSetting(ctx context.Context, key string, v any) error {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+	return s.cfg.Store.PutSetting(ctx, key, b, s.now())
 }
 
-// Heartbeat implements core.AgentService.
-func (s *Service) Heartbeat(ctx context.Context, agentID string, hb core.AgentHeartbeat) (*core.AgentHeartbeatResult, error) {
-	return nil, core.ErrNotImplemented
+// activeAgents returns the active agents of a device.
+func (s *Service) activeAgents(ctx context.Context, deviceID string) ([]core.Agent, error) {
+	return s.cfg.Store.ListAgents(ctx, core.AgentFilter{DeviceID: deviceID, Status: core.AgentStatusActive,
+		Page: core.Page{Limit: core.MaxPageLimit}})
 }
 
-// Inventory implements core.AgentService.
-func (s *Service) Inventory(ctx context.Context, agentID string, inv core.AgentInventory) (*core.AgentInventoryResult, error) {
-	return nil, core.ErrNotImplemented
+// revokeAgentLocked marks a an agent revoked and revokes its certificate.
+func (s *Service) revokeAgent(ctx context.Context, a *core.Agent) error {
+	if a.Status == core.AgentStatusRevoked {
+		return nil
+	}
+	now := s.now()
+	a.Status = core.AgentStatusRevoked
+	a.RevokedAt = &now
+	a.UpdatedAt = now
+	if err := s.cfg.Store.UpdateAgent(ctx, a); err != nil {
+		return err
+	}
+	if a.CertSerial != "" {
+		if err := s.cfg.Store.RevokeCertificate(ctx, a.CertSerial, now); err != nil && !errors.Is(err, core.ErrNotFound) {
+			s.cfg.Log.Warn("agentapi: revoke agent certificate", "agent", a.ID, "err", err)
+		}
+	}
+	return nil
 }
 
-// Get implements core.AgentService.
-func (s *Service) Get(ctx context.Context, id string) (*core.Agent, error) {
-	return nil, core.ErrNotImplemented
-}
-
-// List implements core.AgentService.
-func (s *Service) List(ctx context.Context, f core.AgentFilter) ([]core.Agent, error) {
-	return nil, core.ErrNotImplemented
-}
-
-// Revoke implements core.AgentService.
-func (s *Service) Revoke(ctx context.Context, id string) error { return core.ErrNotImplemented }
-
-// Delete implements core.AgentService.
-func (s *Service) Delete(ctx context.Context, id string) error { return core.ErrNotImplemented }
-
-// Policy implements core.AgentService.
-func (s *Service) Policy(ctx context.Context) (*core.AgentPolicy, error) {
-	return nil, core.ErrNotImplemented
-}
-
-// SetPolicy implements core.AgentService.
-func (s *Service) SetPolicy(ctx context.Context, p core.AgentPolicy) (*core.AgentPolicy, error) {
-	return nil, core.ErrNotImplemented
-}
-
-// --- core.NotificationService ---
-
-// Settings implements core.NotificationService.
-func (s *Service) Settings(ctx context.Context) (*core.NotificationSettings, error) {
-	return nil, core.ErrNotImplemented
-}
-
-// SetSettings implements core.NotificationService.
-func (s *Service) SetSettings(ctx context.Context, in core.NotificationSettings) (*core.NotificationSettings, error) {
-	return nil, core.ErrNotImplemented
-}
-
-// CreateNotification implements core.NotificationService.
-func (s *Service) CreateNotification(ctx context.Context, req core.CreateNotificationRequest) (*core.AgentNotification, error) {
-	return nil, core.ErrNotImplemented
-}
-
-// ListNotifications implements core.NotificationService.
-func (s *Service) ListNotifications(ctx context.Context, f core.NotificationFilter) ([]core.AgentNotification, error) {
-	return nil, core.ErrNotImplemented
-}
-
-// Pending implements core.NotificationService.
-func (s *Service) Pending(ctx context.Context, agentID string) ([]core.AgentNotification, error) {
-	return nil, core.ErrNotImplemented
-}
-
-// Ack implements core.NotificationService.
-func (s *Service) Ack(ctx context.Context, agentID, notificationID string) error {
-	return core.ErrNotImplemented
-}
-
-// RecordAction implements core.NotificationService.
-func (s *Service) RecordAction(ctx context.Context, agentID, notificationID string, in core.NotificationActionInput) (*core.NotificationAction, bool, error) {
-	return nil, false, core.ErrNotImplemented
-}
-
-// ListActions implements core.NotificationService.
-func (s *Service) ListActions(ctx context.Context, f core.NotificationActionFilter) ([]core.NotificationAction, error) {
-	return nil, core.ErrNotImplemented
-}
-
-// --- core.AgentDeployer / core.EnrollmentHook ---
-
-// DeploymentSettings implements core.AgentDeployer.
-func (s *Service) DeploymentSettings(ctx context.Context) (*core.AgentDeploymentSettings, error) {
-	return nil, core.ErrNotImplemented
-}
-
-// SetDeploymentSettings implements core.AgentDeployer.
-func (s *Service) SetDeploymentSettings(ctx context.Context, in core.AgentDeploymentSettings) (*core.AgentDeploymentSettings, error) {
-	return nil, core.ErrNotImplemented
-}
-
-// Deploy implements core.AgentDeployer.
-func (s *Service) Deploy(ctx context.Context, deviceID string) ([]core.Command, error) {
-	return nil, core.ErrNotImplemented
-}
-
-// DeviceEnrolled implements core.EnrollmentHook: Deploy when
-// AgentDeploymentSettings.AutoInstall and a package for the platform exist.
-func (s *Service) DeviceEnrolled(ctx context.Context, d *core.Device) error {
-	return core.ErrNotImplemented
+func errConflict(format string, a ...any) error {
+	return fmt.Errorf("agentapi: "+format+": %w", append(a, core.ErrConflict)...)
 }

@@ -7,7 +7,9 @@
   powershell -ExecutionPolicy Bypass -File .\Install-OrdinodeAgent.ps1 -ServerUrl https://mdm.example.com -EnrollmentToken '<token>'
 
   The enrollment token is created in the Ordinode console (Computers > Agents > Enrollment tokens).
-  It is short-lived and only used once to obtain the agent's client certificate.
+  It is short-lived and only used once to obtain the agent's client certificate. When Ordinode
+  installs the agent through MDM (signed MSI, later), the MSI passes SERVERURL and ENROLLMENTTOKEN
+  (an install ticket "ticket:...") to this script.
 
 .DESCRIPTION
   - Copies OrdinodeAgent.ps1 to C:\Program Files\Ordinode (only administrators can change it).
@@ -23,6 +25,9 @@ param(
   [Parameter(Mandatory = $true)][string]$ServerUrl,
   [Parameter(Mandatory = $true)][string]$EnrollmentToken,
   [ValidateRange(15, 1440)][int]$IntervalMinutes = 60,
+  # Optional: Ordinode's CA certificate (.cer, DER or PEM) when the server uses a TLS certificate
+  # issued by Ordinode itself (tls_auto) and that CA is not trusted by this computer.
+  [string]$ServerCACertificate,
   [switch]$AllowHttp
 )
 
@@ -37,6 +42,7 @@ if ($uri.Scheme -ne 'https' -and -not $AllowHttp -and $uri.Host -notin @('localh
 
 $source = Join-Path $PSScriptRoot 'OrdinodeAgent.ps1'
 if (-not (Test-Path $source)) { throw "Keep OrdinodeAgent.ps1 next to this installer ($source not found)." }
+if ([string]::IsNullOrWhiteSpace($EnrollmentToken) -or $EnrollmentToken -notmatch '^[A-Za-z0-9_\-:.]{16,200}$') { throw 'The enrollment token is missing or malformed. Create one in the Ordinode console.' }
 
 $programDirectory = Join-Path $env:ProgramFiles 'Ordinode'
 $dataDirectory = Join-Path $env:ProgramData 'Ordinode'
@@ -57,7 +63,14 @@ if (Test-Path $SettingsPath) { $existing = Get-Content $SettingsPath -Raw | Conv
 # this device); the old certificate is removed after the new one is installed.
 $oldThumbprint = $null
 if ($existing -and $existing.cert_thumbprint) { $oldThumbprint = $existing.cert_thumbprint }
-Save-AgentSettings ([pscustomobject]@{ server_url = $ServerUrl; agent_id = $null; device_id = $null; cert_thumbprint = $oldThumbprint; unauthorized_at = $null; interval_minutes = $IntervalMinutes; installed_at = (Get-Date).ToUniversalTime().ToString('o'); force_enroll = $true })
+$pin = $false
+if ($ServerCACertificate) {
+  if (-not (Test-Path $ServerCACertificate)) { throw "CA certificate not found: $ServerCACertificate" }
+  $ca = New-Object Security.Cryptography.X509Certificates.X509Certificate2((Resolve-Path $ServerCACertificate).Path)
+  [IO.File]::WriteAllBytes($CaPath, $ca.RawData)
+  $pin = $true
+}
+Save-AgentSettings ([pscustomobject]@{ server_url = $ServerUrl; agent_id = $null; device_id = $null; cert_thumbprint = $oldThumbprint; unauthorized_at = $null; interval_minutes = $IntervalMinutes; installed_at = (Get-Date).ToUniversalTime().ToString('o'); force_enroll = $true; pin_server_ca = $pin; allow_http = [bool]$AllowHttp })
 Save-AgentSecrets ([pscustomobject]@{ enrollment_token = $EnrollmentToken })
 
 $taskName = 'Ordinode Agent'

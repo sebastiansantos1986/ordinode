@@ -16,6 +16,7 @@ xcrun swiftc \
   "$PROJECT_DIRECTORY/Sources/Models.swift" \
   "$PROJECT_DIRECTORY/Sources/InventoryCollector.swift" \
   "$PROJECT_DIRECTORY/Sources/APIClient.swift" \
+  "$PROJECT_DIRECTORY/Sources/AgentIdentity.swift" \
   "$PROJECT_DIRECTORY/Tools/SyncProbe.swift"
 
 "$BUILD_DIRECTORY/sync-probe"

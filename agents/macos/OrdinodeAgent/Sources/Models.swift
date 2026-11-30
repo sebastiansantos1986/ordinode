@@ -159,6 +159,10 @@ struct AgentSettings: Codable {
     var enrollmentToken = ""
     var agentID: String?
     var deviceID: String?
+    /// SHA-256 (hex) of the last token or install ticket that enrolled successfully. A managed
+    /// EnrollmentToken with this hash is never sent again: the server treats a reused install ticket
+    /// as leaked and revokes the agent enrolled with it.
+    var usedEnrollmentTokenHash: String?
 }
 
 enum AgentState: String {

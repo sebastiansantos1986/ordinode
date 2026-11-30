@@ -47,6 +47,11 @@
 // is recorded and shown as evidence; nothing is installed, scheduled or
 // restarted.
 //
+// Implementation notes (M4, see NOTES.md): an unbound token never links an
+// agent to an MDM-managed device by serial alone (pending link + admin
+// approval, links.go), and MDM-driven installs carry a single-use install
+// ticket instead of a token secret (deploy.go).
+//
 // Required tests: enroll happy path with a real pki.LocalCA + memory store
 // (or fakes when M5 is unfinished: SkipIfNotImplemented), token expired /
 // revoked / exhausted / other platform / bound device, bad CSR (RSA 1024,

@@ -4,8 +4,9 @@ import Security
 // Ordinode Agent API client (ported from the PatchOps agent; see docs/merge-patchops.md, module M4).
 //
 // Identity: no shared secret and no bearer token. On first start the agent creates a P-256 key in the
-// login keychain (AgentIdentity), sends a PKCS#10 CSR with the short-lived enrollment token to
-// POST /agent/v1/enroll and stores the returned client certificate next to the key. Every other call is
+// login keychain (AgentIdentity.swift), sends a PKCS#10 CSR with the short-lived enrollment token (or the
+// MDM install ticket "ticket:...") to POST /agent/v1/enroll and stores the returned client certificate
+// next to the key. Every other call is
 // authenticated with that certificate (mutual TLS: the URLSession delegate answers the server's client
 // certificate challenge with the agent identity).
 
@@ -13,14 +14,12 @@ enum APIError: LocalizedError {
     case invalidURL
     case rejected(Int, String)
     case notEnrolled
-    case notImplemented(String)
 
     var errorDescription: String? {
         switch self {
         case .invalidURL: return "The Ordinode server URL is invalid."
         case let .rejected(status, message): return "Ordinode returned \(status): \(message)"
         case .notEnrolled: return "The agent is not enrolled yet."
-        case let .notImplemented(what): return "Not implemented yet: \(what)"
         }
     }
 
@@ -28,6 +27,9 @@ enum APIError: LocalizedError {
         if case let .rejected(status, _) = self { return status }
         return nil
     }
+
+    /// 409 on enroll: an MDM install ticket whose install the Mac has not confirmed to Ordinode yet.
+    var isRetryLater: Bool { status == 409 }
 }
 
 struct APIClient {
@@ -160,28 +162,6 @@ final class ClientCertificateDelegate: NSObject, URLSessionTaskDelegate {
             return (.performDefaultHandling, nil)
         }
     }
-}
-
-/// The agent key pair and client certificate in the user's login keychain.
-///
-/// TODO(M4): implement and test on macOS 13+:
-///  - createKeyAndCSR: SecKeyCreateRandomKey (kSecAttrKeyTypeECSECPrimeRandom, 256 bits, permanent,
-///    kSecAttrApplicationTag "com.ordinode.agent.key", kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
-///    replacing a previous pending key), then build a DER PKCS#10 CertificationRequest by hand:
-///    SEQUENCE { CertificationRequestInfo { version 0, subject CN=ordinode-agent-request,
-///    SubjectPublicKeyInfo { id-ecPublicKey, prime256v1, SecKeyCopyExternalRepresentation(public) },
-///    [0] {} }, ecdsa-with-SHA256, BIT STRING SecKeyCreateSignature(.ecdsaSignatureMessageX962SHA256) }.
-///    The server ignores the subject and checks the signature.
-///  - storeCertificate: SecCertificateCreateWithData + SecItemAdd(kSecClassCertificate) so that
-///    SecIdentity (key + certificate) can be found; delete the previous certificate and key; persist
-///    the CA certificates (pinned anchors) in Application Support.
-///  - identity: SecItemCopyMatching(kSecClassIdentity, label/tag) -> SecIdentity.
-enum AgentIdentity {
-    static func createKeyAndCSR() throws -> Data { throw APIError.notImplemented("CSR generation (AgentIdentity.createKeyAndCSR)") }
-    static func storeCertificate(_ der: Data, caCertificates: [Data]) throws { throw APIError.notImplemented("certificate storage (AgentIdentity.storeCertificate)") }
-    static func identity() -> SecIdentity? { nil }
-    static func pinnedCACertificates() -> [SecCertificate] { [] }
-    static var isEnrolled: Bool { identity() != nil }
 }
 
 private struct EnrollmentRequest: Encodable {
