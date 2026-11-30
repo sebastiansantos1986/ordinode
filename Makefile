@@ -21,7 +21,7 @@ build-postgres:
 	@mkdir -p bin
 	cp go.mod $(PG_MODFILE)
 	@if [ -f go.sum ]; then cp go.sum bin/go.postgres.sum; else : > bin/go.postgres.sum; fi
-	$(GO) get -modfile=$(PG_MODFILE) github.com/jackc/pgx/v5@$(PGX_VERSION)
+	$(GO) get -modfile=$(PG_MODFILE) github.com/jackc/pgx/v5/stdlib@$(PGX_VERSION)
 	$(GO) build -modfile=$(PG_MODFILE) -tags postgres -trimpath -ldflags "$(LDFLAGS)" -o $(BIN) ./cmd/ordinode
 
 test:

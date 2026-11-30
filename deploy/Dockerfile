@@ -17,7 +17,7 @@ ARG PGX_VERSION=v5.7.2
 ARG VERSION=dev
 
 COPY . .
-RUN go get github.com/jackc/pgx/v5@${PGX_VERSION} \
+RUN go get github.com/jackc/pgx/v5/stdlib@${PGX_VERSION} \
  && go build -trimpath -tags postgres \
       -ldflags "-s -w -X main.version=${VERSION}" \
       -o /out/ordinode ./cmd/ordinode \
