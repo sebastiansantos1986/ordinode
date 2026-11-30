@@ -86,6 +86,19 @@ func (f *fakeGraph) serve(w http.ResponseWriter, r *http.Request) {
 		f.json(w, map[string]any{"value": f.devices[:mid], "@odata.nextLink": f.srv.URL + "/v1.0/deviceManagement/managedDevices?$skiptoken=2"})
 	case p == "/v1.0/deviceManagement/managedDevices" && q.Get("$skiptoken") == "2":
 		f.json(w, map[string]any{"value": f.devices[len(f.devices)/2:]})
+	case strings.HasPrefix(p, "/beta/deviceManagement/managedDevices/") && strings.HasSuffix(p, "/detectedApps"):
+		id := strings.TrimSuffix(strings.TrimPrefix(p, "/beta/deviceManagement/managedDevices/"), "/detectedApps")
+		f.mu.Lock()
+		f.appCalls = append(f.appCalls, id)
+		f.mu.Unlock()
+		if id == "broken" {
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		f.json(w, map[string]any{"value": []any{
+			map[string]any{"displayName": "Zoom", "version": "6.6.6", "publisher": "Zoom"},
+			map[string]any{"displayName": "", "version": "1"},
+		}})
 	case strings.HasPrefix(p, "/v1.0/deviceManagement/managedDevices/") && q.Get("$expand") == "detectedApps":
 		id := strings.TrimPrefix(p, "/v1.0/deviceManagement/managedDevices/")
 		f.mu.Lock()

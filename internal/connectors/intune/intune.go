@@ -90,7 +90,7 @@ type Connector struct {
 	token connectors.TokenCache
 	now   func() time.Time
 
-	devices, kbReports, groupsCap *connectors.Capability
+	devices, kbReports, groupsCap, appsCap *connectors.Capability
 
 	mu       sync.Mutex // guards appCache and groups
 	appCache map[string]appCacheEntry
@@ -160,7 +160,11 @@ func New(cfg Config) (*Connector, error) {
 		devices:   connectors.NewCapability("devices", "Managed devices", "DeviceManagementManagedDevices.Read.All"),
 		kbReports: connectors.NewCapability("kb_reports", "Installed KB reports (Remediation)", "DeviceManagementConfiguration.Read.All"),
 		groupsCap: connectors.NewCapability("groups", "Group membership (for queries on Group)", "GroupMember.Read.All, User.Read.All"),
+		appsCap:   connectors.NewCapability("apps", "Installed apps (discovered)", "DeviceManagementManagedDevices.Read.All"),
 		appCache:  map[string]appCacheEntry{},
+	}
+	if !cfg.IncludeApps {
+		c.appsCap.Finish(core.SourceStateDisabled, "", c.now())
 	}
 	c.groupsCap.Finish(core.SourceStateDisabled, "", c.now())
 	if cfg.KBScriptID == "" {
@@ -260,7 +264,7 @@ func (c *Connector) pages(ctx context.Context, first string, headers http.Header
 
 // Capabilities implements core.SourceConnector (devices, kb_reports, groups).
 func (c *Connector) Capabilities() []core.SourceCapability {
-	return []core.SourceCapability{c.devices.Snapshot(), c.kbReports.Snapshot(), c.groupsCap.Snapshot()}
+	return []core.SourceCapability{c.devices.Snapshot(), c.kbReports.Snapshot(), c.groupsCap.Snapshot(), c.appsCap.Snapshot()}
 }
 
 // ExportState implements core.SourceConnector (per-device app cache keyed
@@ -362,7 +366,10 @@ func (c *Connector) collect(ctx context.Context, full bool, prog *connectors.Pro
 
 	apps := make([][]core.SourceApp, len(devs))
 	fetched := 0
+	var appErrs, appOK, appDevices int
+	var firstAppErr error
 	if c.cfg.IncludeApps {
+		c.appsCap.Begin()
 		c.mu.Lock()
 		toFetch := 0
 		for _, d := range devs {
@@ -398,7 +405,14 @@ func (c *Connector) collect(ctx context.Context, full bool, prog *connectors.Pro
 				if ctx.Err() != nil {
 					return ctx.Err()
 				}
-				// App inventory is best effort; keep the previous list.
+				// App inventory is best effort; keep the previous list,
+				// but report the failure on the apps capability.
+				fmu.Lock()
+				appErrs++
+				if firstAppErr == nil {
+					firstAppErr = err
+				}
+				fmu.Unlock()
 				if ok {
 					apps[i] = cached.Apps
 				}
@@ -408,12 +422,33 @@ func (c *Connector) collect(ctx context.Context, full bool, prog *connectors.Pro
 			c.appCache[d.id] = appCacheEntry{LastSync: d.lastSync, Apps: res}
 			c.mu.Unlock()
 			apps[i] = res
+			fmu.Lock()
+			appOK++
+			fmu.Unlock()
 			return nil
 		})
 		if err != nil {
 			c.devices.Finish(core.SourceStateError, c.scrub(err).Error(), c.now())
+			c.appsCap.Finish(core.SourceStateError, c.scrub(err).Error(), c.now())
 			return nil, err
 		}
+		for _, a := range apps {
+			if a != nil {
+				appDevices++
+			}
+		}
+		c.appsCap.SetCount(appDevices)
+		switch {
+		case appErrs == 0:
+			c.appsCap.Finish(core.SourceStateOK, "", c.now())
+		case appOK == 0 && connectors.StatusOf(firstAppErr) == http.StatusForbidden:
+			c.appsCap.Finish(core.SourceStateNoPermission, c.scrub(firstAppErr).Error(), c.now())
+		case appOK == 0:
+			c.appsCap.Finish(core.SourceStateError, c.scrub(firstAppErr).Error(), c.now())
+		default:
+			c.appsCap.Finish(core.SourceStateOK, fmt.Sprintf("%d of %d devices failed: %s", appErrs, appErrs+appOK, c.scrub(firstAppErr).Error()), c.now())
+		}
+		c.appsCap.SetSyncMode(fmt.Sprintf("apps fetched for %d devices, %d failed", appOK, appErrs))
 	}
 	present := map[string]bool{}
 	for _, d := range devs {
@@ -459,24 +494,44 @@ func (c *Connector) collect(ctx context.Context, full bool, prog *connectors.Pro
 }
 
 func (c *Connector) detectedApps(ctx context.Context, id string) ([]core.SourceApp, error) {
-	var res struct {
-		DetectedApps []struct {
-			DisplayName string `json:"displayName"`
-			Version     string `json:"version"`
-			Publisher   string `json:"publisher"`
-		} `json:"detectedApps"`
+	type app struct {
+		DisplayName string `json:"displayName"`
+		Version     string `json:"version"`
+		Publisher   string `json:"publisher"`
 	}
-	if err := c.graph(ctx, "/deviceManagement/managedDevices/"+url.PathEscape(id)+"?$select=id&$expand=detectedApps", nil, &res); err != nil {
+	conv := func(list []app) []core.SourceApp {
+		out := make([]core.SourceApp, 0, len(list))
+		for _, a := range list {
+			if a.DisplayName == "" {
+				continue
+			}
+			out = append(out, core.SourceApp{Name: a.DisplayName, Version: a.Version, Publisher: a.Publisher})
+		}
+		return out
+	}
+	// The per-device detectedApps navigation is served reliably on beta;
+	// v1.0 $expand often returns nothing for Windows PCs.
+	items, err := c.pages(ctx, c.cfg.GraphBetaURL+"/deviceManagement/managedDevices/"+url.PathEscape(id)+"/detectedApps?$top=999", nil, 20000, nil)
+	if err == nil {
+		list := make([]app, 0, len(items))
+		for _, raw := range items {
+			var a app
+			if json.Unmarshal(raw, &a) == nil {
+				list = append(list, a)
+			}
+		}
+		return conv(list), nil
+	}
+	if st := connectors.StatusOf(err); st == http.StatusForbidden || st == http.StatusTooManyRequests || st == http.StatusUnauthorized {
 		return nil, err
 	}
-	out := make([]core.SourceApp, 0, len(res.DetectedApps))
-	for _, a := range res.DetectedApps {
-		if a.DisplayName == "" {
-			continue
-		}
-		out = append(out, core.SourceApp{Name: a.DisplayName, Version: a.Version, Publisher: a.Publisher})
+	var res struct {
+		DetectedApps []app `json:"detectedApps"`
 	}
-	return out, nil
+	if err2 := c.graph(ctx, "/deviceManagement/managedDevices/"+url.PathEscape(id)+"?$select=id&$expand=detectedApps", nil, &res); err2 != nil {
+		return nil, err
+	}
+	return conv(res.DetectedApps), nil
 }
 
 // fetchKBReports reads the Remediation results (Graph beta only).
