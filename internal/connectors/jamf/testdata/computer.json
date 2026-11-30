@@ -1,0 +1,54 @@
+{
+  "id": 7,
+  "general": {
+    "name": "MAC-7",
+    "lastContactTime": "2026-02-27T08:15:00.123Z",
+    "reportDate": "2026-02-26T08:15:00Z",
+    "lastEnrolledDate": "2025-06-01T12:00:00Z",
+    "remoteManagement": { "managed": true, "managementUsername": "jamfadmin" },
+    "extensionAttributes": [
+      { "definitionId": "3", "name": "Team", "values": ["Finance"] }
+    ]
+  },
+  "hardware": {
+    "serialNumber": "c02xyz-123",
+    "model": "MacBook Pro (14-inch, 2023)",
+    "modelIdentifier": "Mac15,3",
+    "processorType": "Apple M3 Pro",
+    "processorArchitecture": "arm64",
+    "extensionAttributes": [
+      { "definitionId": "9", "name": "Last Reboot", "value": "2026-02-20" }
+    ]
+  },
+  "operatingSystem": {
+    "name": "macOS",
+    "version": "26.1",
+    "build": "25B78",
+    "fileVault2Status": "NOT_ENCRYPTED",
+    "extensionAttributes": []
+  },
+  "diskEncryption": {
+    "bootPartitionEncryptionDetails": { "partitionFileVault2State": "ENCRYPTED" },
+    "personalRecoveryKey": "PERSONAL-RECOVERY-KEY-1234"
+  },
+  "security": {
+    "sipStatus": "ENABLED",
+    "gatekeeperStatus": "DISABLED",
+    "firewallEnabled": true
+  },
+  "userAndLocation": {
+    "username": "ann",
+    "realname": "Ann Example",
+    "email": "Ann@Example.com"
+  },
+  "applications": [
+    { "name": "Slack.app", "version": "4.47.59", "bundleId": "com.tinyspeck.slackmacgap" },
+    { "name": "Zoom.APP", "version": "6.6.6", "bundleId": "us.zoom.xos" },
+    { "name": "", "version": "1" }
+  ],
+  "extensionAttributes": [
+    { "definitionId": "12", "name": "Java Versions", "values": ["17.0.12 (Eclipse Temurin)", "21.0.4 (Oracle)", ""] },
+    { "definitionId": "13", "name": "team", "values": [] },
+    { "definitionId": "14", "values": ["no name"] }
+  ]
+}
