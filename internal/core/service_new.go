@@ -28,6 +28,16 @@ func NewServices(deps Deps) (*Services, error) {
 		appleProfileIdentifier: deps.AppleEnrollmentProfileIdentifier,
 		unenrollTimeout:        deps.UnenrollTimeout,
 		reenrollWindow:         deps.ReenrollWindow,
+
+		passwordIterations: deps.PasswordIterations,
+		sessionLifetime:    deps.SessionLifetime,
+		sessionIdle:        deps.SessionIdleTimeout,
+	}
+	if b.sessionLifetime <= 0 {
+		b.sessionLifetime = DefaultSessionLifetime
+	}
+	if b.sessionIdle <= 0 {
+		b.sessionIdle = DefaultSessionIdleTimeout
 	}
 	if b.appleProfileIdentifier == "" {
 		b.appleProfileIdentifier = DefaultAppleEnrollmentProfileIdentifier
@@ -68,6 +78,7 @@ func NewServices(deps Deps) (*Services, error) {
 		Profiles:    &profileService{b},
 		Audit:       &auditService{b},
 		APITokens:   &apiTokenService{b},
+		Users:       &userService{base: b},
 	}, nil
 }
 
@@ -85,6 +96,10 @@ type base struct {
 	appleProfileIdentifier string
 	unenrollTimeout        time.Duration
 	reenrollWindow         time.Duration
+
+	passwordIterations int
+	sessionLifetime    time.Duration
+	sessionIdle        time.Duration
 }
 
 // now returns the current UTC time truncated to microseconds (the precision

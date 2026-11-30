@@ -151,6 +151,41 @@ type Store interface {
 	// TouchAPIToken sets LastUsedAt = at.
 	TouchAPIToken(ctx context.Context, id string, at time.Time) error
 
+	// --- Console users ---
+
+	// CreateUser: ErrConflict on duplicate ID or Username (usernames are
+	// compared case-insensitively).
+	CreateUser(ctx context.Context, u *User) error
+	GetUser(ctx context.Context, id string) (*User, error)
+	// GetUserByUsername looks up case-insensitively.
+	GetUserByUsername(ctx context.Context, username string) (*User, error)
+	// ListUsers orders by Username ascending, then ID.
+	ListUsers(ctx context.Context, p Page) ([]User, error)
+	// CountUsers returns the number of users (disabled ones included).
+	CountUsers(ctx context.Context) (int, error)
+	// UpdateUser replaces DisplayName, Role, PasswordHash, Disabled,
+	// LastLoginAt, FailedAttempts, LockedUntil and PasswordChangedAt.
+	// Username and CreatedAt are immutable.
+	UpdateUser(ctx context.Context, u *User) error
+	// DeleteUser removes the user and all of its sessions.
+	DeleteUser(ctx context.Context, id string) error
+
+	// --- Console sessions ---
+
+	// CreateSession: ErrConflict on duplicate ID, ErrNotFound if the user
+	// does not exist.
+	CreateSession(ctx context.Context, s *Session) error
+	GetSession(ctx context.Context, id string) (*Session, error)
+	// TouchSession sets LastSeenAt = at.
+	TouchSession(ctx context.Context, id string, at time.Time) error
+	DeleteSession(ctx context.Context, id string) error
+	// DeleteUserSessions deletes every session of userID and returns how
+	// many were deleted (0 and no error if none or the user is unknown).
+	DeleteUserSessions(ctx context.Context, userID string) (int, error)
+	// DeleteExpiredSessions deletes sessions with ExpiresAt <= expiredAt or
+	// LastSeenAt <= idleBefore and returns how many were deleted.
+	DeleteExpiredSessions(ctx context.Context, expiredAt, idleBefore time.Time) (int, error)
+
 	// --- Lifecycle ---
 
 	Ping(ctx context.Context) error

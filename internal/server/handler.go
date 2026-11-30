@@ -11,7 +11,9 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/netip"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/sebastiansantos1986/ordinode/internal/api"
@@ -131,7 +133,8 @@ func buildHandler(a app) (http.Handler, error) {
 	// Admin API.
 	apiSrv, err := api.New(api.Config{
 		Services: a.svcs, BootstrapToken: cfg.AdminToken, ServerURL: cfg.ServerURL,
-		Log: a.log.With("component", "api"),
+		Log:      a.log.With("component", "api"),
+		ClientIP: clientIPFunc(certs),
 		Info: api.Info{Version: a.version, APNsTopic: a.topic, PushConfigured: a.topic != "",
 			Platforms: []core.Platform{core.PlatformMacOS, core.PlatformWindows}},
 	})
@@ -160,6 +163,38 @@ func buildHandler(a app) (http.Handler, error) {
 	// certs.Middleware strips the proxy secret header and, for requests that
 	// fail the proxy check, the client-cert header (no-op in TLS mode).
 	return logRequests(a.log, recoverPanics(a.log, certs.Middleware(mux))), nil
+}
+
+// clientIPFunc returns api.Config.ClientIP: behind the trusted reverse
+// proxy (header mode, request proved by the proxy secret) the client is the
+// last X-Forwarded-For entry, which the proxy appends; otherwise "" (the API
+// then uses RemoteAddr). Client-supplied X-Forwarded-For on direct
+// connections is never trusted.
+func clientIPFunc(certs identity.Extractor) func(*http.Request) string {
+	return func(r *http.Request) string {
+		if !certs.FromTrustedProxy(r) {
+			return ""
+		}
+		return lastForwardedFor(r.Header.Values("X-Forwarded-For"))
+	}
+}
+
+// lastForwardedFor returns the last valid IP of the X-Forwarded-For header
+// values ("" if none).
+func lastForwardedFor(values []string) string {
+	parts := strings.Split(strings.Join(values, ","), ",")
+	for i := len(parts) - 1; i >= 0; i-- {
+		p := strings.TrimSpace(parts[i])
+		if p == "" {
+			continue
+		}
+		ip, err := netip.ParseAddr(p)
+		if err != nil {
+			return ""
+		}
+		return ip.Unmap().String()
+	}
+	return ""
 }
 
 // pathAPIHealth is an unauthenticated JSON readiness probe.

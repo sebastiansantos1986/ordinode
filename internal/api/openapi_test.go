@@ -39,6 +39,10 @@ func TestOpenAPISpecValid(t *testing.T) {
 		"/enrollment-tokens":                     {"get", "post"}, "/enrollment-tokens/{id}": {"delete", "get"},
 		"/api-tokens": {"get", "post"}, "/api-tokens/{id}": {"delete"}, "/audit": {"get"},
 		"/health": {"get"}, "/openapi.json": {"get"},
+		"/auth/login": {"post"}, "/auth/logout": {"post"}, "/auth/me": {"get"},
+		"/auth/password": {"post"}, "/auth/setup": {"get", "post"},
+		"/users": {"get", "post"}, "/users/{id}": {"delete", "get", "patch"},
+		"/users/{id}/password": {"post"},
 	}
 	for p, methods := range want {
 		ops, ok := doc.Paths[p]
@@ -102,7 +106,7 @@ func TestOpenAPIMatchesRoutes(t *testing.T) {
 			url := "/api/v1" + strings.NewReplacer("{id}", "x1", "{device_id}", "d1").Replace(p)
 			method := strings.ToUpper(m)
 			var body any
-			if method == http.MethodPost || method == http.MethodPut {
+			if method == http.MethodPost || method == http.MethodPut || method == http.MethodPatch {
 				body = "{}"
 			}
 			w := h.do(method, url, body)

@@ -3,7 +3,7 @@
   "info": {
     "title": "MDM admin API",
     "version": "1",
-    "description": "Admin REST API. All endpoints except /health and /openapi.json require `Authorization: Bearer <token>` (bootstrap admin token or an API token). Lists accept limit (default 50, max 500) and offset and return {items, next_offset}; next_offset is null when there are no more items. Errors are {\"error\":{\"code\",\"message\"}}. Audit actors: api:bootstrap for the bootstrap token, api:token:<token id> for API tokens. Managing API tokens (/api-tokens) requires the bootstrap token (403 forbidden otherwise). Profile payloads are limited to 1 MiB (413)."
+    "description": "Admin REST API. All endpoints except /health, /openapi.json, POST /auth/login, POST /auth/logout and GET /auth/setup require authentication: `Authorization: Bearer <token>` (the bootstrap admin token or an API token; use these for scripts) or the console session cookie `__Host-ordinode_session` set by POST /auth/login. A bearer header takes precedence over the cookie. Cookie-authenticated requests other than GET/HEAD/OPTIONS must send `X-Requested-With: ordinode` and an Origin (or Referer) equal to the server's own origin (403 otherwise). Roles: console users with role viewer may only make GET requests (plus POST /auth/password and /auth/logout for their own account); admins may do everything. API tokens and console users (/api-tokens, /users) can be managed with the bootstrap token or by admin users only (403 forbidden for API tokens and viewers). Lists accept limit (default 50, max 500) and offset and return {items, next_offset}; next_offset is null when there are no more items. Errors are {\"error\":{\"code\",\"message\"}}. Audit actors: api:bootstrap for the bootstrap token, api:token:<token id> for API tokens, user:<user id> for console users. Profile payloads are limited to 1 MiB (413)."
   },
   "servers": [
     {
@@ -13,6 +13,9 @@
   "security": [
     {
       "bearer": []
+    },
+    {
+      "session": []
     }
   ],
   "paths": {
@@ -1527,7 +1530,7 @@
     "/api-tokens": {
       "get": {
         "operationId": "listAPITokens",
-        "summary": "List API tokens (bootstrap token only)",
+        "summary": "List API tokens (bootstrap token or admin user)",
         "tags": [
           "api-tokens"
         ],
@@ -1584,7 +1587,7 @@
       },
       "post": {
         "operationId": "createAPIToken",
-        "summary": "Create an API token (bootstrap token only; secret shown once)",
+        "summary": "Create an API token (bootstrap token or admin user; secret shown once)",
         "tags": [
           "api-tokens"
         ],
@@ -1657,7 +1660,7 @@
       ],
       "delete": {
         "operationId": "revokeAPIToken",
-        "summary": "Revoke an API token (bootstrap token only)",
+        "summary": "Revoke an API token (bootstrap token or admin user)",
         "tags": [
           "api-tokens"
         ],
@@ -1784,6 +1787,600 @@
           }
         ]
       }
+    },
+    "/auth/login": {
+      "post": {
+        "operationId": "login",
+        "summary": "Sign in with username and password (no auth)",
+        "tags": [
+          "auth"
+        ],
+        "security": [],
+        "description": "On success sets the session cookie __Host-ordinode_session (Secure, HttpOnly, SameSite=Strict, Path=/). Rate-limited per client IP (10 per minute); 5 consecutive failures lock the account (429). A request whose Origin is another site is refused (403).",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "username": {
+                    "type": "string"
+                  },
+                  "password": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "username",
+                  "password"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UserResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/LoginFailed"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMedia"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "501": {
+            "$ref": "#/components/responses/NotImplemented"
+          }
+        }
+      }
+    },
+    "/auth/logout": {
+      "post": {
+        "operationId": "logout",
+        "summary": "Sign out (ends the cookie's session and clears the cookie)",
+        "tags": [
+          "auth"
+        ],
+        "security": [],
+        "description": "With a session cookie the CSRF headers are required. Without a cookie this is a no-op.",
+        "responses": {
+          "204": {
+            "description": "Signed out"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        }
+      }
+    },
+    "/auth/me": {
+      "get": {
+        "operationId": "me",
+        "summary": "The caller (session user or bearer token)",
+        "tags": [
+          "auth"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Me"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          }
+        }
+      }
+    },
+    "/auth/password": {
+      "post": {
+        "operationId": "changeOwnPassword",
+        "summary": "Change the signed-in user's password",
+        "tags": [
+          "auth"
+        ],
+        "description": "Session only (bearer tokens: 403). Revokes every session of the user and sets a new session cookie for this browser. A wrong current password is 400 and counts towards the lockout.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "current_password": {
+                    "type": "string"
+                  },
+                  "new_password": {
+                    "type": "string",
+                    "minLength": 12,
+                    "maxLength": 256
+                  }
+                },
+                "required": [
+                  "current_password",
+                  "new_password"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UserResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMedia"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          }
+        }
+      }
+    },
+    "/auth/setup": {
+      "get": {
+        "operationId": "setupStatus",
+        "summary": "Whether the first admin account still has to be created (no auth)",
+        "tags": [
+          "auth"
+        ],
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "needs_setup"
+                  ],
+                  "properties": {
+                    "needs_setup": {
+                      "type": "boolean",
+                      "description": "true only while no console user exists"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "operationId": "setup",
+        "summary": "Create the first admin account (bootstrap token only, only while no user exists)",
+        "tags": [
+          "auth"
+        ],
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "username": {
+                    "type": "string"
+                  },
+                  "password": {
+                    "type": "string",
+                    "minLength": 12,
+                    "maxLength": 256
+                  },
+                  "display_name": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "username",
+                  "password"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Created",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UserResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMedia"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          }
+        }
+      }
+    },
+    "/users": {
+      "get": {
+        "operationId": "listUsers",
+        "summary": "List console users (bootstrap token or admin user)",
+        "tags": [
+          "users"
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/limit"
+          },
+          {
+            "$ref": "#/components/parameters/offset"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Users",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "items",
+                    "next_offset"
+                  ],
+                  "properties": {
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/User"
+                      }
+                    },
+                    "next_offset": {
+                      "type": [
+                        "integer",
+                        "null"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          }
+        }
+      },
+      "post": {
+        "operationId": "createUser",
+        "summary": "Create a console user with an initial password (bootstrap token or admin user)",
+        "tags": [
+          "users"
+        ],
+        "description": "role defaults to viewer. The password must be 12-256 characters and must not equal the username.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "username": {
+                    "type": "string"
+                  },
+                  "display_name": {
+                    "type": "string"
+                  },
+                  "role": {
+                    "$ref": "#/components/schemas/Role"
+                  },
+                  "password": {
+                    "type": "string",
+                    "minLength": 12,
+                    "maxLength": 256
+                  }
+                },
+                "required": [
+                  "username",
+                  "password"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Created",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/User"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMedia"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          }
+        }
+      }
+    },
+    "/users/{id}": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/id"
+        }
+      ],
+      "get": {
+        "operationId": "getUser",
+        "summary": "Get a console user (bootstrap token or admin user)",
+        "tags": [
+          "users"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/User"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          }
+        }
+      },
+      "patch": {
+        "operationId": "updateUser",
+        "summary": "Change role, display name and/or disabled state",
+        "tags": [
+          "users"
+        ],
+        "description": "Disabling revokes the user's sessions. You cannot disable yourself, and the last enabled admin cannot be demoted or disabled (409).",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "display_name": {
+                    "type": "string"
+                  },
+                  "role": {
+                    "$ref": "#/components/schemas/Role"
+                  },
+                  "disabled": {
+                    "type": "boolean"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/User"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMedia"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          }
+        }
+      },
+      "delete": {
+        "operationId": "deleteUser",
+        "summary": "Delete a console user and their sessions",
+        "tags": [
+          "users"
+        ],
+        "description": "You cannot delete yourself or the last enabled admin (409).",
+        "responses": {
+          "204": {
+            "description": "Deleted"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          }
+        }
+      }
+    },
+    "/users/{id}/password": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/id"
+        }
+      ],
+      "post": {
+        "operationId": "resetUserPassword",
+        "summary": "Reset a user's password (revokes their sessions, clears a lockout)",
+        "tags": [
+          "users"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "password": {
+                    "type": "string",
+                    "minLength": 12,
+                    "maxLength": 256
+                  }
+                },
+                "required": [
+                  "password"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": {
+            "description": "Password set"
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMedia"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          }
+        }
+      }
     }
   },
   "components": {
@@ -1791,6 +2388,12 @@
       "bearer": {
         "type": "http",
         "scheme": "bearer"
+      },
+      "session": {
+        "type": "apiKey",
+        "in": "cookie",
+        "name": "__Host-ordinode_session",
+        "description": "Console session (Secure, HttpOnly, SameSite=Strict). 12 h absolute lifetime, 2 h idle timeout. State-changing requests also need X-Requested-With: ordinode and a same-origin Origin."
       }
     },
     "parameters": {
@@ -1848,7 +2451,7 @@
         }
       },
       "Unauthorized": {
-        "description": "Missing or invalid bearer token",
+        "description": "Missing or invalid bearer token or session",
         "content": {
           "application/json": {
             "schema": {
@@ -1918,7 +2521,35 @@
         }
       },
       "Forbidden": {
-        "description": "Not allowed for this caller (API token management requires the bootstrap token)",
+        "description": "Not allowed for this caller: API token or user management by an API token or a viewer, a write by a viewer, or a failed cross-site check on a cookie-authenticated request",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "TooManyRequests": {
+        "description": "Too many sign-in attempts (per client IP), or the account is temporarily locked. See Retry-After (seconds).",
+        "headers": {
+          "Retry-After": {
+            "schema": {
+              "type": "integer"
+            },
+            "description": "Seconds to wait"
+          }
+        },
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "LoginFailed": {
+        "description": "Sign-in failed. Every failure (unknown user, wrong password, disabled user) gets the same body with the message \"invalid username or password\".",
         "content": {
           "application/json": {
             "schema": {
@@ -2031,11 +2662,36 @@
           },
           "actor": {
             "type": "string",
-            "description": "Audit actor of the caller: api:bootstrap or api:token:<id>"
+            "description": "Audit actor of the caller: api:bootstrap, api:token:<id> or user:<id>"
           },
           "can_manage_api_tokens": {
             "type": "boolean",
-            "description": "True only for the bootstrap token"
+            "description": "True for the bootstrap token and admin users"
+          },
+          "auth_kind": {
+            "type": "string",
+            "enum": [
+              "session",
+              "bootstrap",
+              "api_token"
+            ]
+          },
+          "role": {
+            "$ref": "#/components/schemas/Role"
+          },
+          "user": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/User"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "can_manage_users": {
+            "type": "boolean",
+            "description": "True for the bootstrap token and admin users"
           }
         }
       },
@@ -2786,6 +3442,105 @@
             "additionalProperties": {
               "type": "string"
             }
+          }
+        }
+      },
+      "Role": {
+        "type": "string",
+        "enum": [
+          "admin",
+          "viewer"
+        ]
+      },
+      "User": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "username": {
+            "type": "string",
+            "description": "Lowercase, 3-64 characters of [a-z0-9._@-]; unique case-insensitively; immutable"
+          },
+          "display_name": {
+            "type": "string"
+          },
+          "role": {
+            "$ref": "#/components/schemas/Role"
+          },
+          "disabled": {
+            "type": "boolean"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "last_login_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "failed_attempts": {
+            "type": "integer",
+            "description": "Consecutive failed sign-ins"
+          },
+          "locked_until": {
+            "type": "string",
+            "format": "date-time",
+            "description": "Sign-in refused until then (5 failures lock 15 min, doubling per further failure up to 24 h)"
+          },
+          "password_changed_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "UserResponse": {
+        "type": "object",
+        "required": [
+          "user"
+        ],
+        "properties": {
+          "user": {
+            "$ref": "#/components/schemas/User"
+          }
+        }
+      },
+      "Me": {
+        "type": "object",
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "session",
+              "bootstrap",
+              "api_token"
+            ]
+          },
+          "actor": {
+            "type": "string"
+          },
+          "role": {
+            "$ref": "#/components/schemas/Role"
+          },
+          "user": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/User"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "session_expires_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "can_manage_api_tokens": {
+            "type": "boolean"
+          },
+          "can_manage_users": {
+            "type": "boolean"
           }
         }
       }

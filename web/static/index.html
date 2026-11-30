@@ -14,18 +14,64 @@
 
 <div id="login" class="login" hidden>
   <main class="login-main">
-    <form id="login-form" class="login-card" novalidate>
+    <form id="login-form" class="login-card" novalidate hidden>
+      <div class="login-brand">
+        <svg class="logo" width="40" height="40" viewBox="0 0 28 28" aria-hidden="true" focusable="false"><rect width="28" height="28" rx="7" fill="#6172F3"></rect><path d="M9 9.5h10M9 9.5 14 19M19 9.5 14 19" stroke="#FFFFFF" stroke-width="1.6" stroke-opacity=".7"></path><circle cx="9" cy="9.5" r="2.6" fill="#FFFFFF"></circle><circle cx="19" cy="9.5" r="2.6" fill="#FFFFFF"></circle><circle cx="14" cy="19" r="2.6" fill="#FFFFFF"></circle></svg>
+      </div>
+      <h1 class="login-title">Ordinode Console</h1>
+      <p class="login-sub">Sign in with your Ordinode account.</p>
+      <label class="field">Username
+        <input id="login-username" type="text" name="username" autocomplete="username" autocapitalize="none" spellcheck="false" required maxlength="64" aria-describedby="login-error">
+      </label>
+      <label class="field">Password
+        <input id="login-password" type="password" name="password" autocomplete="current-password" required maxlength="256" aria-describedby="login-error">
+      </label>
+      <p id="login-error" class="form-error" role="alert"></p>
+      <button type="submit" class="btn btn-primary btn-block">Sign in</button>
+      <p class="login-alt"><button type="button" class="link-btn" id="use-token">Sign in with an API token instead</button></p>
+    </form>
+
+    <form id="token-form" class="login-card" novalidate hidden>
       <div class="login-brand">
         <svg class="logo" width="40" height="40" viewBox="0 0 28 28" aria-hidden="true" focusable="false"><rect width="28" height="28" rx="7" fill="#6172F3"></rect><path d="M9 9.5h10M9 9.5 14 19M19 9.5 14 19" stroke="#FFFFFF" stroke-width="1.6" stroke-opacity=".7"></path><circle cx="9" cy="9.5" r="2.6" fill="#FFFFFF"></circle><circle cx="19" cy="9.5" r="2.6" fill="#FFFFFF"></circle><circle cx="14" cy="19" r="2.6" fill="#FFFFFF"></circle></svg>
       </div>
       <h1 class="login-title">Ordinode Console</h1>
       <p class="login-sub">Sign in with an admin API token. It is kept only in this browser tab and cleared when you close it.</p>
       <label class="field">API token
-        <input id="login-token" type="password" name="token" autocomplete="off" spellcheck="false" required aria-describedby="login-error login-hint">
+        <input id="login-token" type="password" name="token" autocomplete="off" spellcheck="false" required aria-describedby="token-error token-hint">
       </label>
-      <p id="login-error" class="form-error" role="alert"></p>
+      <p id="token-error" class="form-error" role="alert"></p>
       <button type="submit" class="btn btn-primary btn-block">Sign in</button>
-      <p id="login-hint" class="muted small">Use the bootstrap token from <code>MDM_ADMIN_TOKEN</code>, or an API token created under Settings › API tokens.</p>
+      <p id="token-hint" class="muted small">Use the bootstrap token from <code>MDM_ADMIN_TOKEN</code>, or an API token created under Settings › API tokens.</p>
+      <p class="login-alt"><button type="button" class="link-btn" id="use-password">Sign in with a username and password instead</button></p>
+    </form>
+
+    <form id="setup-form" class="login-card" novalidate hidden>
+      <div class="login-brand">
+        <svg class="logo" width="40" height="40" viewBox="0 0 28 28" aria-hidden="true" focusable="false"><rect width="28" height="28" rx="7" fill="#6172F3"></rect><path d="M9 9.5h10M9 9.5 14 19M19 9.5 14 19" stroke="#FFFFFF" stroke-width="1.6" stroke-opacity=".7"></path><circle cx="9" cy="9.5" r="2.6" fill="#FFFFFF"></circle><circle cx="19" cy="9.5" r="2.6" fill="#FFFFFF"></circle><circle cx="14" cy="19" r="2.6" fill="#FFFFFF"></circle></svg>
+      </div>
+      <h1 class="login-title">Create the first admin account</h1>
+      <p class="login-sub">No console users exist yet. Confirm with the bootstrap token from <code>MDM_ADMIN_TOKEN</code> once, then choose the admin&#8217;s sign-in details.</p>
+      <label class="field">Bootstrap token
+        <input id="setup-token" type="password" name="bootstrap" autocomplete="off" spellcheck="false" required aria-describedby="setup-error">
+      </label>
+      <label class="field">Username
+        <input id="setup-username" type="text" name="username" autocomplete="username" autocapitalize="none" spellcheck="false" required minlength="3" maxlength="64" aria-describedby="setup-username-hint setup-error">
+        <span class="field-hint" id="setup-username-hint">3–64 characters: a–z, 0–9 and . _ @ -</span>
+      </label>
+      <label class="field">Display name
+        <input id="setup-display" type="text" name="display_name" autocomplete="name" maxlength="200">
+      </label>
+      <label class="field">Password
+        <input id="setup-password" type="password" name="password" autocomplete="new-password" required minlength="12" maxlength="256" aria-describedby="setup-password-hint setup-error">
+        <span class="field-hint" id="setup-password-hint">At least 12 characters, not the username</span>
+      </label>
+      <label class="field">Confirm password
+        <input id="setup-confirm" type="password" name="confirm" autocomplete="new-password" required maxlength="256" aria-describedby="setup-error">
+      </label>
+      <p id="setup-error" class="form-error" role="alert"></p>
+      <button type="submit" class="btn btn-primary btn-block">Create admin account</button>
+      <p class="login-alt"><button type="button" class="link-btn" id="setup-use-token">Sign in with an API token instead</button></p>
     </form>
   </main>
 </div>
@@ -43,13 +89,7 @@
       <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true" focusable="false"><circle cx="11" cy="11" r="7"></circle><path d="m20 20-3.5-3.5"></path></svg>
       <input id="global-search" type="search" aria-label="Search computers" placeholder="Search computers, serial numbers" autocomplete="off" spellcheck="false">
     </form>
-    <div class="topbar-right">
-      <span class="user-chip" id="user-chip" title="Signed in as">
-        <span class="avatar" id="user-avatar" aria-hidden="true">?</span>
-        <span class="user-name" id="user-name"></span>
-      </span>
-      <button type="button" id="signout" class="btn-topbar">Sign out</button>
-    </div>
+    <div class="topbar-right" id="user-slot"></div>
   </header>
   <div class="frame">
     <nav class="sidebar" id="sidebar" aria-label="Main">
@@ -79,6 +119,7 @@
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#A4BCFD" stroke-width="2" stroke-linecap="round" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="3"></circle><path d="M12 2v3M12 19v3M2 12h3M19 12h3M5 5l2 2M17 17l2 2M5 19l2-2M17 7l2-2"></path></svg>
           Settings
         </div>
+        <a class="nav-link" href="#/settings/users" data-section="users">Users</a>
         <a class="nav-link" href="#/settings" data-section="settings">API tokens</a>
       </div>
     </nav>

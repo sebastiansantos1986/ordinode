@@ -12,7 +12,10 @@
   var BASE = location.pathname.replace(/\/ui(\/.*)?$/, '/');
   var API = BASE + 'api/v1';
 
-  var state = { info: null, route: 0, restoreFocus: null, flash: null };
+  // auth: null (signed out), 'session' (username/password, cookie) or
+  // 'token' (API token kept in sessionStorage for this tab).
+  var state = { info: null, route: 0, restoreFocus: null, flash: null, auth: null, loginPanel: 'password' };
+  var READ_ONLY_TIP = 'Viewers have read-only access';
 
   // ---------------------------------------------------------------------
   // DOM helpers
@@ -212,9 +215,15 @@
     return s ? '?' + s : '';
   }
 
-  function api(method, path, body, token) {
+  // api calls /api/v1. The console session travels in an HttpOnly cookie
+  // (credentials: 'same-origin'); in API-token mode the token from this tab
+  // is sent as a bearer header. Every request carries the CSRF header the
+  // server requires for cookie-authenticated writes. token: use this bearer
+  // token instead of the stored one. quiet: a 401 does not sign out (sign-in
+  // and setup calls handle their own errors).
+  function api(method, path, body, token, quiet) {
     var t = token || sessionStorage.getItem(TOKEN_KEY);
-    var opts = { method: method, headers: { 'Accept': 'application/json' }, cache: 'no-store', credentials: 'omit' };
+    var opts = { method: method, headers: { 'Accept': 'application/json', 'X-Requested-With': 'ordinode' }, cache: 'no-store', credentials: 'same-origin' };
     if (t) opts.headers.Authorization = 'Bearer ' + t;
     if (body !== undefined) {
       opts.headers['Content-Type'] = 'application/json';
@@ -229,7 +238,9 @@
         if (!res.ok) {
           var e = data && data.error ? data.error : {};
           var err = new ApiError(res.status, e.code || '', e.message || ('Request failed (HTTP ' + res.status + ')'));
-          if (res.status === 401 && !token) signOut('Your token is invalid or has expired. Sign in again.');
+          if (res.status === 401 && !token && !quiet && state.auth) {
+            signOut(state.auth === 'token' ? 'Your token is invalid or has expired. Sign in again.' : 'Your session has ended. Sign in again.');
+          }
           throw err;
         }
         return data;
@@ -281,19 +292,50 @@
   // ---------------------------------------------------------------------
   // Auth / shell
 
+  // signOut forgets the local credentials and shows the sign-in screen.
+  // The server session (if any) is ended by signOutClicked.
   function signOut(message) {
     sessionStorage.removeItem(TOKEN_KEY);
     state.info = null;
+    state.auth = null;
+    if (openMenuClose) openMenuClose(false);
+    clear(document.getElementById('user-slot'));
+    document.getElementById('toast').hidden = true;
     showLogin(message || '');
   }
 
+  function signOutClicked() {
+    var wasSession = state.auth === 'session';
+    var done = function () { signOut(''); };
+    if (!wasSession) { done(); return; }
+    api('POST', '/auth/logout', undefined, null, true).then(done, done);
+  }
+
+  // showLogin shows the sign-in screen: the first-admin setup while no
+  // console user exists, otherwise the username/password form (or the API
+  // token form when chosen).
   function showLogin(message) {
     document.getElementById('shell').hidden = true;
     document.getElementById('login').hidden = false;
     document.title = 'Sign in · ' + PRODUCT;
-    document.getElementById('login-error').textContent = message || '';
-    var input = document.getElementById('login-token');
-    input.value = '';
+    showPanel(state.loginPanel, message);
+    api('GET', '/auth/setup', undefined, null, true).then(function (st) {
+      if (st && st.needs_setup && !state.auth && state.loginPanel !== 'token') showPanel('setup', message);
+    }, function () {});
+  }
+
+  var PANELS = { password: ['login-form', 'login-username', 'login-error'], token: ['token-form', 'login-token', 'token-error'], setup: ['setup-form', 'setup-token', 'setup-error'] };
+
+  function showPanel(name, message) {
+    Object.keys(PANELS).forEach(function (k) {
+      var form = document.getElementById(PANELS[k][0]);
+      form.hidden = k !== name;
+      if (k !== name) form.reset();
+    });
+    var p = PANELS[name];
+    document.getElementById(p[2]).textContent = message || '';
+    if (name === 'setup') document.title = 'Create the first admin account · ' + PRODUCT;
+    var input = document.getElementById(p[1]);
     input.focus();
   }
 
@@ -306,44 +348,167 @@
     var a = String(actor || '');
     var m = /^api:token:(.+)$/.exec(a);
     if (m) return 'API token ' + short(m[1]);
+    m = /^user:(.+)$/.exec(a);
+    if (m) {
+      var me = state.info && state.info.user;
+      if (me && me.id === m[1]) return me.display_name || me.username;
+      return state.userNames && state.userNames[m[1]] ? state.userNames[m[1]] : 'User ' + short(m[1]);
+    }
     if (/^device:/.test(a)) return 'Computer (automatic)';
     return a.replace(/^api:/, '') || 'unknown';
   }
 
+  function roleLabel(r) { return r === 'admin' ? 'Admin' : r === 'viewer' ? 'Viewer' : (r || '—'); }
+
+  // isViewer: the signed-in console user may only read.
+  function isViewer() { return !!(state.info && state.info.role === 'viewer'); }
+
+  // applyRole disables every write control ([data-write]) below root for
+  // viewers, with a tooltip. The server enforces the same rule (403).
+  function applyRole(root) {
+    if (!isViewer() || !root) return;
+    root.querySelectorAll('[data-write]').forEach(function (el) {
+      el.setAttribute('title', READ_ONLY_TIP);
+      el.setAttribute('aria-disabled', 'true');
+      if (el.tagName === 'A') {
+        el.removeAttribute('href');
+        el.setAttribute('role', 'link');
+      } else {
+        el.disabled = true;
+      }
+      // A "+ New" toggle's form card is of no use to a viewer.
+      var card = el.getAttribute('aria-controls') ? document.getElementById(el.getAttribute('aria-controls')) : null;
+      if (card && card.tagName === 'SECTION') card.hidden = true;
+    });
+  }
+
   function updateUserChip() {
     var info = state.info || {};
-    var label = actorLabel(info.actor);
-    document.getElementById('user-name').textContent = label;
-    var initials = /^API token/.test(label) ? 'AT' : label.replace(/[^A-Za-z0-9]/g, '').slice(0, 2) || '?';
-    document.getElementById('user-avatar').textContent = initials;
-    document.getElementById('user-chip').setAttribute('title', 'Signed in as ' + (info.actor || 'unknown'));
+    var slot = clear(document.getElementById('user-slot'));
+    var u = info.user || null;
+    var label = u ? (u.display_name || u.username) : actorLabel(info.actor);
+    var initials = u ? label.split(/\s+/).map(function (w) { return w.charAt(0); }).join('').replace(/[^A-Za-z0-9]/g, '').slice(0, 2)
+      : (/^API token/.test(label) ? 'AT' : label.replace(/[^A-Za-z0-9]/g, '').slice(0, 2));
+    var who = u ? u.username + ' · ' + roleLabel(u.role) : (info.actor || 'unknown');
+    var mb = menuButton([h('span', { class: 'avatar', 'aria-hidden': 'true', text: initials || '?' }),
+      h('span', { class: 'user-name', text: label }), h('span', { class: 'user-caret', 'aria-hidden': 'true', text: '▾' })],
+    'user-chip', function () {
+      var list = [{ note: 'Signed in as ' + who }];
+      if (u) list.push({ label: 'Change password', onSelect: function () { location.hash = '#/account'; } });
+      else list.push({ label: 'Account', onSelect: function () { location.hash = '#/account'; } });
+      list.push({ label: 'Sign out', onSelect: signOutClicked });
+      return list;
+    }, { right: true, 'aria-label': 'Account menu: ' + label, title: 'Signed in as ' + who, id: 'user-menu' });
+    slot.append(mb);
+  }
+
+  // enter shows the console after a successful sign-in.
+  function enter(auth) {
+    state.auth = auth;
+    state.info = null;
+    state.loginPanel = auth === 'token' ? 'token' : 'password';
+    showShell();
+    if (!location.hash || location.hash === '#' || location.hash === '#/') location.hash = '#/dashboard';
+    else render();
+  }
+
+  function loginMessage(e) {
+    if (e.status === 401) return 'Invalid username or password.';
+    if (e.status === 429) return 'Too many sign-in attempts. Wait a few minutes and try again.';
+    return errMsg(e);
   }
 
   function setupLogin() {
+    // Username / password.
     var form = document.getElementById('login-form');
     form.addEventListener('submit', function (ev) {
       ev.preventDefault();
-      var input = document.getElementById('login-token');
+      var user = document.getElementById('login-username');
+      var pw = document.getElementById('login-password');
       var errEl = document.getElementById('login-error');
-      var token = input.value.trim();
-      if (!token) { errEl.textContent = 'Paste an API token.'; input.focus(); return; }
+      if (!user.value.trim()) { errEl.textContent = 'Enter your username.'; user.focus(); return; }
+      if (!pw.value) { errEl.textContent = 'Enter your password.'; pw.focus(); return; }
       var btn = form.querySelector('button[type="submit"]');
       btn.disabled = true;
       errEl.textContent = '';
-      api('GET', '/info', undefined, token).then(function (info) {
+      api('POST', '/auth/login', { username: user.value.trim(), password: pw.value }, null, true).then(function () {
+        pw.value = '';
+        enter('session');
+      }, function (e) {
+        errEl.textContent = loginMessage(e);
+        pw.value = '';
+        pw.focus();
+      }).then(function () { btn.disabled = false; });
+    });
+
+    // API token.
+    var tform = document.getElementById('token-form');
+    tform.addEventListener('submit', function (ev) {
+      ev.preventDefault();
+      var input = document.getElementById('login-token');
+      var errEl = document.getElementById('token-error');
+      var token = input.value.trim();
+      if (!token) { errEl.textContent = 'Paste an API token.'; input.focus(); return; }
+      var btn = tform.querySelector('button[type="submit"]');
+      btn.disabled = true;
+      errEl.textContent = '';
+      api('GET', '/info', undefined, token, true).then(function () {
         sessionStorage.setItem(TOKEN_KEY, token);
-        state.info = info;
         input.value = '';
-        showShell();
-        updateUserChip();
-        if (!location.hash || location.hash === '#' || location.hash === '#/') location.hash = '#/dashboard';
-        else render();
+        enter('token');
       }, function (e) {
         errEl.textContent = e.status === 401 ? 'That token was not accepted.' : errMsg(e);
         input.focus();
       }).then(function () { btn.disabled = false; });
     });
-    document.getElementById('signout').addEventListener('click', function () { signOut(''); });
+
+    // First-admin setup.
+    var sform = document.getElementById('setup-form');
+    sform.addEventListener('submit', function (ev) {
+      ev.preventDefault();
+      var tok = document.getElementById('setup-token');
+      var user = document.getElementById('setup-username');
+      var disp = document.getElementById('setup-display');
+      var pw = document.getElementById('setup-password');
+      var pw2 = document.getElementById('setup-confirm');
+      var errEl = document.getElementById('setup-error');
+      var username = user.value.trim().toLowerCase();
+      var bad = function (msg, el) { errEl.textContent = msg; el.focus(); };
+      if (!tok.value.trim()) return bad('Paste the bootstrap token (MDM_ADMIN_TOKEN).', tok);
+      if (!USERNAME_RE.test(username)) return bad('The username must be 3–64 characters: a–z, 0–9 and . _ @ -', user);
+      var pwErr = passwordProblem(pw.value, username);
+      if (pwErr) return bad(pwErr, pw);
+      if (pw.value !== pw2.value) return bad('The passwords do not match.', pw2);
+      var btn = sform.querySelector('button[type="submit"]');
+      btn.disabled = true;
+      errEl.textContent = '';
+      var creds = { username: username, password: pw.value };
+      api('POST', '/auth/setup', { username: username, password: pw.value, display_name: disp.value.trim() }, tok.value.trim(), true).then(function () {
+        tok.value = '';
+        return api('POST', '/auth/login', creds, null, true).then(function () {
+          toast('Admin account created');
+          enter('session');
+        });
+      }, function (e) {
+        if (e.status === 409) { state.loginPanel = 'password'; showPanel('password', 'The first admin account already exists. Sign in instead.'); return; }
+        errEl.textContent = e.status === 401 ? 'That bootstrap token was not accepted.' : e.status === 403 ? 'Use the bootstrap token from MDM_ADMIN_TOKEN, not an API token.' : errMsg(e);
+      }).then(function () { btn.disabled = false; pw.value = ''; pw2.value = ''; });
+    });
+
+    document.getElementById('use-token').addEventListener('click', function () { state.loginPanel = 'token'; showPanel('token'); });
+    document.getElementById('setup-use-token').addEventListener('click', function () { state.loginPanel = 'token'; showPanel('token'); });
+    document.getElementById('use-password').addEventListener('click', function () { state.loginPanel = 'password'; showLogin(''); });
+  }
+
+  var USERNAME_RE = /^[a-z0-9._@-]{3,64}$/;
+
+  // passwordProblem mirrors the server's policy (core.ValidatePassword).
+  function passwordProblem(pw, username) {
+    var n = Array.from(pw).length;
+    if (n < 12) return 'The password must be at least 12 characters.';
+    if (n > 256) return 'The password must be at most 256 characters.';
+    if (username && pw.trim().toLowerCase() === username.trim().toLowerCase()) return 'The password must not be the username.';
+    return '';
   }
 
   function setNav(open) {
@@ -413,7 +578,9 @@
     [/^\/commands$/, viewCommands, 'commands'],
     [/^\/enrollment$/, viewEnrollment, 'enrollment'],
     [/^\/audit$/, viewAudit, 'audit'],
-    [/^\/settings$/, viewSettings, 'settings']
+    [/^\/settings$/, viewSettings, 'settings'],
+    [/^\/settings\/users$/, viewUsers, 'users'],
+    [/^\/account$/, viewAccount, 'account']
   ];
 
   function currentPath() {
@@ -431,10 +598,9 @@
   }
 
   function render() {
-    if (!sessionStorage.getItem(TOKEN_KEY)) { showLogin(''); return; }
+    if (!state.auth) { showLogin(''); return; }
     showShell();
-    if (!state.info) loadInfo().catch(function () {});
-    else updateUserChip();
+    if (state.info) updateUserChip();
     var cur = currentPath();
     var match = null, view = null, section = '';
     for (var i = 0; i < routes.length; i++) {
@@ -462,6 +628,7 @@
         clear(main);
         if (state.flash) { add(main, state.flash); state.flash = null; }
         for (var j = 0; j < arguments.length; j++) add(main, arguments[j]);
+        applyRole(main);
         var h1 = main.querySelector('h1');
         if (h1) {
           h1.setAttribute('tabindex', '-1');
@@ -480,7 +647,10 @@
       focus: true,
       reload: function () { if (ctx.alive()) { ctx.focus = false; view.apply(null, [ctx].concat(match.slice(1).map(decodeURIComponent))); } }
     };
-    Promise.resolve().then(function () {
+    // The caller's role is known before a view renders (viewers get
+    // read-only controls).
+    loadInfo().then(function () {
+      if (!ctx.alive()) return null;
       return view.apply(null, [ctx].concat(match.slice(1).map(decodeURIComponent)));
     }).catch(function (e) {
       if (!ctx.alive() || (e && e.status === 401)) return;
@@ -516,8 +686,9 @@
     };
   }
 
+  // actionButton runs a state-changing action (disabled for viewers).
   function actionButton(label, cls, fn, props) {
-    var b = button(label, null, cls, props);
+    var b = button(label, null, cls, Object.assign({ 'data-write': true }, props || {}));
     b.addEventListener('click', busy(b, fn));
     return b;
   }
@@ -855,7 +1026,7 @@
           { label: 'Wipe computers', danger: true, onSelect: function () { massConfirm('wipe'); } },
           { label: 'Unenroll', onSelect: function () { massConfirm('unenroll'); } }
         ];
-      }, { disabled: true, 'aria-label': 'Mass actions for selected computers' });
+      }, { disabled: true, 'aria-label': 'Mass actions for selected computers', 'data-write': true });
       var actionBtn = actionMenu.button;
 
       var shownTo = offset + list.length;
@@ -934,7 +1105,7 @@
       function updateSel() {
         var n = selectedDevices().length;
         selCount.textContent = n + ' selected';
-        actionBtn.disabled = n === 0;
+        actionBtn.disabled = n === 0 || isViewer();
         actionBtn.classList.toggle('btn-active', n > 0);
         checkAll.checked = n > 0 && n === list.length;
         checkAll.indeterminate = n > 0 && n < list.length;
@@ -1273,7 +1444,7 @@
         });
         assignSlot.append(h('div', { class: 'actions' }, field('Profile', s), save, button('Cancel', function () { clear(assignSlot); assignBtn.focus(); }, 'btn-small')));
         s.focus();
-      }, 'btn-small');
+      }, 'btn-small', { 'data-write': true });
       var rows = assignments.map(function (a) {
         var p = profileById[a.profile_id];
         var color = a.status === 'installed' ? 'green' : a.status === 'failed' ? 'red' : 'orange';
@@ -1312,7 +1483,7 @@
           confirmLabel: 'Restart',
           onConfirm: function () { return deviceAction(d, 'restart').then(done('Restart queued')); }
         });
-      }, '', { disabled: !enrolled }),
+      }, '', { disabled: !enrolled, 'data-write': true }),
       // Remote lock is macOS only: Windows has no lock command in this version.
       isMac ? button('Lock computer', function () {
         openConfirm(confirmSlot, {
@@ -1321,7 +1492,7 @@
           confirmLabel: 'Lock', pin: true, message: true,
           onConfirm: function (v) { return deviceAction(d, 'lock', { pin: v.pin, message: v.message || undefined }).then(done('Lock queued')); }
         });
-      }, '', { disabled: !enrolled }) : button('Lock computer', null, '', {
+      }, '', { disabled: !enrolled, 'data-write': true }) : button('Lock computer', null, '', {
         disabled: true, title: 'Remote lock is not supported for Windows computers in this version.', 'aria-describedby': 'winlock-note'
       }),
       button('Wipe computer', function () {
@@ -1334,7 +1505,7 @@
           typeToConfirm: isMac ? name : 'ERASE',
           onConfirm: function (v) { return deviceAction(d, 'wipe', isMac ? { pin: v.pin } : undefined).then(done('Wipe queued')); }
         });
-      }, 'btn-danger-outline', { disabled: !enrolled }),
+      }, 'btn-danger-outline', { disabled: !enrolled, 'data-write': true }),
       button(isMac ? 'Remove MDM profile' : 'Unenroll computer', function () {
         openConfirm(confirmSlot, {
           title: (isMac ? 'Remove the MDM profile from ' : 'Unenroll ') + name + '?',
@@ -1343,7 +1514,7 @@
           confirmLabel: isMac ? 'Remove MDM profile' : 'Unenroll',
           onConfirm: function () { return api('POST', '/devices/' + enc(d.id) + '/unenroll').then(done('Unenroll requested')); }
         });
-      }, '', { disabled: d.status === 'unenrolled' || d.status === 'unenrolling' }),
+      }, '', { disabled: d.status === 'unenrolled' || d.status === 'unenrolling', 'data-write': true }),
       button('Allow re-enrollment', function () {
         openConfirm(confirmSlot, {
           title: 'Allow re-enrollment of ' + name + '?',
@@ -1357,7 +1528,7 @@
             });
           }
         });
-      }, '', { disabled: d.status === 'unenrolled' }),
+      }, '', { disabled: d.status === 'unenrolled', 'data-write': true }),
       button('Delete computer record', function () {
         openConfirm(confirmSlot, {
           title: 'Delete the record of ' + name + '?',
@@ -1365,7 +1536,7 @@
           confirmLabel: 'Delete record', danger: true,
           onConfirm: function () { return api('DELETE', '/devices/' + enc(d.id)).then(function () { toast('Computer record deleted'); location.hash = '#/devices'; }); }
         });
-      }, 'btn-danger-outline')
+      }, 'btn-danger-outline', { 'data-write': true })
     ];
     var notice = !enrolled ? h('p', { class: 'notice', text: d.status === 'pending'
       ? 'This computer is still enrolling; commands can be sent once enrollment completes.'
@@ -1473,6 +1644,8 @@
     var pin = o.pin ? h('input', { type: 'text', inputmode: 'numeric', autocomplete: 'off', placeholder: '000000', maxlength: '6', pattern: '[0-9]{6}', class: 'pin-input', required: true }) : null;
     var msg = o.message ? h('input', { type: 'text', maxlength: '200', placeholder: 'Optional, shown on the lock screen' }) : null;
     var typed = o.typeToConfirm ? h('input', { type: 'text', autocomplete: 'off', spellcheck: 'false', placeholder: String(o.typeToConfirm) }) : null;
+    var pw = o.password ? h('input', { type: 'password', autocomplete: 'new-password', maxlength: '256', required: true }) : null;
+    var pw2 = o.password ? h('input', { type: 'password', autocomplete: 'new-password', maxlength: '256', required: true }) : null;
     var prev = document.activeElement;
     function close() { clear(slot); if (prev && prev.focus && document.contains(prev)) prev.focus(); }
     var ok = button(o.confirmLabel, null, o.danger ? 'btn-danger' : 'btn-primary');
@@ -1484,6 +1657,12 @@
         if (!/^[0-9]{6}$/.test(v.pin)) { errEl.textContent = 'Enter a 6-digit PIN.'; pin.focus(); return null; }
       }
       if (msg) v.message = msg.value.trim();
+      if (pw) {
+        var problem = passwordProblem(pw.value, o.passwordUser || '');
+        if (problem) { errEl.textContent = problem; pw.focus(); return null; }
+        if (pw.value !== pw2.value) { errEl.textContent = 'The passwords do not match.'; pw2.focus(); return null; }
+        v.password = pw.value;
+      }
       if (typed && typed.value.trim() !== String(o.typeToConfirm).trim()) { errEl.textContent = 'Type ' + o.typeToConfirm + ' to confirm.'; typed.focus(); return null; }
       return o.onConfirm(v).then(function () { clear(slot); }, function (e) { errEl.textContent = errMsg(e); });
     }));
@@ -1493,11 +1672,13 @@
       pin ? field(o.pinLabel || 'PIN (6 digits)', pin) : null,
       msg ? field('Lock screen message', msg) : null,
       typed ? field('Type ' + o.typeToConfirm + ' to confirm', typed) : null,
+      pw ? field('New password', pw, 'At least 12 characters') : null,
+      pw ? field('Confirm new password', pw2) : null,
       errEl,
       h('div', { class: 'form-actions' }, ok, button('Cancel', close)));
     panel.addEventListener('keydown', function (ev) { if (ev.key === 'Escape') { ev.preventDefault(); close(); } });
     slot.append(panel);
-    (pin || typed || ok).focus();
+    (pin || typed || pw || ok).focus();
     panel.scrollIntoView({ block: 'nearest' });
   }
 
@@ -1510,7 +1691,7 @@
         { label: 'macOS profile (.mobileconfig)', onSelect: function () { location.hash = '#/profiles/new/macos'; } },
         { label: 'Windows profile (CSP settings)', onSelect: function () { location.hash = '#/profiles/new/windows'; } }
       ];
-    }, { right: true, 'aria-label': 'New configuration profile' });
+    }, { right: true, 'aria-label': 'New configuration profile', 'data-write': true });
   }
 
   function viewProfiles(ctx) {
@@ -1602,7 +1783,7 @@
     ctx.mount(
       crumbs([['Computers'], ['Configuration profiles', '#/profiles'], [p.name]]),
       pageHead(p.name, platformLabel(p.platform) + ' configuration profile', [
-        h('a', { class: 'btn', href: '#/profiles/' + enc(p.id) + '/edit' }, 'Edit'),
+        h('a', { class: 'btn', href: '#/profiles/' + enc(p.id) + '/edit', 'data-write': true }, 'Edit'),
         actionButton('Delete', 'btn-danger-outline', function () {
           if (!window.confirm('Delete "' + p.name + '"? It is removed from ' + plural(assignments.length, 'assigned computer') + '.')) return null;
           return api('DELETE', '/profiles/' + enc(p.id)).then(function () { toast('Profile deleted'); location.hash = '#/profiles'; });
@@ -1696,7 +1877,7 @@
     }
 
     var back = isNew ? '#/profiles' : '#/profiles/' + enc(p.id);
-    var submit = h('button', { type: 'submit', class: 'btn btn-primary' }, isNew ? 'Create profile' : 'Save changes');
+    var submit = h('button', { type: 'submit', class: 'btn btn-primary', 'data-write': true }, isNew ? 'Create profile' : 'Save changes');
     var form = h('form', { class: 'form card', novalidate: true, 'aria-label': 'Profile' },
       h('h2', { text: 'General' }),
       h('div', { class: 'form-row' }, field('Name', name), field('Description', desc)),
@@ -1807,12 +1988,12 @@
   }
 
   // newToggle makes the "+ New" header button that shows a form card.
-  function newToggle(card, focusEl) {
-    var b = button('+ New', function () {
+  function newToggle(card, focusEl, label) {
+    var b = button(label || '+ New', function () {
       card.hidden = !card.hidden;
       b.setAttribute('aria-expanded', card.hidden ? 'false' : 'true');
       if (!card.hidden) { card.scrollIntoView({ block: 'nearest' }); focusEl.focus(); }
-    }, 'btn-primary', { 'aria-expanded': card.hidden ? 'false' : 'true', 'aria-controls': card.id });
+    }, 'btn-primary', { 'aria-expanded': card.hidden ? 'false' : 'true', 'aria-controls': card.id, 'data-write': true });
     return b;
   }
 
@@ -1830,7 +2011,7 @@
       var plat = select([['macos', 'macOS'], ['windows', 'Windows'], ['', 'Any platform']], 'macos');
       var uses = h('input', { type: 'number', min: '0', step: '1', value: '1', inputmode: 'numeric' });
       var days = h('input', { type: 'number', min: '0', step: '1', value: '7', inputmode: 'numeric' });
-      var submit = h('button', { type: 'submit', class: 'btn btn-primary' }, 'Create invitation');
+      var submit = h('button', { type: 'submit', class: 'btn btn-primary', 'data-write': true }, 'Create invitation');
       var form = h('form', { class: 'form', novalidate: true },
         h('div', { class: 'form-row' }, field('Description', desc), field('Platform', plat)),
         h('div', { class: 'form-row' }, field('Maximum computers', uses, '0 = unlimited'), field('Expires after (days)', days, '0 = never')),
@@ -2020,8 +2201,8 @@
 
       if (!info.can_manage_api_tokens) {
         ctx.mount(crumb, pageHead('API tokens', 'Admin credentials for automation and other admins'),
-          h('p', { class: 'notice', text: 'API tokens can only be created, listed and revoked when signed in with the bootstrap admin token (MDM_ADMIN_TOKEN). ' +
-            'You are signed in with an API token.' }),
+          h('p', { class: 'notice', text: 'API tokens can only be created, listed and revoked by admin users or with the bootstrap admin token (MDM_ADMIN_TOKEN). ' +
+            (info.auth_kind === 'session' ? 'Your account has the viewer role.' : 'You are signed in with an API token.') }),
           infoCard);
         return;
       }
@@ -2030,7 +2211,7 @@
       var errEl = h('p', { class: 'form-error', role: 'alert' });
       var name = h('input', { type: 'text', required: true, maxlength: '100', placeholder: 'e.g. ci-automation' });
       var days = h('input', { type: 'number', min: '1', max: '365', step: '1', value: '90', inputmode: 'numeric' });
-      var submit = h('button', { type: 'submit', class: 'btn btn-primary' }, 'Create API token');
+      var submit = h('button', { type: 'submit', class: 'btn btn-primary', 'data-write': true }, 'Create API token');
       var form = h('form', { class: 'form', novalidate: true },
         h('div', { class: 'form-row' }, field('Name', name), field('Expires after (days)', days, '1 to 365 days; API tokens always expire')), errEl,
         h('div', { class: 'form-actions' }, submit, button('Cancel', function () { formCard.hidden = true; newBtn.setAttribute('aria-expanded', 'false'); newBtn.focus(); })));
@@ -2083,7 +2264,7 @@
                 });
               }, { 'aria-label': 'Revoke ' + t.name }) : null));
           }), 'No API tokens yet. Use + New to create one.'),
-          h('p', { class: 'card-note', text: 'API tokens can use every admin endpoint except API token management. In the audit log they appear as api:token:<id>.' })));
+          h('p', { class: 'card-note', text: 'API tokens are for scripts and automation. They can use every admin endpoint except API token and user management. In the audit log they appear as api:token:<id>.' })));
       }
       renderTokens(tokens);
 
@@ -2093,15 +2274,197 @@
   }
 
   // ---------------------------------------------------------------------
+  // Settings › Users
+
+  function userStatus(u) {
+    if (u.disabled) return ['Disabled', 'gray', null];
+    var lock = parseTime(u.locked_until);
+    if (lock !== null && lock > Date.now()) return ['Locked', 'orange', 'Too many failed sign-ins; locked until ' + fmtTime(u.locked_until) + '. Resetting the password unlocks it.'];
+    return ['Active', 'green', null];
+  }
+
+  function viewUsers(ctx) {
+    var info = state.info || {};
+    var crumb = crumbs([['Settings'], ['Users']]);
+    if (!info.can_manage_users) {
+      ctx.mount(crumb, pageHead('Users', 'People who sign in to Ordinode Console'),
+        h('p', { class: 'notice', text: 'Only admins can see and manage console users.' }));
+      return null;
+    }
+    return get('/users', { limit: 500 }).then(function (data) {
+      var list = items(data);
+      var me = info.user || null;
+      state.userNames = state.userNames || {};
+      list.forEach(function (u) { state.userNames[u.id] = u.display_name || u.username; });
+
+      var confirmSlot = h('div', { 'aria-live': 'polite' });
+      var errEl = h('p', { class: 'form-error', role: 'alert' });
+      var uname = h('input', { type: 'text', required: true, maxlength: '64', autocomplete: 'off', autocapitalize: 'none', spellcheck: 'false', placeholder: 'e.g. jane.doe' });
+      var dname = h('input', { type: 'text', maxlength: '200', autocomplete: 'off', placeholder: 'e.g. Jane Doe' });
+      var role = select([['viewer', 'Viewer (read-only)'], ['admin', 'Admin']], 'viewer');
+      var pw = h('input', { type: 'password', required: true, maxlength: '256', autocomplete: 'new-password' });
+      var pw2 = h('input', { type: 'password', required: true, maxlength: '256', autocomplete: 'new-password' });
+      var submit = h('button', { type: 'submit', class: 'btn btn-primary', 'data-write': true }, 'Create user');
+      var form = h('form', { class: 'form', novalidate: true },
+        h('div', { class: 'form-row' }, field('Username', uname, '3–64 characters: a–z, 0–9 and . _ @ -'), field('Display name', dname), field('Role', role)),
+        h('div', { class: 'form-row' }, field('Initial password', pw, 'At least 12 characters; share it securely'), field('Confirm password', pw2)),
+        errEl,
+        h('div', { class: 'form-actions' }, submit, button('Cancel', function () { formCard.hidden = true; newBtn.setAttribute('aria-expanded', 'false'); newBtn.focus(); })));
+      var formCard = h('section', { class: 'card', id: 'new-user-card', 'aria-labelledby': 'new-user', hidden: true },
+        h('h2', { id: 'new-user', text: 'New user' }), form);
+      var newBtn = newToggle(formCard, uname, '+ New user');
+      form.addEventListener('submit', function (ev) {
+        ev.preventDefault();
+        if (submit.disabled) return;
+        errEl.textContent = '';
+        var u = uname.value.trim().toLowerCase();
+        if (!USERNAME_RE.test(u)) { errEl.textContent = 'The username must be 3–64 characters: a–z, 0–9 and . _ @ -'; uname.focus(); return; }
+        var problem = passwordProblem(pw.value, u);
+        if (problem) { errEl.textContent = problem; pw.focus(); return; }
+        if (pw.value !== pw2.value) { errEl.textContent = 'The passwords do not match.'; pw2.focus(); return; }
+        submit.disabled = true;
+        api('POST', '/users', { username: u, display_name: dname.value.trim(), role: role.value, password: pw.value }).then(function (nu) {
+          toast('User ' + ((nu && nu.username) || u) + ' created');
+          form.reset();
+          formCard.hidden = true;
+          newBtn.setAttribute('aria-expanded', 'false');
+          ctx.reload();
+        }, function (e) { errEl.textContent = e.status === 409 ? 'That username is taken.' : errMsg(e); })
+          .then(function () { submit.disabled = false; pw.value = ''; pw2.value = ''; });
+      });
+
+      function after(msg) { return function () { toast(msg); ctx.reload(); }; }
+      function actionsFor(u) {
+        var self = me && me.id === u.id;
+        var name = u.display_name || u.username;
+        var selfTip = 'You cannot do this to your own account';
+        return menuButton('Actions ▾', 'btn-small', function () {
+          var newRole = u.role === 'admin' ? 'viewer' : 'admin';
+          return [
+            { label: newRole === 'admin' ? 'Change role to admin' : 'Change role to viewer', onSelect: function () {
+              openConfirm(confirmSlot, {
+                title: 'Make ' + name + ' ' + (newRole === 'admin' ? 'an admin' : 'a viewer') + '?',
+                body: newRole === 'admin' ? 'Admins can change everything, including users and API tokens.' : 'Viewers can see everything but cannot change anything.',
+                confirmLabel: 'Change role',
+                onConfirm: function () { return api('PATCH', '/users/' + enc(u.id), { role: newRole }).then(after('Role changed')); }
+              });
+            } },
+            { label: 'Reset password…', onSelect: function () {
+              openConfirm(confirmSlot, {
+                title: 'Reset the password of ' + name + '?',
+                body: 'Signs ' + name + ' out everywhere and clears a sign-in lockout. Share the new password securely.',
+                confirmLabel: 'Reset password', password: true, passwordUser: u.username,
+                onConfirm: function (v) { return api('POST', '/users/' + enc(u.id) + '/password', { password: v.password }).then(after('Password reset')); }
+              });
+            } },
+            u.disabled ? { label: 'Enable', onSelect: function () {
+              openConfirm(confirmSlot, {
+                title: 'Enable ' + name + '?', body: name + ' can sign in again.', confirmLabel: 'Enable',
+                onConfirm: function () { return api('PATCH', '/users/' + enc(u.id), { disabled: false }).then(after('User enabled')); }
+              });
+            } } : { label: 'Disable', disabled: self, title: self ? selfTip : null, onSelect: function () {
+              openConfirm(confirmSlot, {
+                title: 'Disable ' + name + '?', body: name + ' is signed out everywhere and cannot sign in until enabled again.', confirmLabel: 'Disable', danger: true,
+                onConfirm: function () { return api('PATCH', '/users/' + enc(u.id), { disabled: true }).then(after('User disabled')); }
+              });
+            } },
+            { label: 'Delete', danger: true, disabled: self, title: self ? selfTip : null, onSelect: function () {
+              openConfirm(confirmSlot, {
+                title: 'Delete ' + name + '?', body: 'Removes the account and signs it out. Its entries in the audit log are kept. This cannot be undone.',
+                confirmLabel: 'Delete user', danger: true, typeToConfirm: u.username,
+                onConfirm: function () { return api('DELETE', '/users/' + enc(u.id)).then(after('User deleted')); }
+              });
+            } }
+          ];
+        }, { right: true, 'aria-label': 'Actions for ' + u.username, 'data-write': true });
+      }
+
+      var rows = list.map(function (u) {
+        var st = userStatus(u);
+        var self = me && me.id === u.id;
+        return h('tr', null,
+          h('td', null, h('span', { class: 'st mono', text: u.username }), self ? h('span', { class: 'muted small', text: ' (you)' }) : null),
+          h('td', { text: u.display_name || '—' }),
+          h('td', null, pill(roleLabel(u.role), u.role === 'admin' ? 'blue' : 'gray')),
+          h('td', null, h('span', { title: st[2] || null }, pill(st[0], st[1]))),
+          h('td', null, timeEl(u.last_login_at, true)),
+          h('td', { class: 'right' }, actionsFor(u)));
+      });
+      var tbl = tableCard('Users', table('tbl-min-720', 'Console users', ['Username', 'Name', 'Role', 'Status', 'Last sign-in', srOnly('Actions')], rows, 'No users yet. Use + New user to add one.'),
+        h('p', { class: 'card-note', text: 'Admins can change everything; viewers can only look. Five failed sign-ins in a row lock an account for 15 minutes (longer after further failures). Scripts should use API tokens instead of user accounts.' }));
+      ctx.mount(crumb, pageHead('Users', 'People who sign in to Ordinode Console', [newBtn]), formCard, confirmSlot, tbl);
+    });
+  }
+
+  // ---------------------------------------------------------------------
+  // Account (change password)
+
+  function viewAccount(ctx) {
+    var info = state.info || {};
+    var u = info.user;
+    var crumb = crumbs([['Account']]);
+    if (!u) {
+      ctx.mount(crumb, pageHead('Account', 'How you are signed in'),
+        h('p', { class: 'notice', text: 'You are signed in with ' + actorLabel(info.actor) + '. API tokens have no password; sign in with a user account to change one.' }));
+      return null;
+    }
+    var errEl = h('p', { class: 'form-error', role: 'alert' });
+    var cur = h('input', { type: 'password', required: true, maxlength: '256', autocomplete: 'current-password' });
+    var pw = h('input', { type: 'password', required: true, maxlength: '256', autocomplete: 'new-password' });
+    var pw2 = h('input', { type: 'password', required: true, maxlength: '256', autocomplete: 'new-password' });
+    var submit = h('button', { type: 'submit', class: 'btn btn-primary' }, 'Change password');
+    var form = h('form', { class: 'form', novalidate: true },
+      field('Current password', cur),
+      field('New password', pw, 'At least 12 characters, not your username'),
+      field('Confirm new password', pw2),
+      errEl,
+      h('div', { class: 'form-actions' }, submit));
+    form.addEventListener('submit', function (ev) {
+      ev.preventDefault();
+      if (submit.disabled) return;
+      errEl.textContent = '';
+      if (!cur.value) { errEl.textContent = 'Enter your current password.'; cur.focus(); return; }
+      var problem = passwordProblem(pw.value, u.username);
+      if (problem) { errEl.textContent = problem; pw.focus(); return; }
+      if (pw.value !== pw2.value) { errEl.textContent = 'The new passwords do not match.'; pw2.focus(); return; }
+      submit.disabled = true;
+      api('POST', '/auth/password', { current_password: cur.value, new_password: pw.value }).then(function (res) {
+        if (res && res.user) state.info.user = res.user;
+        form.reset();
+        toast('Password changed. Your other sessions were signed out.');
+        ctx.reload();
+      }, function (e) {
+        errEl.textContent = e.status === 429 ? 'Too many failed attempts. Wait a few minutes and try again.' : errMsg(e);
+        cur.focus();
+      }).then(function () { submit.disabled = false; });
+    });
+    ctx.mount(crumb, pageHead('Account', 'Your Ordinode Console account'),
+      h('div', { class: 'grid-2' },
+        h('section', { class: 'card', 'aria-labelledby': 'acct' }, h('h2', { id: 'acct', text: 'Profile' }),
+          kvGrid([
+            ['Username', u.username, 'mono'],
+            ['Display name', u.display_name || '—'],
+            ['Role', roleLabel(u.role)],
+            ['Last sign-in', fmtTime(u.last_login_at)],
+            ['Password changed', fmtTime(u.password_changed_at)]
+          ], 'kv-1')),
+        h('section', { class: 'card', 'aria-labelledby': 'chpw' }, h('h2', { id: 'chpw', text: 'Change password' }), form)));
+    return null;
+  }
+
+  // ---------------------------------------------------------------------
   // Boot
 
   function boot() {
     setupLogin();
     setupShell();
-    window.addEventListener('hashchange', render);
-    if (!sessionStorage.getItem(TOKEN_KEY)) { showLogin(''); return; }
-    if (!location.hash || location.hash === '#' || location.hash === '#/') location.replace('#/dashboard');
-    render();
+    window.addEventListener('hashchange', function () { if (state.auth) render(); });
+    if (sessionStorage.getItem(TOKEN_KEY)) { enter('token'); return; }
+    // A console session cookie (HttpOnly) may still be valid.
+    api('GET', '/auth/me', undefined, null, true).then(function (me) {
+      if (me && me.kind === 'session') enter('session');
+      else showLogin('');
+    }, function () { showLogin(''); });
   }
 
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot);

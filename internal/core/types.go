@@ -628,12 +628,15 @@ type InstalledProfile struct {
 //	profile.created profile.updated profile.deleted profile.assigned profile.unassigned
 //	enrollment_token.created enrollment_token.revoked
 //	api_token.created api_token.revoked
+//	user.created user.updated user.disabled user.enabled user.deleted
+//	user.login user.login_failed user.locked user.logout
+//	user.password_changed user.password_reset
 type AuditEvent struct {
 	ID         string            `json:"id"`
 	Time       time.Time         `json:"time"`
 	Actor      string            `json:"actor"` // see ActorFromContext
 	Action     string            `json:"action"`
-	TargetType string            `json:"target_type"` // "device","command","profile","enrollment_token","api_token"
+	TargetType string            `json:"target_type"` // "device","command","profile","enrollment_token","api_token","user"
 	TargetID   string            `json:"target_id"`
 	Details    map[string]string `json:"details,omitempty"`
 }
@@ -658,4 +661,74 @@ type APIToken struct {
 	RevokedAt  *time.Time `json:"revoked_at,omitempty"`
 	LastUsedAt *time.Time `json:"last_used_at,omitempty"`
 	CreatedAt  time.Time  `json:"created_at"`
+}
+
+// ---------------------------------------------------------------------------
+// Console users & sessions
+
+// Role is the permission level of a console user.
+//
+//	admin   everything (API token management included)
+//	viewer  read-only: GET requests only, except changing their own
+//	        password and signing out
+type Role string
+
+const (
+	RoleAdmin  Role = "admin"
+	RoleViewer Role = "viewer"
+)
+
+// Valid reports whether r is a known role.
+func (r Role) Valid() bool { return r == RoleAdmin || r == RoleViewer }
+
+// User is a person who signs in to the admin console with a username and
+// password. Usernames are unique case-insensitively; services store them
+// lowercased (NormalizeUsername) and Username is immutable.
+type User struct {
+	ID          string `json:"id"`
+	Username    string `json:"username"`
+	DisplayName string `json:"display_name"`
+	Role        Role   `json:"role"`
+	// PasswordHash is "pbkdf2-sha256$<iterations>$<b64 salt>$<b64 key>"
+	// (HashPassword). Never exposed.
+	PasswordHash string     `json:"-"`
+	Disabled     bool       `json:"disabled"`
+	CreatedAt    time.Time  `json:"created_at"`
+	LastLoginAt  *time.Time `json:"last_login_at,omitempty"`
+	// FailedAttempts counts consecutive failed sign-ins (reset on success).
+	FailedAttempts int `json:"failed_attempts"`
+	// LockedUntil: sign-in is refused until this time (lockout).
+	LockedUntil       *time.Time `json:"locked_until,omitempty"`
+	PasswordChangedAt time.Time  `json:"password_changed_at"`
+}
+
+// CreateUserInput is the input to UserService.Create / CreateFirstAdmin.
+type CreateUserInput struct {
+	Username    string `json:"username"`
+	DisplayName string `json:"display_name"`
+	Role        Role   `json:"role"`
+	Password    string `json:"password"`
+}
+
+// UpdateUserInput changes the non-nil fields of a user.
+type UpdateUserInput struct {
+	DisplayName *string `json:"display_name,omitempty"`
+	Role        *Role   `json:"role,omitempty"`
+	Disabled    *bool   `json:"disabled,omitempty"`
+}
+
+// Session is a signed-in console session. The browser holds a random
+// 32-byte token (core.RandomSecret) in a cookie; the store only keeps
+// ID = HashSecret(token), so a database leak does not leak sessions.
+//
+// A session is valid while now < ExpiresAt (absolute lifetime, fixed at
+// creation) and now < LastSeenAt + idle timeout (sliding).
+type Session struct {
+	ID         string    `json:"-"`
+	UserID     string    `json:"user_id"`
+	CreatedAt  time.Time `json:"created_at"`
+	ExpiresAt  time.Time `json:"expires_at"`
+	LastSeenAt time.Time `json:"last_seen_at"`
+	IP         string    `json:"ip,omitempty"`
+	UserAgent  string    `json:"user_agent,omitempty"`
 }

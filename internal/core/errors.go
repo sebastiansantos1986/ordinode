@@ -3,6 +3,7 @@ package core
 import (
 	"errors"
 	"fmt"
+	"time"
 )
 
 // Sentinel errors. Implementations wrap them with context using
@@ -36,3 +37,20 @@ var (
 	// never return it for implemented functionality.
 	ErrNotImplemented = errors.ErrUnsupported
 )
+
+// ErrLocked: a console account is temporarily locked after too many failed
+// sign-ins. errors.Is(ErrLocked, ErrUnauthorized) is true. UserService
+// returns it wrapped in a *LockedError carrying the unlock time.
+var ErrLocked = fmt.Errorf("%w: account temporarily locked after too many failed sign-ins", ErrUnauthorized)
+
+// LockedError reports a locked account and when it unlocks.
+type LockedError struct {
+	Until time.Time
+}
+
+func (e *LockedError) Error() string {
+	return ErrLocked.Error() + " until " + e.Until.UTC().Format(time.RFC3339)
+}
+
+// Unwrap makes errors.Is(err, ErrLocked) and errors.Is(err, ErrUnauthorized) work.
+func (e *LockedError) Unwrap() error { return ErrLocked }

@@ -83,7 +83,14 @@ Key decisions
   approved it (`ReenrollApprover.AllowReenroll`, one-shot, `Deps.ReenrollWindow`
   default 24h; API `POST /api/v1/devices/{id}/allow-reenroll`).
 * **Single replica**: OMA-DM session state and the Apple NotNow marker live
-  in process memory, so this version must run as exactly one instance.
+  in process memory, so this version must run as exactly one instance. (The
+  sign-in rate limiter and the per-user lock that serializes lockout
+  counting are in memory too; console sessions themselves are in the store.)
+* **Admin credentials**: people sign in to the console with a username and
+  password (`core.User`, roles `admin` / `viewer`) and get a session cookie
+  (`core.Session`, only the SHA-256 of its token is stored); scripts use
+  bearer API tokens; the bootstrap token (`MDM_ADMIN_TOKEN`) creates the
+  first admin and can always manage API tokens and users. See §2.7.
 
 ### HTTP surface (constants in `internal/core/paths.go`)
 
@@ -268,6 +275,25 @@ Admin  -> POST /api/v1/devices/{id}/allow-reenroll -> ReenrollApprover.AllowReen
 Device -> enrolls again (Apple Authenticate / Windows WSTEP) with a new cert and the same identifier
 core   -> checkRebind: old cert still valid but approval unexpired -> rebind, revoke the old
           cert, clear the approval. Without approval -> ErrUnauthorized (token use released).
+```
+
+### 2.7 Console sign-in
+
+```
+Browser -> GET  /api/v1/auth/setup                 <- {needs_setup: true while no user exists}
+Admin   -> POST /api/v1/auth/setup (Bearer MDM_ADMIN_TOKEN) {username,password,display_name}
+API     -> Users.CreateFirstAdmin (only while CountUsers == 0, else 409)
+Browser -> POST /api/v1/auth/login {username,password}
+API     -> per-IP token bucket (10/min) -> Users.Authenticate (PBKDF2-SHA256 600k; dummy hash for
+           unknown users; 5 failures lock 15 min, doubling to 24 h) -> Users.CreateSession
+           <- 200 {user} + Set-Cookie __Host-ordinode_session=<token> (Secure; HttpOnly;
+              SameSite=Strict; Path=/)   [store keeps HashSecret(token)]
+Browser -> any /api/v1 call with the cookie (credentials: same-origin, X-Requested-With: ordinode)
+API     -> Users.ValidateSession (12 h absolute, 2 h idle, sliding); non-GET: CSRF check
+           (X-Requested-With + same-origin Origin/Referer) -> 403; viewer + non-GET -> 403
+           (except /auth/password, /auth/logout); actor user:<id>
+Browser -> POST /api/v1/auth/logout -> Users.RevokeSession, cookie cleared
+Sweep   -> Users.PurgeExpiredSessions
 ```
 
 ---
@@ -605,8 +631,9 @@ var OIDChallengePassword asn1.ObjectIdentifier
 * Imports: stdlib only (core never imports internal packages).
 * API: `func NewServices(deps Deps) (*Services, error)` implementing
   `DeviceService`, `EnrollmentService`, `CommandService`, `ProfileService`,
-  `AuditService`, `APITokenService` exactly as documented in
-  `internal/core/services.go`.
+  `AuditService`, `APITokenService`, `UserService` exactly as documented in
+  `internal/core/services.go` (`UserService`: `service_user.go`, password
+  hashing in `password.go`).
 * Rules: audit every state change (actions listed on `AuditEvent`); initial
   commands per platform (macOS: DeviceInformation, SecurityInfo,
   InstalledApplicationList, ProfileList; Windows: DeviceInformation) — only
@@ -639,7 +666,8 @@ var OIDChallengePassword asn1.ObjectIdentifier
   ```
   Full endpoint table, auth, error and pagination format: `internal/api/doc.go`.
   Audit actors: `api:bootstrap`, `api:token:<APIToken.ID>` (never the
-  admin-chosen name). `/api-tokens` endpoints are bootstrap-only (403
+  admin-chosen name), `user:<User.ID>` for console sessions. `/api-tokens`
+  and `/users` endpoints need the bootstrap token or an admin user (403
   `forbidden`); tokens default to a 90-day lifetime (max 365 days); the name
   `bootstrap` is reserved. Profile payloads ≤ 1 MiB (413).
 * Tests: listed in `internal/api/doc.go`.

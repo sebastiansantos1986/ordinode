@@ -20,18 +20,30 @@ func (a *API) health(w http.ResponseWriter, _ *http.Request) {
 // what the caller may not do.
 type infoResponse struct {
 	Info
-	// Actor is the audit actor of the caller ("api:bootstrap" or
-	// "api:token:<id>").
+	// Actor is the audit actor of the caller ("api:bootstrap",
+	// "api:token:<id>" or "user:<id>").
 	Actor string `json:"actor"`
-	// CanManageAPITokens is true only for the bootstrap token.
+	// AuthKind is "bootstrap", "api_token" or "session".
+	AuthKind string    `json:"auth_kind"`
+	Role     core.Role `json:"role"`
+	// User is the signed-in console user (null for bearer tokens).
+	User *core.User `json:"user"`
+	// CanManageAPITokens / CanManageUsers are true for the bootstrap token
+	// and admin users.
 	CanManageAPITokens bool `json:"can_manage_api_tokens"`
+	CanManageUsers     bool `json:"can_manage_users"`
 }
 
 func (a *API) info(w http.ResponseWriter, r *http.Request) {
+	m := meFor(principalFrom(r))
 	a.writeJSON(w, http.StatusOK, infoResponse{
 		Info:               a.cfg.Info,
-		Actor:              core.ActorFromContext(r.Context()),
-		CanManageAPITokens: isBootstrap(r),
+		Actor:              m.Actor,
+		AuthKind:           m.Kind,
+		Role:               m.Role,
+		User:               m.User,
+		CanManageAPITokens: m.CanManageAPITokens,
+		CanManageUsers:     m.CanManageUsers,
 	})
 }
 

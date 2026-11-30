@@ -34,6 +34,9 @@ type harness struct {
 	prof    *fakeProfiles
 	audit   *fakeAudit
 	tokens  *fakeAPITokens
+	ustore  *userStore
+	users   core.UserService
+	clock   *core.FixedClock
 	mu      sync.Mutex
 	actors  []string
 	logBuf  *bytes.Buffer
@@ -53,11 +56,19 @@ func newHarness(t *testing.T) *harness {
 			apiSecret: {ID: "tok-1", Name: "ci"},
 		}},
 		authHdr: "Bearer " + bootstrapSecret,
+		ustore:  newUserStore(),
+		clock:   core.NewFixedClock(time.Now()),
 	}
+	// The real core UserService over a minimal store (cheap PBKDF2).
+	usvc, err := core.NewServices(core.Deps{Store: h.ustore, Clock: h.clock, Log: discardLogger(), PasswordIterations: 1000})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.users = usvc.Users
 	a, err := New(Config{
 		Services: &core.Services{
 			Devices: h.dev, Enrollments: h.enr, Commands: h.cmd,
-			Profiles: h.prof, Audit: h.audit, APITokens: h.tokens,
+			Profiles: h.prof, Audit: h.audit, APITokens: h.tokens, Users: h.users,
 		},
 		BootstrapToken: bootstrapSecret,
 		ServerURL:      serverURL,
@@ -1097,7 +1108,8 @@ func TestAPITokens(t *testing.T) {
 	wantError(t, h.do("GET", "/api/v1/api-tokens/a1", nil), 405, "method_not_allowed")
 }
 
-// API tokens cannot manage API tokens: only the bootstrap token can.
+// API tokens cannot manage API tokens: only the bootstrap token (and admin
+// console users, see TestRoles) can.
 func TestAPITokensBootstrapOnly(t *testing.T) {
 	h := newHarness(t)
 	called := false

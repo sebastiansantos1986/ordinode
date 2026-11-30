@@ -3,6 +3,7 @@ package core
 import (
 	"context"
 	"crypto/x509"
+	"errors"
 	"log/slog"
 	"time"
 )
@@ -19,6 +20,9 @@ type Services struct {
 	Profiles    ProfileService
 	Audit       AuditService
 	APITokens   APITokenService
+	// Users manages console users and their sign-in sessions. May be nil
+	// in hand-built Services (then username/password sign-in is off).
+	Users UserService
 }
 
 // Deps are the dependencies of NewServices.
@@ -47,7 +51,28 @@ type Deps struct {
 	// ReenrollWindow: how long a ReenrollApprover.AllowReenroll approval
 	// stays valid (0 -> 24h).
 	ReenrollWindow time.Duration
+
+	// PasswordIterations is the PBKDF2 iteration count for new password
+	// hashes (0 -> PasswordIterations). Existing hashes are verified with
+	// the count stored in them. Lower it only in tests.
+	PasswordIterations int
+	// SessionLifetime is the absolute lifetime of a console session
+	// (0 -> DefaultSessionLifetime); SessionIdleTimeout ends a session that
+	// was not used for that long (0 -> DefaultSessionIdleTimeout).
+	SessionLifetime    time.Duration
+	SessionIdleTimeout time.Duration
 }
+
+// Console session and lockout policy defaults.
+const (
+	DefaultSessionLifetime    = 12 * time.Hour
+	DefaultSessionIdleTimeout = 2 * time.Hour
+	// LockoutThreshold consecutive failed sign-ins lock the account for
+	// LockoutBase; every further failure doubles the lock, up to LockoutMax.
+	LockoutThreshold = 5
+	LockoutBase      = 15 * time.Minute
+	LockoutMax       = 24 * time.Hour
+)
 
 // DefaultAppleEnrollmentProfileIdentifier equals
 // mdmserver.DefaultProfileIdentifier.
@@ -103,12 +128,21 @@ func (s *Services) AllowReenroll(ctx context.Context, deviceID string) (*Device,
 	return nil, ErrNotImplemented
 }
 
-// Sweep calls Sweeper.Sweep on s.Devices (no-op if it does not implement it).
+// Sweep calls Sweeper.Sweep on s.Devices (no-op if it does not implement
+// it) and purges expired console sessions (Users.PurgeExpiredSessions).
 func (s *Services) Sweep(ctx context.Context, now time.Time) error {
+	var errs []error
 	if sw, ok := s.Devices.(Sweeper); ok {
-		return sw.Sweep(ctx, now)
+		if err := sw.Sweep(ctx, now); err != nil {
+			errs = append(errs, err)
+		}
 	}
-	return nil
+	if s.Users != nil {
+		if _, err := s.Users.PurgeExpiredSessions(ctx, now); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
 }
 
 // DeviceService manages devices and serves device identity lookups to the
@@ -305,4 +339,60 @@ type APITokenService interface {
 	// Authenticate resolves a bearer secret: unknown, revoked or expired ->
 	// ErrUnauthorized. Updates LastUsedAt (best effort).
 	Authenticate(ctx context.Context, secret string) (*APIToken, error)
+}
+
+// UserService manages console users (username/password sign-in) and their
+// sessions. Every change is audited; see AuditEvent for the actions.
+//
+// Passwords follow ValidatePassword and are stored with HashPassword.
+// Sign-in lockout: LockoutThreshold consecutive failures lock the account
+// for LockoutBase, each further failure doubles the lock up to LockoutMax;
+// a successful sign-in resets the counter.
+type UserService interface {
+	// Create adds a user. Username is normalized (NormalizeUsername), Role
+	// must be valid, Password must pass ValidatePassword (ErrInvalid);
+	// duplicate username -> ErrConflict.
+	Create(ctx context.Context, in CreateUserInput) (*User, error)
+	// CreateFirstAdmin creates an admin (in.Role is ignored) only while no
+	// user exists; otherwise ErrConflict.
+	CreateFirstAdmin(ctx context.Context, in CreateUserInput) (*User, error)
+	Get(ctx context.Context, id string) (*User, error)
+	List(ctx context.Context, p Page) ([]User, error)
+	Count(ctx context.Context) (int, error)
+	// Update changes display name, role and/or disabled state. Disabling
+	// revokes the user's sessions. A user cannot disable themselves (the
+	// actor is "user:<id>") and the last enabled admin cannot be demoted or
+	// disabled: ErrConflict.
+	Update(ctx context.Context, id string, in UpdateUserInput) (*User, error)
+	// SetPassword replaces the password (admin reset), clears the lockout
+	// and revokes every session of the user.
+	SetPassword(ctx context.Context, id, newPassword string) error
+	// ChangePassword is the user's own change: currentPassword must match
+	// (else ErrInvalid; the failure counts towards the lockout, and a
+	// locked account gets a *LockedError). Revokes every session.
+	ChangePassword(ctx context.Context, id, currentPassword, newPassword string) error
+	// Delete removes the user and their sessions. A user cannot delete
+	// themselves and the last enabled admin cannot be deleted: ErrConflict.
+	Delete(ctx context.Context, id string) error
+
+	// Authenticate checks a username and password. Unknown user, wrong
+	// password and disabled user all return an error wrapping
+	// ErrUnauthorized and take about the same time (a dummy hash is
+	// computed for unknown users). A locked account returns *LockedError
+	// (which also wraps ErrUnauthorized).
+	Authenticate(ctx context.Context, username, password string) (*User, error)
+	// CreateSession starts a session for an enabled user and returns it
+	// with its raw token (shown once; only HashSecret(token) is stored).
+	CreateSession(ctx context.Context, userID, ip, userAgent string) (*Session, string, error)
+	// ValidateSession resolves a raw session token. Unknown, expired
+	// (absolute lifetime or idle timeout) sessions and sessions of disabled
+	// or deleted users -> ErrUnauthorized. Slides the idle timeout.
+	ValidateSession(ctx context.Context, token string) (*User, *Session, error)
+	// RevokeSession ends the session of a raw token (sign-out); unknown
+	// token -> ErrNotFound.
+	RevokeSession(ctx context.Context, token string) error
+	// RevokeUserSessions ends every session of a user.
+	RevokeUserSessions(ctx context.Context, userID string) error
+	// PurgeExpiredSessions deletes sessions that can no longer be used.
+	PurgeExpiredSessions(ctx context.Context, now time.Time) (int, error)
 }

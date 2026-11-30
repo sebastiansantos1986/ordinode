@@ -15,6 +15,7 @@ import (
 
 	"github.com/sebastiansantos1986/ordinode/internal/config"
 	"github.com/sebastiansantos1986/ordinode/internal/core"
+	"github.com/sebastiansantos1986/ordinode/internal/identity"
 	"github.com/sebastiansantos1986/ordinode/internal/pki"
 	"github.com/sebastiansantos1986/ordinode/internal/store/memory"
 	"github.com/sebastiansantos1986/ordinode/internal/testutil"
@@ -238,5 +239,33 @@ func TestSweeperStopsOnClose(t *testing.T) {
 	}
 	if err := srv.Close(); err != nil { // idempotent
 		t.Fatal(err)
+	}
+}
+
+func TestClientIPFromTrustedProxyOnly(t *testing.T) {
+	for in, want := range map[string]string{
+		"": "", "203.0.113.7": "203.0.113.7", "10.0.0.1, 203.0.113.7": "203.0.113.7",
+		"spoofed, 198.51.100.2 ": "198.51.100.2", "1.2.3.4, junk": "", "::ffff:192.0.2.9": "192.0.2.9",
+	} {
+		if got := lastForwardedFor([]string{in}); got != want {
+			t.Errorf("lastForwardedFor(%q) = %q, want %q", in, got, want)
+		}
+	}
+	if got := lastForwardedFor([]string{"1.1.1.1", "2001:db8::1"}); got != "2001:db8::1" {
+		t.Errorf("multiple header values: %q", got)
+	}
+	proxied := identity.Extractor{Header: "X-SSL-Client-Cert", ProxySecret: "0123456789abcdef-secret"}
+	f := clientIPFunc(proxied)
+	r := httptest.NewRequest("GET", "/", nil)
+	r.Header.Set("X-Forwarded-For", "203.0.113.7")
+	if got := f(r); got != "" {
+		t.Errorf("X-Forwarded-For trusted without the proxy secret: %q", got)
+	}
+	r.Header.Set(identity.DefaultProxySecretHeader, "0123456789abcdef-secret")
+	if got := f(r); got != "203.0.113.7" {
+		t.Errorf("from the proxy: %q", got)
+	}
+	if got := clientIPFunc(identity.Extractor{})(r); got != "" {
+		t.Errorf("TLS mode trusts X-Forwarded-For: %q", got)
 	}
 }

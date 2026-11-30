@@ -2,11 +2,11 @@ package api
 
 import (
 	"crypto/sha256"
-	"crypto/subtle"
 	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"sort"
 	"strings"
 
@@ -23,6 +23,15 @@ type Config struct {
 	// Info is returned by GET /api/v1/info (ServerURL is filled from Config).
 	Info Info
 	Log  *slog.Logger // nil -> slog.Default()
+
+	// ClientIP returns the client address of a request, used for the
+	// sign-in rate limit, session records and audit details (nil or "" ->
+	// the host of RemoteAddr). Behind a reverse proxy the server supplies
+	// one that reads X-Forwarded-For from the trusted proxy only.
+	ClientIP func(*http.Request) string
+	// LoginRateLimit is the number of sign-in attempts allowed per minute
+	// per client IP (0 -> DefaultLoginRateLimit).
+	LoginRateLimit int
 }
 
 // Info describes the server for the UI.
@@ -95,6 +104,8 @@ type API struct {
 	mux           *http.ServeMux
 	bootstrapHash [sha256.Size]byte
 	hasBootstrap  bool
+	serverOrigin  string // normalized origin of cfg.ServerURL ("" if none)
+	loginLimiter  *rateLimiter
 }
 
 // New validates cfg and returns the API.
@@ -119,6 +130,10 @@ func New(cfg Config) (*API, error) {
 		a.bootstrapHash = sha256.Sum256([]byte(cfg.BootstrapToken))
 		a.hasBootstrap = true
 	}
+	if u, err := url.Parse(cfg.ServerURL); err == nil {
+		a.serverOrigin = normOrigin(u)
+	}
+	a.loginLimiter = newRateLimiter(cfg.LoginRateLimit)
 	a.mux = http.NewServeMux()
 	a.routes()
 	return a, nil
@@ -135,75 +150,60 @@ func (a *API) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	h.Set("Cache-Control", "no-store")
 	h.Set("X-Content-Type-Options", "nosniff")
 
-	if r.URL.Path != pathHealth && r.URL.Path != pathOpenAPI {
-		actor, err := a.authenticate(r)
-		if err != nil {
-			h.Set("WWW-Authenticate", `Bearer realm="mdm"`)
-			if errors.Is(err, core.ErrUnauthorized) {
-				a.writeError(w, r, http.StatusUnauthorized, "unauthorized", err.Error())
-			} else {
-				a.log.Error("api: authentication backend failed", "err", err)
-				a.writeError(w, r, http.StatusInternalServerError, "internal", "internal error")
+	ctx := core.WithClientIP(r.Context(), a.clientIP(r))
+	path := r.URL.Path
+	switch {
+	case path == pathHealth || path == pathOpenAPI,
+		path == pathAuthLogin, path == pathAuthLogout,
+		path == pathAuthSetup && safeMethod(r.Method):
+		// Public: the handlers authenticate (or not) themselves.
+		a.mux.ServeHTTP(w, r.WithContext(core.WithActor(ctx, core.ActorAnonymous)))
+		return
+	}
+
+	p, err := a.authenticate(r.WithContext(ctx))
+	if err != nil {
+		h.Set("WWW-Authenticate", `Bearer realm="mdm"`)
+		if errors.Is(err, core.ErrUnauthorized) {
+			if errors.Is(err, errBadSession) {
+				clearSessionCookie(w)
 			}
+			a.writeError(w, r, http.StatusUnauthorized, "unauthorized", err.Error())
+		} else {
+			a.log.Error("api: authentication backend failed", "err", err)
+			a.writeError(w, r, http.StatusInternalServerError, "internal", "internal error")
+		}
+		return
+	}
+	if p.kind == kindSession && !safeMethod(r.Method) {
+		if err := a.checkCSRF(r); err != nil {
+			a.writeError(w, r, http.StatusForbidden, "forbidden", err.Error())
 			return
 		}
-		r = r.WithContext(core.WithActor(r.Context(), actor))
-	}
-	a.mux.ServeHTTP(w, r)
-}
-
-var (
-	errMissingAuth = fmt.Errorf("missing bearer token: %w", core.ErrUnauthorized)
-	errBadAuth     = fmt.Errorf("invalid bearer token: %w", core.ErrUnauthorized)
-)
-
-// authenticate resolves the request's bearer token to an audit actor.
-func (a *API) authenticate(r *http.Request) (string, error) {
-	hdr := r.Header.Get("Authorization")
-	if hdr == "" {
-		return "", errMissingAuth
-	}
-	scheme, secret, ok := strings.Cut(hdr, " ")
-	if !ok || !strings.EqualFold(scheme, "Bearer") {
-		return "", errMissingAuth
-	}
-	secret = strings.TrimSpace(secret)
-	if secret == "" {
-		return "", errMissingAuth
-	}
-	if a.hasBootstrap {
-		sum := sha256.Sum256([]byte(secret))
-		if subtle.ConstantTimeCompare(sum[:], a.bootstrapHash[:]) == 1 {
-			return actorBootstrap, nil
+		if p.role() != core.RoleAdmin && !viewerMayWrite(path) {
+			a.writeError(w, r, http.StatusForbidden, "forbidden", "viewers have read-only access")
+			return
 		}
 	}
-	tok, err := a.cfg.Services.APITokens.Authenticate(r.Context(), secret)
-	if err != nil {
-		if errors.Is(err, core.ErrUnauthorized) || errors.Is(err, core.ErrNotFound) {
-			return "", errBadAuth
-		}
-		return "", err
-	}
-	if tok == nil {
-		return "", errBadAuth
-	}
-	return actorTokenPrefix + tok.ID, nil
+	ctx = withPrincipal(core.WithActor(ctx, p.actor), p)
+	a.mux.ServeHTTP(w, r.WithContext(ctx))
 }
 
 // isBootstrap reports whether the request was authenticated with the
 // bootstrap token.
 func isBootstrap(r *http.Request) bool {
-	return core.ActorFromContext(r.Context()) == actorBootstrap
+	p := principalFrom(r)
+	return p != nil && p.kind == kindBootstrap
 }
 
-// bootstrapOnly restricts h to requests authenticated with the bootstrap
-// token (403 forbidden otherwise). API tokens cannot mint, list or revoke
-// API tokens, so a leaked API token cannot be used to persist access.
-func (a *API) bootstrapOnly(h http.HandlerFunc) http.HandlerFunc {
+// adminOnly restricts h to the bootstrap token and admin console users
+// (403 forbidden otherwise). API tokens cannot manage API tokens or console
+// users, so a leaked API token cannot be used to persist access.
+func (a *API) adminOnly(h http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if !isBootstrap(r) {
+		if !principalFrom(r).isAdminUserOrBootstrap() {
 			a.writeError(w, r, http.StatusForbidden, "forbidden",
-				"API tokens can only be managed with the bootstrap admin token (MDM_ADMIN_TOKEN)")
+				"this endpoint requires the bootstrap admin token (MDM_ADMIN_TOKEN) or a signed-in admin user")
 			return
 		}
 		h(w, r)
@@ -244,6 +244,7 @@ func (a *API) routes() {
 	post := http.MethodPost
 	put := http.MethodPut
 	del := http.MethodDelete
+	patch := http.MethodPatch
 
 	a.handle(p+"health", route{get: a.health})
 	a.handle(p+"openapi.json", route{get: a.openAPI})
@@ -271,8 +272,18 @@ func (a *API) routes() {
 	a.handle(p+"enrollment-tokens", route{get: a.listEnrollmentTokens, post: a.createEnrollmentToken})
 	a.handle(p+"enrollment-tokens/{id}", route{get: a.getEnrollmentToken, del: a.revokeEnrollmentToken})
 
-	a.handle(p+"api-tokens", route{get: a.bootstrapOnly(a.listAPITokens), post: a.bootstrapOnly(a.createAPIToken)})
-	a.handle(p+"api-tokens/{id}", route{del: a.bootstrapOnly(a.revokeAPIToken)})
+	a.handle(p+"api-tokens", route{get: a.adminOnly(a.listAPITokens), post: a.adminOnly(a.createAPIToken)})
+	a.handle(p+"api-tokens/{id}", route{del: a.adminOnly(a.revokeAPIToken)})
+
+	a.handle(p+"auth/login", route{post: a.login})
+	a.handle(p+"auth/logout", route{post: a.logout})
+	a.handle(p+"auth/me", route{get: a.me})
+	a.handle(p+"auth/password", route{post: a.changeOwnPassword})
+	a.handle(p+"auth/setup", route{get: a.setupStatus, post: a.setup})
+
+	a.handle(p+"users", route{get: a.adminOnly(a.listUsers), post: a.adminOnly(a.createUser)})
+	a.handle(p+"users/{id}", route{get: a.adminOnly(a.getUser), patch: a.adminOnly(a.patchUser), del: a.adminOnly(a.deleteUser)})
+	a.handle(p+"users/{id}/password", route{post: a.adminOnly(a.resetUserPassword)})
 
 	a.handle(p+"audit", route{get: a.listAudit})
 

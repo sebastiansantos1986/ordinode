@@ -73,3 +73,37 @@ helpers), `service_audit.go`, `service_apitoken.go`, `service_enrollment.go`,
 ## Contract problems found
 
 None blocking. Minor: `Command` carries no profile version, see above.
+
+## Console users (UserService)
+
+* `service_user.go` implements `UserService`; hashing and policy helpers are
+  in `password.go` (`HashPassword`, `VerifyPassword`, `ValidatePassword`,
+  `NormalizeUsername`). Hash format `pbkdf2-sha256$600000$<b64 salt>$<b64 key>`
+  (standard base64 without padding; 16-byte salt, 32-byte key); verification
+  uses the iteration count stored in the hash, so the cost can be raised
+  later without invalidating old hashes. `Deps.PasswordIterations` lowers it
+  for tests only.
+* Unknown usernames (and syntactically invalid ones) run a PBKDF2 against a
+  dummy hash with the same cost, so the response time does not reveal which
+  usernames exist. Disabled users are verified too and then refused with the
+  same error.
+* Lockout: `FailedAttempts` counts consecutive failures; from the 5th on,
+  each failure sets `LockedUntil = now + 15 min * 2^(n-5)` capped at 24 h.
+  Attempts while locked return `*LockedError` without checking the password
+  and without counting. Success, an admin `SetPassword` or re-enabling the
+  user resets the counter. A wrong current password in `ChangePassword`
+  counts as a failure.
+* Read-modify-write of one user is serialized with the in-process keyed
+  mutex (`user:<id>`); changes that depend on the set of users (first admin,
+  last enabled admin) also take `users`. Single replica, like the rest.
+* Sessions: `Session.ID = HashSecret(token)`; `ExpiresAt` = creation + 12 h
+  (absolute); idle timeout 2 h measured from `LastSeenAt`, which
+  `ValidateSession` updates at most every 30 s. Expired sessions are deleted
+  on use and by `Services.Sweep` (`PurgeExpiredSessions`).
+* Self-protection uses the audit actor: an actor `user:<id>` cannot disable
+  or delete user `<id>`. The last enabled admin cannot be demoted, disabled
+  or deleted by anyone (the bootstrap token stays the recovery path).
+* Audit actor for sign-in events is the account (`user:<id>`), also for
+  failed sign-ins and lockouts of that account; failures for unknown
+  usernames use `anonymous` with the attempted username in the details. The
+  client IP (`WithClientIP`) is added to the details.

@@ -196,3 +196,20 @@ func cloneAPIToken(t *core.APIToken) *core.APIToken {
 	n.CreatedAt = utc(t.CreatedAt)
 	return &n
 }
+
+func cloneUser(u *core.User) *core.User {
+	n := *u
+	n.CreatedAt = utc(u.CreatedAt)
+	n.LastLoginAt = utcPtr(u.LastLoginAt)
+	n.LockedUntil = utcPtr(u.LockedUntil)
+	n.PasswordChangedAt = utc(u.PasswordChangedAt)
+	return &n
+}
+
+func cloneSession(s *core.Session) *core.Session {
+	n := *s
+	n.CreatedAt = utc(s.CreatedAt)
+	n.ExpiresAt = utc(s.ExpiresAt)
+	n.LastSeenAt = utc(s.LastSeenAt)
+	return &n
+}

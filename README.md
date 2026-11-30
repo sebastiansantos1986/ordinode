@@ -31,11 +31,14 @@ module contracts.
   automatically.
 - **Inventory** snapshots, enrollment tokens (single- or multi-use, expiring),
   API tokens, audit log of every change.
+- **Console users**: username/password sign-in with `admin` and `viewer`
+  (read-only) roles, account lockout and expiring sessions. API tokens stay
+  the credential for scripts and automation.
 - **Ordinode Console** at `/ui/`: dashboard, computer inventory with
   filters, sorting and mass actions, computer records (inventory categories,
   management commands — lock (macOS) / wipe / restart / unenroll / allow
   re-enrollment — and history), configuration profiles, management commands,
-  enrollment invitations, audit log and API tokens. No external assets;
+  enrollment invitations, audit log, users and API tokens. No external assets;
   works at phone width.
 
 ## Quick start (in-memory store)
@@ -47,8 +50,13 @@ make run
 # = MDM_SERVER_URL=http://localhost:8080 MDM_ADMIN_TOKEN=dev-admin-token-change-me ./bin/ordinode
 ```
 
-Open <http://localhost:8080/ui/> and sign in with `dev-admin-token-change-me`.
+Open <http://localhost:8080/ui/>. On a fresh server the console asks you to
+**create the first admin account**: paste the bootstrap token
+(`dev-admin-token-change-me`) once and choose a username and password. After
+that you sign in with that username and password (see *Signing in* below).
 Everything is lost when the process exits. The CA is created in `./data/ca`.
+The session cookie is `Secure`, so use HTTPS — or `localhost`, which
+browsers treat as secure — when you sign in with a password.
 
 Real devices need HTTPS with a certificate they trust and, for macOS, an APNs
 push certificate — see below. For quick experiments on a LAN you can let the
@@ -79,7 +87,9 @@ make build-postgres      # go get pgx into a private bin/go.postgres.mod, build 
 ```
 
 Starting a binary built without the tag with `MDM_STORE=postgres` fails with
-a message saying so. The schema is migrated automatically at startup.
+a message saying so. The schema is migrated automatically at startup. (Upgrading from a version without console users applies
+`0003_users_sessions.sql`, which only adds the `users` and `sessions`
+tables.)
 
 Docker (needs network access during the build to fetch pgx):
 
@@ -180,16 +190,81 @@ By default the enrollment profile is signed with the server CA. Set
 `MDM_PROFILE_SIGNING_CERT`/`MDM_PROFILE_SIGNING_KEY` to sign it with a
 publicly trusted certificate instead, so macOS shows it as verified.
 
+## Signing in
+
+Ordinode Console accepts two kinds of credentials:
+
+- **Username and password** (console users) — the normal way for people.
+- **API tokens** — for scripts, CI and other automation, sent as
+  `Authorization: Bearer <token>`. The console also has a *Sign in with an
+  API token instead* link (the token is then kept only in that browser tab).
+  The bootstrap token `MDM_ADMIN_TOKEN` is an API token that always works.
+
+**First admin account.** While no console user exists, the console shows
+*Create the first admin account*: it asks for the bootstrap token once, then
+for a username, display name and password. The same can be done with the
+API, which only works while no user exists (409 afterwards):
+
+```sh
+curl -H "Authorization: Bearer $MDM_ADMIN_TOKEN" -H 'Content-Type: application/json' \
+  -X POST -d '{"username":"admin","display_name":"Admin","password":"a long passphrase"}' \
+  https://mdm.example.com/api/v1/auth/setup
+```
+
+**Users** are managed under **Settings › Users** (admins only): create a user
+with an initial password, change the role, reset the password, disable or
+enable, delete. Every action asks for confirmation. Nobody can disable or
+delete their own account, and the last enabled admin cannot be demoted,
+disabled or deleted. Everyone can change their own password from the user
+menu (top right › *Change password*).
+
+**Roles.**
+
+| | viewer | admin | API token | bootstrap token |
+|---|---|---|---|---|
+| Read everything (`GET`) | yes | yes | yes | yes |
+| Change devices, profiles, commands, invitations | no | yes | yes | yes |
+| Manage API tokens and users | no | yes | no | yes |
+| Own password / sign-out | yes | yes | – | – |
+
+Viewers see the console with action buttons disabled ("Viewers have
+read-only access"); the API answers 403 to their writes.
+
+**Passwords and sessions.** Usernames are 3–64 characters of
+`a–z 0–9 . _ @ -` (case-insensitive). Passwords must be 12–256 characters
+and differ from the username; they are stored as PBKDF2-HMAC-SHA256 hashes
+(600,000 iterations, 16-byte salt). Five failed sign-ins in a row lock the
+account for 15 minutes, each further failure doubles the lock (up to 24
+hours); a successful sign-in or an admin password reset clears it. Sign-in
+is also limited to 10 attempts per minute per client IP. A session lasts at
+most 12 hours and ends after 2 hours without activity. Changing or resetting
+a password, or disabling the user, signs that user out everywhere.
+
 ## Security model
 
-- **Admin access.** The bootstrap token (`MDM_ADMIN_TOKEN`) is the only
-  credential that can create, list and revoke API tokens (`/api/v1/api-tokens`
-  answers 403 `forbidden` to API tokens), so a leaked API token cannot mint
-  further tokens. API tokens can use every other admin endpoint. They always
-  expire: 90 days by default, at most 365 days. The name `bootstrap` is
-  reserved. In the audit log the bootstrap token appears as `api:bootstrap`
-  and API tokens as `api:token:<token id>` (the name is recorded in the
-  `api_token.created` event; Ordinode Console shows it next to the actor).
+- **Admin access.** People sign in with username and password (see
+  *Signing in*); scripts use API tokens. Creating, listing and revoking API
+  tokens (`/api/v1/api-tokens`) and managing users (`/api/v1/users`) needs the
+  bootstrap token (`MDM_ADMIN_TOKEN`) or an admin user; API tokens get 403
+  `forbidden`, so a leaked API token cannot mint further tokens or accounts.
+  API tokens can use every other admin endpoint. They always expire: 90 days
+  by default, at most 365 days. The name `bootstrap` is reserved. In the
+  audit log the bootstrap token appears as `api:bootstrap`, API tokens as
+  `api:token:<token id>` (the name is recorded in the `api_token.created`
+  event; Ordinode Console shows it next to the actor) and console users as
+  `user:<user id>`. Sign-ins, failed sign-ins, lockouts, sign-outs, user
+  changes and password changes are audited.
+- **Console sessions** use the cookie `__Host-ordinode_session` (`Secure`,
+  `HttpOnly`, `SameSite=Strict`, `Path=/`, no `Domain`). The server stores
+  only the SHA-256 of the session token. As defense in depth against CSRF,
+  every cookie-authenticated request other than GET/HEAD/OPTIONS must send
+  `X-Requested-With: ordinode` and an `Origin` (or `Referer`) equal to the
+  server's own origin (`MDM_SERVER_URL` or the request host); otherwise 403.
+  Sign-in failures all look the same (401 "invalid username or password",
+  similar timing for unknown users); a locked account or an exhausted
+  per-IP limit answers 429 with `Retry-After`. Behind a reverse proxy the
+  client IP for the limit is the last `X-Forwarded-For` entry, trusted only
+  on requests that carry the proxy secret.
 - **macOS device requests** must carry a valid `Mdm-Signature` (the
   enrollment profile sets `SignMessage`); check-in and connect requests
   without it are rejected, even when a TLS/proxy client certificate is
@@ -248,7 +323,7 @@ startup with a message naming the setting.
 | `MDM_CLIENT_CERT_PROXY_SECRET` | `client_cert_proxy_secret` | | shared secret the proxy sends on every request; **required in header mode** (≥ 16 chars) |
 | `MDM_CLIENT_CERT_PROXY_SECRET_HEADER` | `client_cert_proxy_secret_header` | `X-MDM-Proxy-Secret` | header carrying the proxy secret (must differ from `client_cert_header`) |
 | `MDM_TRUSTED_PROXIES` | `trusted_proxies` | | optional comma-separated IPs/CIDRs the proxy connects from; other sources never get header certificates |
-| `MDM_ADMIN_TOKEN` | `admin_token` | | bootstrap admin bearer token (≥ 16 chars); the only credential that can manage API tokens |
+| `MDM_ADMIN_TOKEN` | `admin_token` | | bootstrap admin bearer token (≥ 16 chars); creates the first admin account and can always manage API tokens and users |
 | `MDM_APNS_CERT` / `MDM_APNS_KEY` | `apns_cert` / `apns_key` | | APNs MDM push certificate and key (PEM) |
 | `MDM_APNS_SANDBOX` | `apns_sandbox` | `false` | use the APNs development gateway |
 | `MDM_PROFILE_SIGNING_CERT` / `MDM_PROFILE_SIGNING_KEY` | `profile_signing_cert` / `profile_signing_key` | | PEM certificate (+ chain) and key that sign the enrollment profile instead of the CA |
@@ -265,9 +340,13 @@ query string (the profile download URL carries the token secret).
 
 ## Admin API
 
-All endpoints under `/api/v1/` except `/health` and `/openapi.json` require
-`Authorization: Bearer <token>` (the bootstrap token or an API token created
-in Ordinode Console under Settings › API tokens). Request bodies are JSON and need
+All endpoints under `/api/v1/` except `/health`, `/openapi.json` and the
+sign-in endpoints (`POST /auth/login`, `POST /auth/logout`,
+`GET /auth/setup`) require authentication. **For scripts and automation use
+`Authorization: Bearer <token>`** (the bootstrap token or an API token
+created in Ordinode Console under Settings › API tokens); bearer requests
+need no CSRF headers. The console itself uses the session cookie from
+`POST /api/v1/auth/login`. Request bodies are JSON and need
 `Content-Type: application/json` (415 otherwise). The full endpoint list is
 in [internal/api/doc.go](internal/api/doc.go); an OpenAPI 3.1 description
 is served at `/api/v1/openapi.json`. Examples:
@@ -281,7 +360,7 @@ curl -H "Authorization: Bearer $MDM_ADMIN_TOKEN" -H 'Content-Type: application/j
   -X POST -d '{"description":"lab","platform":"macos","max_uses":1}' \
   http://localhost:8080/api/v1/enrollment-tokens
 
-# Create an API token for automation (bootstrap token only; expires in 90 days by default)
+# Create an API token for automation (bootstrap token or admin user; expires in 90 days by default)
 curl -H "Authorization: Bearer $MDM_ADMIN_TOKEN" -H 'Content-Type: application/json' \
   -X POST -d '{"name":"ci"}' http://localhost:8080/api/v1/api-tokens
 
@@ -297,6 +376,11 @@ curl -H "Authorization: Bearer $MDM_ADMIN_TOKEN" -H 'Content-Type: application/x
 
 # Audit events of the bootstrap token
 curl -H "Authorization: Bearer $MDM_ADMIN_TOKEN" 'http://localhost:8080/api/v1/audit?actor=api:bootstrap&limit=20'
+
+# Create a read-only console user (bootstrap token or admin user)
+curl -H "Authorization: Bearer $MDM_ADMIN_TOKEN" -H 'Content-Type: application/json' \
+  -X POST -d '{"username":"jane","display_name":"Jane","role":"viewer","password":"initial passphrase"}' \
+  http://localhost:8080/api/v1/users
 ```
 
 ## Limitations

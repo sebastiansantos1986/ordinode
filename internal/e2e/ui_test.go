@@ -90,6 +90,14 @@ func TestUI(t *testing.T) {
 		t.Fatal("app.js does not use /api/v1")
 	}
 
+	// Every request carries the session cookie and the CSRF header the
+	// server requires for cookie-authenticated writes.
+	for _, want := range []string{"credentials: 'same-origin'", "'X-Requested-With': 'ordinode'"} {
+		if !strings.Contains(js, want) {
+			t.Errorf("app.js does not send %s", want)
+		}
+	}
+
 	calls := uiAPICalls(t, js)
 	t.Logf("app.js API calls: %v", calls)
 	if len(calls) < 20 {
@@ -112,11 +120,16 @@ func TestUI(t *testing.T) {
 		Token core.APIToken `json:"token"`
 	}
 	e.mustAPI(201, "POST", "/api-tokens", map[string]any{"name": "ui", "expires_at": nil}, &apiTok)
+	// A console user for the sign-in and user-management calls (a viewer,
+	// so that changing or deleting it never hits the last-admin rule).
+	var uiUser core.User
+	e.mustAPI(201, "POST", "/users", map[string]any{"username": "ui-user", "display_name": "UI", "role": "viewer", "password": "ui user password 1"}, &uiUser)
 
 	// Resolve placeholders by the preceding collection name.
 	ids := map[string]string{
 		"devices": wd.ID, "profiles": prof.ID, "commands": cmds.Items[0].ID,
 		"enrollment-tokens": tok.Token.ID, "api-tokens": apiTok.Token.ID, "assignments": wd.ID,
+		"users": uiUser.ID,
 	}
 	resolve := func(p string) string {
 		segs := strings.Split(p, "/")
@@ -141,13 +154,24 @@ func TestUI(t *testing.T) {
 		"POST /enrollment-tokens":            map[string]any{"description": "ui", "platform": "macos", "max_uses": 0},
 		"POST /api-tokens":                   map[string]any{"name": "ui2", "expires_at": nil},
 		"POST /devices/{param}/actions/lock": map[string]any{"pin": "123456", "message": "Call IT"},
+		// Sign-in: valid credentials (200). Setup: users exist (409).
+		// Password change with a bearer token: 403 (tokens have none).
+		"POST /auth/login":             map[string]any{"username": "ui-user", "password": "ui user password 1"},
+		"POST /auth/setup":             map[string]any{"username": "ui-admin", "password": "ui admin password", "display_name": "UI"},
+		"POST /auth/password":          map[string]any{"current_password": "ui user password 1", "new_password": "ui user password 2"},
+		"POST /users":                  map[string]any{"username": "ui-new", "display_name": "New", "role": "viewer", "password": "ui new password 1"},
+		"PATCH /users/{param}":         map[string]any{"display_name": "UI renamed"},
+		"POST /users/{param}/password": map[string]any{"password": "ui user password 3"},
 	}
 	// Remote lock is macOS only: the lock action goes to the Mac.
 	deviceFor := map[string]string{"POST /devices/{param}/actions/lock": md.ID}
 	// The response fields the UI reads exist (checked before the
 	// destructive calls below remove the device).
 	for path, fields := range map[string][]string{
-		"/info":                                 {"actor", "can_manage_api_tokens", "server_url", "push_configured", "platforms", "version"},
+		"/info":                                 {"actor", "auth_kind", "role", "user", "can_manage_api_tokens", "can_manage_users", "server_url", "push_configured", "platforms", "version"},
+		"/auth/me":                              {"kind", "actor", "role", "user", "can_manage_users"},
+		"/auth/setup":                           {"needs_setup"},
+		"/users/" + uiUser.ID:                   {"id", "username", "display_name", "role", "disabled", "failed_attempts", "password_changed_at"},
 		"/devices/" + md.ID:                     {"id", "platform", "status", "identifier", "serial_number", "device_name", "model", "os_version", "last_seen_at", "enrolled_at", "enrollment_token_id"},
 		"/devices/" + wd.ID:                     {"id", "platform", "status", "windows", "last_seen_at"},
 		"/devices/" + md.ID + "/inventory":      {"items", "next_offset"},
@@ -188,6 +212,7 @@ func TestUI(t *testing.T) {
 	itemFields("/devices/"+md.ID+"/commands?limit=50", "id", "device_id", "type", "status", "created_at", "completed_at", "attempts")
 	itemFields("/devices/"+md.ID+"/enrollments", "started_at", "cert_fingerprint")
 	itemFields("/audit?limit=8", "time", "actor", "action", "target_type", "target_id")
+	itemFields("/users?limit=500", "id", "username", "display_name", "role", "disabled")
 
 	// Destructive calls last, deletes of the device very last.
 	sort.SliceStable(calls, func(i, j int) bool { return rank(calls[i]) < rank(calls[j]) })
@@ -232,6 +257,7 @@ var uiQueries = map[string][]string{
 	"/audit":                     {"limit=8", "action=command.queued&limit=500", "target_type=device&actor=api:bootstrap&limit=100&offset=100"},
 	"/enrollment-tokens":         {"limit=500"},
 	"/api-tokens":                {"limit=500"},
+	"/users":                     {"limit=500"},
 }
 
 func rank(c uiCall) int {

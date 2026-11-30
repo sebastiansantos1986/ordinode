@@ -5,14 +5,30 @@
 // Imports allowed: standard library, mdm/internal/core.
 //
 // Conventions
-//   - Auth: every endpoint requires "Authorization: Bearer <secret>". The
-//     secret is either Config.BootstrapToken (constant-time compare; actor
-//     "api:bootstrap") or an API token resolved with
+//   - Auth: every endpoint (except the public ones listed below) requires
+//     either "Authorization: Bearer <secret>" or the console session cookie.
+//     The bearer secret is either Config.BootstrapToken (constant-time
+//     compare; actor "api:bootstrap") or an API token resolved with
 //     Services.APITokens.Authenticate (actor "api:token:"+token.ID; the
 //     name is not used because it is admin-chosen and could spoof another
-//     actor — it is in the api_token.created event details). Missing or
-//     invalid -> 401 with WWW-Authenticate: Bearer. The actor is put on the
-//     request context with core.WithActor.
+//     actor — it is in the api_token.created event details). Without an
+//     Authorization header, the cookie "__Host-ordinode_session" is
+//     resolved with Services.Users.ValidateSession (actor "user:"+User.ID).
+//     A bearer header wins over a cookie. Missing or invalid -> 401 with
+//     WWW-Authenticate: Bearer (an invalid cookie is also cleared). The
+//     actor is put on the request context with core.WithActor and the
+//     client IP (Config.ClientIP) with core.WithClientIP.
+//   - CSRF (cookie-authenticated requests other than GET/HEAD/OPTIONS):
+//     header "X-Requested-With: ordinode" required, and Origin (or
+//     Referer when Origin is absent) must equal the origin of
+//     Config.ServerURL or of the request Host; else 403 forbidden. This is
+//     defense in depth on top of SameSite=Strict. Bearer requests are not
+//     checked (browsers never add bearer headers on their own).
+//   - Roles: console users with role "viewer" may only use GET/HEAD
+//     (403 otherwise), except POST /auth/password and /auth/logout for
+//     their own account. Role "admin" may use everything. The bootstrap
+//     token and API tokens act as admins, except that API tokens cannot
+//     manage API tokens or users (403).
 //   - Bodies are JSON (Content-Type application/json; max 32 MiB). Unknown
 //     fields are rejected (400). Entities are encoded with the json tags of
 //     the core types. []byte fields are base64.
@@ -60,10 +76,34 @@
 //	GET    /api/v1/api-tokens?limit=&offset=    -> list of core.APIToken
 //	POST   /api/v1/api-tokens                   body {"name":"..","expires_at":null} -> 201 APITokenCreated
 //	DELETE /api/v1/api-tokens/{id}              -> 204 (revoke)
-//	  (all three: bootstrap token only, else 403 forbidden; expires_at
-//	  null/omitted -> now+90d, max now+365d; name "bootstrap" reserved)
+//	  (all three: bootstrap token or an admin console user, else 403
+//	  forbidden; expires_at null/omitted -> now+90d, max now+365d; name
+//	  "bootstrap" reserved)
 //	GET    /api/v1/audit?target_type=&target_id=&actor=&action=&since=<RFC3339>&limit=&offset=
 //	                                            -> list of core.AuditEvent
+//
+// Console sign-in (username/password; see NOTES.md "Console users")
+//
+//	POST   /api/v1/auth/login     body {username,password} (no auth) -> 200 {"user":core.User}
+//	                              + Set-Cookie __Host-ordinode_session (Secure, HttpOnly,
+//	                              SameSite=Strict, Path=/). Every failure: 401 "invalid username
+//	                              or password"; 429 + Retry-After when rate-limited (per client
+//	                              IP) or the account is locked.
+//	POST   /api/v1/auth/logout    (no auth; with a cookie: CSRF headers) -> 204, cookie cleared
+//	GET    /api/v1/auth/me        -> MeResponse (session user, or the bearer token's actor)
+//	POST   /api/v1/auth/password  body {current_password,new_password} (session only) -> 200
+//	                              {"user":..}; revokes all of the user's sessions, new cookie
+//	GET    /api/v1/auth/setup     (no auth) -> {"needs_setup": true only while no user exists}
+//	POST   /api/v1/auth/setup     body {username,password,display_name} (bootstrap token only)
+//	                              -> 201 {"user":..} first admin; 409 once a user exists
+//	GET    /api/v1/users?limit=&offset= -> list of core.User        (bootstrap or admin user)
+//	POST   /api/v1/users          body {username,display_name,role,password} -> 201 core.User
+//	GET    /api/v1/users/{id}     -> core.User
+//	PATCH  /api/v1/users/{id}     body {display_name?,role?,disabled?} -> 200 core.User
+//	POST   /api/v1/users/{id}/password body {password} -> 204 (revokes the user's sessions)
+//	DELETE /api/v1/users/{id}     -> 204
+//	  (no self-disable / self-delete; the last enabled admin cannot be
+//	  demoted, disabled or deleted: 409)
 //
 // Additional endpoints (implementer #11; see NOTES.md)
 //
@@ -82,8 +122,9 @@
 // macos). POST /enrollment-tokens additionally returns
 // "windows_discovery_url" and "windows_username" for Windows tokens.
 // Extra error codes: forbidden 403, request_too_large 413 (body > 32 MiB, or
-// a profile payload > 1 MiB), unsupported_media_type 415. GET /info also
-// returns "actor" and "can_manage_api_tokens" for the caller.
+// a profile payload > 1 MiB), unsupported_media_type 415, too_many_requests
+// 429. GET /info also returns "actor", "auth_kind", "role", "user",
+// "can_manage_api_tokens" and "can_manage_users" for the caller.
 //
 // Required tests: auth (missing/invalid/bootstrap/API token), error format
 // and status mapping for each sentinel, pagination next_offset, every route

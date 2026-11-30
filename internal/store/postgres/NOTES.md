@@ -62,3 +62,10 @@
   microseconds, as the contract allows.
 - The Store interface has no transactions, so multi-step service operations
   (bind cert, consume token, create enrollment) are not atomic as a whole.
+- `0003_users_sessions.sql` adds `users` (unique index on `lower(username)`,
+  `role` CHECK admin/viewer) and `sessions` (`user_id` FK `ON DELETE
+  CASCADE`, indexes on `user_id`, `expires_at`, `last_seen_at`). It only
+  creates tables, so it is safe to apply to a running 0002 database; it runs
+  automatically in `Migrate` at startup. `ListUsers` orders by
+  `username COLLATE "C"`, then id. The conformance suite (Users, Sessions)
+  passed against PostgreSQL 16 through the pgwire test driver.

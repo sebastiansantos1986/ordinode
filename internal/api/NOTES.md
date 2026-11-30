@@ -47,7 +47,9 @@ token could spoof the audit trail. The name stays visible in the
 case) is rejected (400).
 
 API token management (`GET/POST /api-tokens`, `DELETE /api-tokens/{id}`) is
-bootstrap-only (403 `forbidden`). Tokens created without `expires_at` get
+limited to the bootstrap token and admin console users (403 `forbidden` for
+API tokens and viewers). It used to be bootstrap-only; admin users were added
+so that a team does not have to share the bootstrap token. Tokens created without `expires_at` get
 now+90 days; `expires_at` beyond now+365 days (+1h clock-skew slack) -> 400.
 
 The bootstrap token is compared as SHA-256 digests with
@@ -84,3 +86,50 @@ Required by the changes above:
    `TestWindowsFlow/Lock` expects 201 for a Windows DeviceLock (now 400 by
    design: Windows lock unsupported), and `TestBehindProxy` must set
    `MDM_CLIENT_CERT_PROXY_SECRET` and send `X-MDM-Proxy-Secret`.
+
+## Console users (username/password sign-in)
+
+* Users, sessions and the password/lockout policy live in core
+  (`core.UserService`, `service_user.go`); the API only does transport:
+  cookie, CSRF checks, roles, rate limit. `Services.Users` is optional:
+  without it the sign-in endpoints answer 501 and `GET /auth/setup` says
+  `needs_setup: false`.
+* Session cookie `__Host-ordinode_session`: `Secure`, `HttpOnly`,
+  `SameSite=Strict`, `Path=/`, no `Domain`, `Max-Age` = remaining absolute
+  lifetime (12 h). The value is a 32-byte random token; the store keeps only
+  its SHA-256. Sessions also end after 2 h without a request (sliding;
+  `LastSeenAt` is written at most every 30 s).
+* Precedence: an `Authorization` header always wins; a bad bearer token is
+  401 even if a valid cookie is present.
+* CSRF: for cookie-authenticated non-GET/HEAD/OPTIONS requests,
+  `X-Requested-With: ordinode` plus `Origin` (or `Referer` if `Origin` is
+  absent) equal to the origin of `ServerURL` (default ports normalized) or
+  of the request `Host` (https; http too when the request did not arrive
+  over TLS, i.e. behind a proxy or in local development). `Origin: null` is
+  rejected. Logout with a cookie needs the same headers; login only rejects
+  a foreign `Origin`/`Referer` (login CSRF), because it carries no cookie
+  and must stay callable without a browser. JSON-only bodies already stop
+  HTML form posts (415).
+* Roles: a viewer session may only use safe methods, plus
+  `POST /auth/password` and `POST /auth/logout`. `/users` and `/api-tokens`
+  need the bootstrap token or an admin user (`adminOnly`). API tokens keep
+  their previous rights (everything except token/user management).
+* `POST /auth/setup` goes through normal authentication and then requires
+  the bootstrap token; `GET /auth/setup` is public and only reveals whether
+  any user exists.
+* Every sign-in failure is a 401 with the message "invalid username or
+  password" and the same body. Exceptions by design: 429 when the per-IP
+  token bucket (`Config.LoginRateLimit`, default 10/min, burst 10, in
+  memory) is empty or when the account is locked. The lockout 429 does tell
+  an attacker that the username exists; the per-IP limit bounds how fast
+  that can be probed. Lockouts are counted by core (5 failures -> 15 min,
+  doubling per further failure, max 24 h; reset on success or admin password
+  reset).
+* `POST /auth/password` revokes all sessions of the user (core) and then
+  issues a new cookie for the calling browser. A wrong current password is
+  400 (not 401, so the console does not treat it as a sign-out) and counts
+  towards the lockout.
+* `POST /users` defaults `role` to `viewer`.
+* Client IP: `Config.ClientIP` (internal/server passes one that uses the
+  last `X-Forwarded-For` entry only for requests that passed the proxy
+  secret check); default is the host of `RemoteAddr`.

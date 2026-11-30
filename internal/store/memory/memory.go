@@ -36,6 +36,8 @@ type Store struct {
 	snapshots   map[string]*core.InventorySnapshot
 	audit       map[string]*core.AuditEvent
 	apiTokens   map[string]*core.APIToken
+	users       map[string]*core.User
+	sessions    map[string]*core.Session
 
 	seq int64
 }
@@ -57,6 +59,8 @@ func New() *Store {
 		snapshots:   map[string]*core.InventorySnapshot{},
 		audit:       map[string]*core.AuditEvent{},
 		apiTokens:   map[string]*core.APIToken{},
+		users:       map[string]*core.User{},
+		sessions:    map[string]*core.Session{},
 	}
 }
 

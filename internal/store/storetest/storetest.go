@@ -29,6 +29,10 @@
 //   - "ordered by X, then ID" means ID ascending as the tie breaker.
 //   - nil and empty slices/maps are interchangeable on read back.
 //   - CreateCommand overwrites any caller-provided Seq.
+//   - UpdateUser leaves Username and CreatedAt untouched; usernames are
+//     unique and looked up case-insensitively.
+//   - DeleteSession / TouchSession on a missing session -> ErrNotFound;
+//     DeleteUserSessions / DeleteExpiredSessions never return ErrNotFound.
 //   - UpdateCommand leaves DeviceID, Platform, Type, ProfileID, Seq and
 //     CreatedAt untouched; UpdateDevice and UpdateProfile leave Platform and
 //     CreatedAt untouched.
@@ -60,6 +64,8 @@ func Run(t *testing.T, newStore func(t *testing.T) core.Store) {
 		{"Inventory", inventoryTests},
 		{"Audit", auditTests},
 		{"APITokens", apiTokenTests},
+		{"Users", userTests},
+		{"Sessions", sessionTests},
 		{"Lifecycle", lifecycleTests},
 	}
 	for _, g := range groups {

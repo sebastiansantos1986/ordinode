@@ -242,6 +242,10 @@ func newEnvWith(t *testing.T, behindProxy bool, extraEnv func(dir string) map[st
 	log := slog.New(slog.NewTextHandler(logw, &slog.HandlerOptions{Level: slog.LevelDebug}))
 	app, err := server.New(context.Background(), cfg, server.Options{
 		Log: log, Version: "e2e", APNsBaseURL: e.apns.srv.URL, APNsHTTPClient: apnsClient,
+		// Cheap console-user password hashes (production: 600,000 PBKDF2
+		// iterations, ~2 s per hash under -race). The format and the
+		// production cost are covered by core's unit tests.
+		PasswordIterations: 1000,
 	})
 	must(t, err)
 	e.app = app

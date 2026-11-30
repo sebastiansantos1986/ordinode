@@ -52,6 +52,8 @@ type fakeStore struct {
 	snapshots    []*InventorySnapshot
 	audit        []*AuditEvent
 	apiTokens    map[string]*APIToken
+	users        map[string]*User
+	sessions     map[string]*Session
 	failCreateCm bool
 	failEnroll   bool // CreateEnrollment fails
 }
@@ -65,6 +67,8 @@ func newFakeStore() *fakeStore {
 		profiles:    map[string]*Profile{},
 		assignments: map[string]*Assignment{},
 		apiTokens:   map[string]*APIToken{},
+		users:       map[string]*User{},
+		sessions:    map[string]*Session{},
 	}
 }
 

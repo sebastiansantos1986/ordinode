@@ -39,6 +39,10 @@ type Options struct {
 	// SweepInterval is how often Services.Sweep runs (0 -> 5m; < 0 disables
 	// the background sweeper, e.g. in tests that call it themselves).
 	SweepInterval time.Duration
+
+	// PasswordIterations overrides the PBKDF2 cost of new console-user
+	// password hashes (0 -> core.PasswordIterations). Tests only.
+	PasswordIterations int
 }
 
 // DefaultSweepInterval is the Services.Sweep period.
@@ -113,6 +117,7 @@ func New(ctx context.Context, cfg *config.Config, opts Options) (*Server, error)
 		// CommandUnenroll on macOS removes the enrollment profile served by
 		// mdmserver (handler.go passes the same identifier).
 		AppleEnrollmentProfileIdentifier: mdmserver.DefaultProfileIdentifier,
+		PasswordIterations:               opts.PasswordIterations,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("services: %w", err)
@@ -148,7 +153,7 @@ func New(ctx context.Context, cfg *config.Config, opts Options) (*Server, error)
 }
 
 // startSweeper runs svcs.Sweep every interval (finishing admin unenrolls
-// the device never answered) until the returned stop function is called;
+// the device never answered, purging expired console sessions) until the returned stop function is called;
 // stop waits for a running sweep to return.
 func startSweeper(svcs *core.Services, interval time.Duration, log *slog.Logger) func() {
 	ctx, cancel := context.WithCancel(context.Background())
