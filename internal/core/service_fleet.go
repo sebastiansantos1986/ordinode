@@ -219,7 +219,9 @@ type AgentLinker interface {
 	// the agent is revoked or the device already has another active agent).
 	// When the agent leaves an agent-only (unmanaged) device that has no
 	// agent left, the newest agent inventory snapshot is copied to deviceID
-	// and the agent-only device is deleted. Audited "agent.linked".
+	// and the agent-only device is deleted. A pending link
+	// (Agent.PendingLink) is cleared: the admin decided. Audited
+	// "agent.linked".
 	LinkAgent(ctx context.Context, agentID, deviceID string) (*Agent, error)
 }
 
@@ -277,7 +279,9 @@ func (s *deviceService) LinkAgent(ctx context.Context, agentID, deviceID string)
 		}
 	}
 	from := a.DeviceID
+	pending := a.PendingLink
 	a.DeviceID = dev.ID
+	a.PendingLink = nil // an admin decided where the agent belongs
 	a.UpdatedAt = s.now()
 	if err := fs.UpdateAgent(ctx, a); err != nil {
 		return nil, fmt.Errorf("link agent: %w", err)
@@ -285,6 +289,9 @@ func (s *deviceService) LinkAgent(ctx context.Context, agentID, deviceID string)
 	details := map[string]string{
 		"device_id": dev.ID, "from_device_id": from, "platform": string(dev.Platform),
 		"agent_serial": NormalizeSerial(a.SerialNumber), "device_serial": NormalizeSerial(dev.SerialNumber),
+	}
+	if pending != nil {
+		details["pending_candidate_device_id"] = pending.CandidateDeviceID
 	}
 	if old, err := s.store.GetDevice(ctx, from); err == nil && old.Status == DeviceStatusUnmanaged {
 		left, err := fs.ListAgents(ctx, AgentFilter{DeviceID: from, Page: Page{Limit: 1}})

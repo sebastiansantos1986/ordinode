@@ -29,11 +29,34 @@ deferred feature scripts can register their routes first.
   status filter and on the dashboard. On the record, a notice explains it, and
   *Unenroll* and *Allow re-enrollment* are disabled. Commands were already disabled
   because only `enrolled` devices get them.
-* **"Pending-link approvals".** No API route approves an agent link: per D2 the server
-  links automatically. Instead, Agents shows a **Link review** card. It lists active
-  agents whose device is `unmanaged`, meaning they created a new agent-only record.
-  Each row offers *Revoke*, and the text points to MDM enrollment for adoption. If an
-  approval endpoint is added later, this card is where its buttons go.
+* **Link review (admins only).** Computers › Agents has a **Link review** card, shown
+  to admins only (viewers get 403 on `GET /agents/pending-links`, so the console does
+  not call it for them). It has three parts:
+  * *Pending agent links* (`GET /agents/pending-links`): agents that used an unbound
+    token and claimed the serial of an existing computer. Each row has a *Link to*
+    computer picker (same platform, the candidate pre-selected), **Approve**
+    (`POST /agents/{id}/link {"device_id"}`) and **Reject**
+    (`DELETE /agents/{id}/pending-link`), both behind a confirmation panel that says
+    what happens (replacement, placeholder deletion, revocation).
+  * *Agent-only computers*: active agents on their own agent-only record without a
+    pending claim, with a picker + **Link** (`POST /agents/{id}/link`, `device_id`
+    required) and *Revoke*.
+  * *Recent link decisions*: the last 8 audit events of `GET /audit?target_type=agent`
+    whose action is `agent.link_pending`, `agent.link_approved`,
+    `agent.link_rejected`, `agent.linked` or `agent.replaced`, with actor and target,
+    plus a link to the full audit log.
+  The agent list marks pending agents with a *Link pending* pill. On the computer
+  record, the **Agent** tab of a placeholder shows a *Link pending approval* card with
+  Approve / Reject, and the Agent tab of the claimed computer tells admins that an
+  agent claims its serial. All write controls carry `data-write`.
+* **Token commands.** `POST /agent-tokens` returns `windows_command` and
+  `macos_command`, which embed the secret. They are shown once in the reveal panel
+  (`showToken`), never stored (no sessionStorage/localStorage, no URL), and the panel
+  is cleared by *Done* or by leaving the page.
+* **Device rules.** Editing a saved rule and unticking "A reporting CrowdStrike sensor
+  counts as installed" sends `detect_source: "off"` (explicit opt-out, kept even for
+  rules named CrowdStrike/Falcon); a new rule with the box unticked leaves it unset
+  (the server infers it from the name).
 * **Simulation.** Remediation drafts, the *Draft remediation* buttons and End-user
   notifications all carry an orange "Simulation" pill and a banner that says nothing
   is installed, scheduled or restarted.
@@ -121,6 +144,10 @@ New calls in **app.js**:
 **agents.js**:
 
 * `GET /agents` `?platform=&status=&search=&limit=200`
+* `GET /agents/pending-links` (admins only; Link review card and the record's Agent tab)
+* `POST /agents/{id}/link` body `{"device_id":"…"}` (approve a pending link / link an agent-only agent)
+* `DELETE /agents/{id}/pending-link` (reject a claim)
+* `GET /audit` `?target_type=agent&limit=100` (existing; link decisions)
 * `POST /agents/{id}/revoke` (no body)
 * `DELETE /agents/{id}`
 * `GET /agent-tokens` `?limit=200`

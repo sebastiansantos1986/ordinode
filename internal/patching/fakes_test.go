@@ -15,14 +15,15 @@ import (
 
 // memStore is a hand-written in-memory patching.Store.
 type memStore struct {
-	mu        sync.Mutex
-	catalog   map[string]core.CatalogEntry
-	rems      []core.Remediation
-	plans     map[string]core.UpdatePlan
-	actions   []core.NotificationAction // newest first
-	snapshots map[string][]core.InventorySnapshot
-	metrics   map[string]map[string]core.MetricPoint
-	puts      int
+	mu            sync.Mutex
+	catalog       map[string]core.CatalogEntry
+	rems          []core.Remediation
+	plans         map[string]core.UpdatePlan
+	actions       []core.NotificationAction // newest first
+	notifications []core.AgentNotification
+	snapshots     map[string][]core.InventorySnapshot
+	metrics       map[string]map[string]core.MetricPoint
+	puts          int
 }
 
 func newMemStore() *memStore {
@@ -163,6 +164,18 @@ func (m *memStore) ListUpdatePlans(context.Context) ([]core.UpdatePlan, error) {
 		return out[i].ID < out[j].ID
 	})
 	return out, nil
+}
+func (m *memStore) ListNotifications(_ context.Context, f core.NotificationFilter) ([]core.AgentNotification, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := []core.AgentNotification{}
+	for _, n := range m.notifications {
+		if f.DeviceID == "" || n.DeviceID == f.DeviceID {
+			out = append(out, n)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt.After(out[j].CreatedAt) })
+	return page(out, f.Page), nil
 }
 func (m *memStore) ListNotificationActions(_ context.Context, f core.NotificationActionFilter) ([]core.NotificationAction, error) {
 	m.mu.Lock()

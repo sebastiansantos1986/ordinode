@@ -6,6 +6,13 @@ devices over MS-MDE2 + OMA-DM. A platform-neutral core (devices, enrollment
 tokens, command queue, profiles, assignments, inventory, audit) sits behind
 protocol front-ends and an admin REST API with an embedded UI.
 
+Since the PatchOps merge the same binary also runs the **Ordinode Agent**
+API (`/agent/v1/*`), **fleet posture** across MDM, the agent and read-only
+Intune / Jamf / CrowdStrike sources plus public CVE feeds, and **patch
+management** (catalog, findings, simulation-only remediation drafts, update
+plans, end-user notifications, evidence reports). See "Merged product"
+below and [docs/merge-patchops.md](docs/merge-patchops.md).
+
 The Go stubs in the tree are the contract: exported names, signatures and
 doc comments are authoritative. This document explains how they fit
 together. Where this document and a doc comment disagree, the doc comment in
@@ -25,7 +32,10 @@ the code wins (and the implementer notes the discrepancy in `NOTES.md`).
        ──► /mdm/apple/connect (mdmserver) ────┤        ├── apple/commands  (plist builders/parsers)
                                               │        └── windows/omadm   (CSP op builders/parsers)
  Windows ► /EnrollmentServer/*.svc (enroll) ──┤
-         ► /ManagementServer/MDM.svc (omadm) ─┘
+         ► /ManagementServer/MDM.svc (omadm) ─┤
+ Ordinode Agent ► /agent/v1/* (agentapi) ─────┘   core.Services.{Agents,Notifications,AgentDeploy,
+                                                  Sources,Feeds,Posture,Patching} ──► core.FleetStore
+ Intune / Jamf / CrowdStrike ◄── connectors (read-only)   SOFA / MSRC / KEV ◄── feeds
 ```
 
 Key decisions
@@ -104,7 +114,8 @@ Key decisions
 | `/EnrollmentServer/Policy.svc` | POST | windows/enroll |
 | `/EnrollmentServer/Enrollment.svc` | POST | windows/enroll |
 | `/ManagementServer/MDM.svc` | POST | windows/omadm |
-| `/api/v1/…` | see `internal/api/doc.go` | api |
+| `/agent/v1/…` (`core.PathAgent*`) | see `internal/core/paths.go` | agentapi |
+| `/api/v1/…` | see `internal/api/doc.go` and `internal/api/fleet_routes.go` | api |
 | `/ui/` | GET | web |
 | `/healthz` | GET | cmd/ordinode |
 
@@ -146,19 +157,115 @@ apple/commands, windows/omadm    -> additionally agentinstall (agent install com
 server                           -> additionally every package above
 ```
 
-### PatchOps merge (fleet posture, patching, Ordinode Agent)
+### Merged product (PatchOps → Ordinode)
 
-The features of PatchOps (fleet posture across Ordinode MDM, the Ordinode
-Agent and read-only Intune / Jamf / CrowdStrike sources; public CVE feeds;
-patch catalog, findings, simulation-only remediation drafts, update plans;
-end-user notifications) are being ported into this binary. The design,
-feature map, contracts and implementer ownership map are in
-[docs/merge-patchops.md](docs/merge-patchops.md). Contract files:
-`internal/core/{types_agent,types_fleet,store_fleet,services_fleet,fleet_helpers}.go`,
-`internal/api/fleet_routes.go`, `migrations/0004_patchops_merge.sql`.
-Agent requests use `/agent/v1/*` (`core.PathAgent*`) with a client
-certificate from our CA (template `agent-identity`); only
-`POST /agent/v1/enroll` (short-lived token + CSR) works without one.
+The PatchOps merge is complete ([docs/merge-patchops.md](docs/merge-patchops.md)
+has the decisions, the feature map and what is left for later). Contract
+files: `internal/core/{types_agent,types_fleet,store_fleet,services_fleet,fleet_helpers}.go`,
+`internal/api/fleet_routes.go`, `migrations/0004_patchops_merge.sql` and
+`0005_agent_links_c_lower.sql`.
+
+**Packages**
+
+| Package | Role |
+|---|---|
+| `internal/agentapi` | `core.AgentService`, `NotificationService`, `AgentDeployer`, `EnrollmentHook`; the `/agent/v1/*` handler; agent tokens, CSR enrollment, renewal, heartbeat, inventory, serial-spoofing protection and link review (`LinkApprover`), MDM install tickets |
+| `internal/agentinstall` | pure builders of the `InstallAgent` / `InstallAgentConfig` MDM payloads (macOS manifest + managed-preferences profile, Windows MSI `DownloadInstall`) |
+| `internal/connectors` (+ `intune`, `jamf`, `crowdstrike`) | read-only `SourceConnector`s and `connectors.Service` (`core.SourceService`): scheduled sync, `source_records`/`source_states`, Intune group membership |
+| `internal/feeds` | SOFA (Apple), MSRC CVRF, CISA KEV with conditional GET; state in `feed_states` |
+| `internal/posture` (+ `query`, `posturetest`) | merge of MDM + agent + external records by serial (hostname fallback) into `FleetDevice`s, checks, risk score, software/OS rules, tracked KBs, dashboards, the Cyclops-style query language; `posture.Service` (`core.PostureService`) with a 5-minute cache and daily history |
+| `internal/patching` | catalog, findings (`Assess`), simulation-only remediation drafts, update plans (rings, progress from inventory), evidence reports (JSON/CSV) |
+| `internal/server` | builds every service from config, mounts `/agent/v1/`, runs the source scheduler, the feeds refresher and posture invalidation (`OnSynced`), adapts `agentapi.LinkApprover` to `api.AgentLinkService` |
+| `web/static/{fleet,patching,agents}.js` | the console screens of the merge (posture, explore, dashboards, rules, findings, catalog, plans, notifications, evidence, agents, link review, sources, agent settings) |
+
+**One device record.** MDM devices and agents share `core.Device`. An agent
+always reports to one Device: the device its token is bound to; else an
+agent-only (`unmanaged`) device with the same serial and no active agent;
+else a new agent-only device (identifier `agent:<SERIAL>`). An agent with an
+unbound token that claims the serial of a managed device, or of an
+agent-only device whose agent is still active, gets a separate placeholder
+device (no serial, identifier `agent:<agent ID>`) and a **pending link**
+(`Agent.PendingLink`). Its inventory never carries the claimed serial and
+the posture merge ignores the serial, so its data cannot reach the real
+device until an admin approves it (`POST /api/v1/agents/{id}/link`,
+audited `agent.link_approved`) or rejects it (`DELETE
+/api/v1/agents/{id}/pending-link`: agent revoked and deleted, placeholder
+removed, `agent.link_rejected`). An MDM enrollment adopts an agent-only
+device of the same serial in place only when every agent on it used a
+token bound to it or an admin approved re-enrollment (`device.adopted`);
+otherwise `device.adoption_refused`, and an admin can move the agent with
+`POST agents/{id}/link {device_id}` (core `AgentLinker`, `agent.linked`).
+Windows MDM enrollment carries no serial, so core merges when the first MDM
+inventory reports it.
+
+**Agent security model.**
+
+* No shared secret. Enrollment needs a short-lived `AgentEnrollmentToken`
+  (24 h default, 30 days max, optionally single-use and bound to one device;
+  only its SHA-256 is stored) plus a PKCS#10 CSR (ECDSA P-256/P-384 or RSA ≥
+  2048). The server chooses the subject (`ordinode-agent:<agent ID>`) and
+  issues an `agent-identity` certificate (90 days, renewed through
+  `/agent/v1/renew` when a third is left). The private key never leaves the
+  agent (Windows machine store, non-exportable; macOS keychain).
+* Every other `/agent/v1/*` call needs that certificate (mTLS, or the proxy
+  header mode with the proxy secret, as for Windows OMA-DM). The handler
+  checks `CA.Verify`, the `agent-identity` template, and the fingerprint
+  and CN against an **active** agent. MDM identity certificates are refused
+  on the agent API, agent certificates never identify an MDM device.
+* Enrollment is rate limited (10/min per client IP and per token) and
+  compensated: a failure after the token use was consumed deletes the agent
+  and a device created for it, revokes the issued certificate and gives the
+  token use back (as core's `WindowsEnroll`).
+* `POST /api/v1/agent-tokens` returns the secret and ready-to-copy install
+  commands that embed it. They are shown once (no-store response, never
+  stored, logged or audited). MDM-driven installs carry an **install
+  ticket** instead of a token; it can be redeemed only after the device
+  acknowledged the install command, once (a replay burns it and revokes the
+  agent).
+* At most one active agent per device; a new one revokes the old
+  (`agent.replaced`). Revocation revokes the certificate.
+* Agents only report data and fetch policy/notifications. Remediation and
+  notifications are **simulation only**: nothing is downloaded, executed or
+  installed by the server or the agent on its behalf.
+
+**Flows.**
+
+```
+Agent enroll:  agent ─POST /agent/v1/enroll {token, CSR, platform, serial}─► agentapi.Enroll
+                 lookup token (or install ticket) → ConsumeAgentToken → resolve device (rules above)
+                 → CA.IssueFromCSR → CreateAgent (PendingLink when claimed) → policy
+                 ── any failure: rollback (delete agent/device, revoke cert, ReleaseAgentToken)
+               ◄─ 201 {agent, device_id, certificate, ca_certificates, policy}; audit agent.enrolled
+Inventory:     agent ─mTLS POST /agent/v1/inventory─► InventorySnapshot{Source:"Agent"} on the agent's device
+Posture:       GET /api/v1/posture → posture.Service.Snapshot: MDMRecords + AgentRecords + source_records
+                 → Merge (serial, hostname) → Compute (checks, rules, KBs, CVEs) → cache (5 min / Invalidate)
+Sync:          connectors.Service (every posture_sync_minutes) → ReplaceSourceRecords → OnSynced → Invalidate
+Patching:      findings = FleetDevice apps vs catalog; plans evaluate rings from inventory; evidence = plan
+                 members + inventory history + notification counts (sent, delivered, acknowledged, actions)
+MDM install:   POST devices/{id}/actions/install-agent → AgentDeployer → InstallAgentConfig + InstallAgent
+                 commands (ticket inside) → device acknowledges → agent enrolls with the ticket
+Link review:   GET agents/pending-links → POST agents/{id}/link | DELETE agents/{id}/pending-link
+```
+
+**Storage.** `core.FleetStore` (memory and PostgreSQL) holds agents (with
+`PendingLink`), agent tokens, source records/states, feed states, catalog,
+remediations, update plans, notifications and actions, settings (JSON) and
+daily metric points. Migration 0005 also rebuilds the case-insensitive
+unique indexes of 0002/0003/0004 on `lower(x COLLATE "C")`, so uniqueness
+and lookups do not depend on the database locale (an ICU `tr-TR` database
+lower-cases `I` to `ı`).
+
+**Audit vocabulary added by the merge** (documented on `core.AuditEvent`):
+`device.adopted device.adoption_refused agent.enrolled agent.enroll_failed
+agent.renewed agent.replaced agent.revoked agent.deleted
+agent.policy_updated agent.deployment_updated agent.deploy_queued
+agent.link_pending agent.link_approved agent.link_rejected agent.linked
+agent_token.created agent_token.revoked notification.queued
+notification.settings_updated catalog.saved catalog.deleted
+remediation.drafted update_plan.saved update_plan.deleted
+posture.rules_saved posture.patches_saved dashboard.saved dashboard.deleted
+source.sync_requested feeds.refresh_requested`. Notification *actions* are
+evidence records, not audit events.
 
 ---
 
@@ -767,5 +874,11 @@ var OIDChallengePassword asn1.ObjectIdentifier
   replica.
 * Windows remote lock is not supported.
 * Windows push (WNS) not implemented; Windows devices poll per DMClient schedule.
-* Federated / Entra ID enrollment, MSI app deployment
-  (EnterpriseDesktopAppManagement) are future work.
+* Federated / Entra ID enrollment and general MSI app deployment
+  (EnterpriseDesktopAppManagement) are future work; only the Ordinode Agent
+  installer uses it.
+* Merge leftovers (see docs/merge-patchops.md §7 "Later"): signed agent
+  packages, a shared Go agent, real remediation execution, an operator
+  role, maintenance windows, scheduled reports, redaction of agent install
+  payloads for viewers. The source scheduler, feeds refresher, posture
+  cache and enroll rate limits are in process (single replica).

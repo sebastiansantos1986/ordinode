@@ -530,7 +530,7 @@
             h('div', { class: 'card-head' }, h('h2', { id: 'ev-h', text: rep.title || 'Evidence report' }), h('div', { class: 'actions' }, jsonBtn, csvBtn)),
             h('p', { class: 'card-note' }, 'Generated ', timeEl(rep.generated_at, false), rep.organization ? ' for ' + rep.organization : '', rep.id ? ' · report ' + rep.id : ''),
             Object.keys(sum).length ? h('div', { class: 'stats' }, Object.keys(sum).map(function (k) { return O.statTile(k.replace(/_/g, ' '), nf(sum[k]), null, null); })) : null,
-            Object.keys(notif).length ? kvGrid(Object.keys(notif).map(function (k) { return ['Notifications ' + k, nf(notif[k])]; })) : null));
+            Object.keys(notif).length ? kvGrid(Object.keys(notif).map(function (k) { return ['Notifications ' + k.replace(/_/g, ' '), nf(notif[k])]; })) : null));
           out.append(tableCard('Devices (' + (rep.rows || []).length + ')', table('tbl-min-960', 'Evidence rows', ['Device', 'Platform', 'Ring', 'Before', 'After', 'Status', 'Evidence', 'Observed'], (rep.rows || []).slice(0, 1000).map(function (x) {
             return h('tr', null, h('td', null, h('a', { href: deviceHref(x.device_id), text: x.hostname || x.device_id })), h('td', { text: platformLabel(x.platform) }), h('td', { text: x.ring || '—' }),
               h('td', { text: x.before_version || '—' }), h('td', { text: x.after_version || '—' }), h('td', { text: x.status }),

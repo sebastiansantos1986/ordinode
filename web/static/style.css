@@ -284,7 +284,7 @@ fieldset.items legend { padding: 0; margin-bottom: 6px; }
 .results li { display: flex; gap: 8px; font-size: 13px; flex-wrap: wrap; }
 
 /* ---------- record ---------- */
-.tabs { display: flex; gap: 2px; border-bottom: 1px solid var(--input); overflow-x: auto; }
+.tabs { display: flex; gap: 2px; border-bottom: 1px solid var(--input); overflow-x: auto; overflow-y: hidden; }
 .tab { height: 38px; padding: 0 16px; border: 0; background: transparent; font-size: 13.5px; font-weight: 600; color: var(--text-3); margin-bottom: -1px; white-space: nowrap; }
 .tab:hover { color: var(--text); }
 .tab[aria-selected="true"] { color: var(--primary); box-shadow: inset 0 -2px 0 var(--primary); }
@@ -469,3 +469,14 @@ textarea.input { width: 100%; height: auto; padding: 8px 10px; resize: vertical;
 .axis-dates { display: flex; justify-content: space-between; font-size: 11px; color: var(--muted); }
 .card > .legend { flex: none; }
 .table-card > .card-note.pad-x { margin: 0; }
+
+/* Agents › Link review */
+.btn-sm { height: 28px; padding: 0 10px; font-size: 12px; }
+.btn-sm + .btn-link, .btn-sm + .btn-sm { margin-left: 10px; }
+.select-sm { max-width: 260px; height: 30px; font-size: 13px; }
+.audit-mini { list-style: none; margin: 6px 0 0; padding: 0; font-size: 13px; }
+.audit-mini li { padding: 5px 0; border-top: 1px solid var(--border, #e5e7eb); }
+.audit-mini li:first-child { border-top: 0; }
+.card-warn { border-left: 3px solid var(--orange, #F79009); }
+.card-head .pills { display: inline-flex; gap: 8px; align-items: center; }
+.card-note + .inner-table, .card-note + .scroll-x { margin-top: 10px; }

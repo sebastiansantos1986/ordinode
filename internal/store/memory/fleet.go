@@ -398,6 +398,9 @@ func (s *Store) ListAgents(ctx context.Context, f core.AgentFilter) ([]core.Agen
 		if f.DeviceID != "" && a.DeviceID != f.DeviceID {
 			continue
 		}
+		if f.PendingLink && a.PendingLink == nil {
+			continue
+		}
 		if search != "" &&
 			!strings.Contains(strings.ToLower(a.Hostname), search) &&
 			!strings.Contains(strings.ToLower(a.SerialNumber), search) &&

@@ -1,10 +1,12 @@
 # Merging PatchOps into Ordinode
 
-Status: architecture and skeleton (contracts compile, stubs return
-`core.ErrNotImplemented`, their tests skip). This document is the plan for the
-seven implementation modules. **Where this document and a Go doc comment
-disagree, the Go doc comment wins** (as in `ARCHITECTURE.md`). The implementer
-records the discrepancy in the package's `NOTES.md`.
+Status: **complete.** All seven modules landed and were integrated (§9).
+The product is one binary, one store, one console and one login, as
+decided in §1. What was not ported is listed in §7 ("Dropped" and
+"Later"); "Later" items stay open. `ARCHITECTURE.md` ("Merged product")
+describes the result; this document stays as the record of the decisions.
+**Where this document and a Go doc comment disagree, the Go doc comment
+wins** (as in `ARCHITECTURE.md`).
 
 Sources reviewed: PatchOps at `sebastiansantos1986/patchops`. That covers
 `services/control-plane/src/**` and its tests, `index.html` (the 7,067-line
@@ -269,7 +271,8 @@ agent* action).
 
 ## 5. Contract reference
 
-Authoritative files (architect-owned; do **not** edit):
+Authoritative files (architect-owned during the module phase; the
+integration in §9 changed some of them):
 
 | File | Contents |
 |---|---|
@@ -281,7 +284,7 @@ Authoritative files (architect-owned; do **not** edit):
 | `internal/core/paths.go` | `PathAgent*` |
 | `internal/core/fleet_helpers.go` | **Implemented:** `CompareVersions`, `NormalizeSerial`, `SoftwareIdentity`, `SeverityWeight`, `ValidSeverity`, `NormalizeKB`, `WindowsBuildParts`, `MacReleaseIndex` |
 | `internal/pki/issue.go` (case `CertTemplateAgentIdentity`) | **Implemented:** agent certificate template (with test) |
-| `internal/api/fleet_routes.go` | `FleetRoutes` (exact admin routes), `AgentTokenCreated` |
+| `internal/api/fleet_routes.go` | `FleetRoutes` (exact admin routes, incl. the link review routes, `AdminOnly`), `AgentTokenCreated` |
 | `internal/contract/*_test.go` | Compile-time assertions of every exported constructor and interface |
 | package `doc.go` files of the new packages | Behaviour, allowed imports, required tests |
 
@@ -294,9 +297,17 @@ notification.settings_updated catalog.saved catalog.deleted remediation.drafted
 update_plan.saved update_plan.deleted posture.rules_saved posture.patches_saved
 dashboard.saved dashboard.deleted source.sync_requested feeds.refresh_requested`.
 
+Added during implementation and integration (serial-spoofing protection):
+`device.adoption_refused` (an MDM enrollment did not adopt an agent-only
+device created with an unbound token), `agent.link_pending` (an agent
+claimed the serial of an existing device), `agent.link_approved`,
+`agent.link_rejected` (admin decision on that claim) and `agent.linked` (an
+admin moved an agent to another device).
+
 New target types: `agent agent_token notification catalog_entry remediation
 update_plan dashboard source settings`. Notification *actions* are evidence
-records, not audit events. Secrets are never put in audit details.
+records, not audit events. Secrets are never put in audit details. The full
+list is on `core.AuditEvent`.
 
 ### 5.2 Error mapping
 
@@ -543,21 +554,26 @@ install commands for viewers.
    PatchOps tests first, with the same fixtures and expectations.
 2. **Agent identity code is unproven.** The PowerShell CSR and machine-store
    flow needs .NET Framework 4.7.2+ and has not run on Windows yet. The Swift
-   `AgentIdentity` (hand-built DER CSR, keychain identity) is not written and
-   cannot be compiled in this environment. Until M4 lands it, the macOS
-   agent cannot enroll.
+   `AgentIdentity` (hand-built DER CSR, keychain identity) is written but
+   could not be compiled in this environment. Both still need a run on real
+   Windows and macOS machines.
 3. **mTLS behind proxies.** Header mode requires the proxy to request client
    certificates on `/agent/v1/` while still allowing the enroll call without
    one. A misconfigured proxy silently breaks every agent. Mitigation: deploy
    examples plus an e2e test in header mode.
 4. **Token exposure on MDM-driven installs.** The device-bound single-use
    token travels in the MSI command line and in the managed preferences, and
-   is stored in the command payload that viewers can read. The 7-day TTL,
-   single use and device binding limit the impact; redaction is *later*.
+   is stored in the command payload that viewers can read. As built, the
+   payload carries an install ticket that is redeemable only after the
+   device acknowledged the install, once (see `internal/agentapi/NOTES.md`);
+   redaction for viewers is still *later*.
 5. **Serial spoofing.** Anyone holding an unbound agent token can enroll a
    fake agent claiming a real serial and attach inventory to that device.
-   Mitigations: short-lived tokens, MDM fields stay authoritative, replacement
-   is audited, and device-bound tokens are recommended for MDM-managed
+   As built, an unbound token never links an agent to a device that is
+   managed or already has an active agent: the claim waits on a placeholder
+   device for an admin (Link review, §9 #1), its serial is ignored by the
+   posture merge, and MDM adoption of agent-only devices needs a bound token
+   or an approval. Device-bound tokens are recommended for MDM-managed
    fleets.
 6. **Single replica.** The source scheduler, feeds refresh, posture cache and
    enroll rate limit are in-process. This matches Ordinode's existing
@@ -575,3 +591,25 @@ install commands for viewers.
 10. **UI size.** The PatchOps console is 7k lines. Porting it into Ordinode's
     vanilla `app.js` without a build step is the biggest single work item
     (M7).
+
+---
+
+## 9. Integration (done)
+
+After the seven modules landed, the integration resolved the contract
+problems they recorded in their `NOTES.md`:
+
+| # | Problem | Resolution |
+|---|---|---|
+| 1 | No admin routes / console flow for agent link approval | `GET agents/pending-links` (admin only), `POST agents/{id}/link {device_id?}`, `DELETE agents/{id}/pending-link` are in `api.FleetRoutes` (new `AdminOnly` flag) and `openapi.json`. Computers › Agents › *Link review* shows pending claims (approve to a chosen computer / reject, with confirmation), agent-only computers (link / revoke) and recent link decisions from the audit log; the computer record's Agent tab shows the pending state. `internal/e2e/ui_test.go` checks the calls and response shapes. |
+| 2 | Pending links stored in a settings document | `core.Agent.PendingLink` (`AgentPendingLink`) and `AgentFilter.PendingLink`; migration `0005` adds the `link_*` columns to `agents`, copies the old `agent.pending_links` document and deletes it. Memory, PostgreSQL and `storetest` cover it. The posture merge ignores the claimed serial of a pending agent. |
+| 3 | Evidence reports had no sent/delivered notification counts | `patching.Store` has `ListNotifications`; plan evidence counts sent, delivered and acknowledged notifications of plan members in the plan window, plus `devices_acted`, `deferred` and one count per action. |
+| 4 | Legacy rule name patterns lost through the API | `core.SoftwareRule.MacOS/Windows` (`RulePatterns`: list or comma-separated string) are accepted and converted into `detect` conditions by `posture.SanitizeSoftwareRule`. |
+| 5 | `detect_source` null vs absent | `core.RuleDetectSource` tri-state: unset (inferred), `crowdstrike`, `off` (null and the old `none` decode as `off`). |
+| 6 | `EvaluateSoftwareRule` guessed whether CrowdStrike is connected | `FleetDevice.CrowdStrikeConnected`, set by `posture.Compute`. |
+| 7 | Findings filter rejected `status=all` | `core.FindingStatusAll`; the API accepts it (the console's "All statuses" used it). |
+| 8 | `lower()` unique indexes depend on the database locale | Migration `0005` rebuilds the Windows identifier, username and update-plan name indexes on `lower(x COLLATE "C")`; the queries use the same expressions, and searches also compare with ASCII folding. 0001–0004 are unchanged. |
+| 9 | Agent enroll not atomic | Compensation in `agentapi.Enroll`: until the commit point, a failure deletes the agent and a device created for it, revokes the issued certificate and releases the token use; the policy is read and the install ticket marked before the commit. Tested with failure injection. |
+| 10 | `macos_command` embeds the token | Documented on `api.AgentTokenCreated`: shown once, `Cache-Control: no-store`, never stored, logged or audited (API test). |
+| 11 | Audit vocabulary | §5.1 and `core.AuditEvent`. |
+

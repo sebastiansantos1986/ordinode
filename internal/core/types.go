@@ -641,12 +641,31 @@ type InstalledProfile struct {
 //	user.created user.updated user.disabled user.enabled user.deleted
 //	user.login user.login_failed user.locked user.logout
 //	user.password_changed user.password_reset
+//
+// PatchOps merge (fleet posture, patching, Ordinode Agent):
+//
+//	device.adopted device.adoption_refused
+//	agent.enrolled agent.enroll_failed agent.renewed agent.replaced
+//	agent.revoked agent.deleted agent.policy_updated
+//	agent.deployment_updated agent.deploy_queued
+//	agent.link_pending agent.link_approved agent.link_rejected agent.linked
+//	agent_token.created agent_token.revoked
+//	notification.queued notification.settings_updated
+//	catalog.saved catalog.deleted remediation.drafted
+//	update_plan.saved update_plan.deleted
+//	posture.rules_saved posture.patches_saved dashboard.saved dashboard.deleted
+//	source.sync_requested feeds.refresh_requested
+//
+// Target types: "device","command","profile","enrollment_token",
+// "api_token","user", and for the merge "agent","agent_token",
+// "notification","catalog_entry","remediation","update_plan","dashboard",
+// "source","settings". Secrets never go into Details.
 type AuditEvent struct {
 	ID         string            `json:"id"`
 	Time       time.Time         `json:"time"`
 	Actor      string            `json:"actor"` // see ActorFromContext
 	Action     string            `json:"action"`
-	TargetType string            `json:"target_type"` // "device","command","profile","enrollment_token","api_token","user"
+	TargetType string            `json:"target_type"` // see the target types above
 	TargetID   string            `json:"target_id"`
 	Details    map[string]string `json:"details,omitempty"`
 }

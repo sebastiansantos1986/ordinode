@@ -163,16 +163,17 @@ Required by the changes above:
   buffer first so a failure still answers with a JSON error.
 * `GET devices/{id}/agent` checks that the device exists (404) and returns
   the first active agent (404 "no active agent" otherwise).
-* `POST agent-tokens`: `macos_command` also carries the token
+* `POST agent-tokens`: both commands carry the token
   (`ORDINODE_SERVER_URL='…' ORDINODE_ENROLLMENT_TOKEN='…' sh install-on-mac.sh`,
-  as `agents/macos/OrdinodeAgent/scripts/install.sh` expects); the comment
-  in fleet_routes.go shows only the URL. Values are shell / PowerShell
-  quoted.
+  as `agents/macos/OrdinodeAgent/scripts/install.sh` expects), as the
+  `AgentTokenCreated` comment now says. Values are shell / PowerShell
+  quoted. The response is `no-store`, nothing logs or audits it
+  (`TestAgentTokenCreatedCommands`).
 * `POST devices/{id}/commands` rejects `agent_install` and the types
   `InstallAgent` / `InstallAgentConfig` (400).
-* Finding `status` accepts outdated | compliant | unmanaged (core also
-  documents "all"; not accepted here because `FindingFilter` lists only the
-  three constants — **contract question** for the architect).
+* Finding `status` accepts outdated | compliant | unmanaged | all
+  (`core.FindingStatusAll`; resolved at integration — the console's "All
+  statuses" filter sent `all` and got 400 before).
 
 ## Contract problems (core)
 
@@ -190,8 +191,8 @@ Required by the changes above:
   (`UpdateAgent`), the newest agent snapshot is copied and the agent-only
   device is deleted (its notifications/remediations cascade). Audited
   `device.adopted` with `merged_device_id`.
-* **Agent link approval (added; not in fleet_routes.go — the architect
-  should add them to `FleetRoutes`):**
+* **Agent link approval** (in `FleetRoutes` since the integration;
+  `GET agents/pending-links` has `AdminOnly`):
   * `GET /api/v1/agents/pending-links` -> `{"items":[PendingAgentLink]}`
     (admins only; viewers 403). Served by `Config.AgentLinks`, which the
     server adapts from agentapi's `LinkApprover` (the API may only import
@@ -203,7 +204,7 @@ Required by the changes above:
     DeviceService, service_fleet.go; device_id required; audited
     `agent.linked`): 400 platform mismatch, 404 unknown agent/device, 409
     revoked agent or another active agent on the device.
-  * `DELETE /api/v1/agents/{id}/pending-link` -> 204: rejects the claim by
-    deleting the agent registration (agentapi `Delete`: certificate
-    revoked, placeholder device removed, audited `agent.deleted`); 404 when
-    the agent has no pending link.
+  * `DELETE /api/v1/agents/{id}/pending-link` -> 204: rejects the claim
+    (agentapi `RejectLink`: certificate revoked, agent deleted, placeholder
+    device removed; audited `agent.link_rejected` and `agent.deleted`); 404
+    when the agent has no pending link.

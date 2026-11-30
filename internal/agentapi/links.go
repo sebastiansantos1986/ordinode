@@ -3,6 +3,7 @@ package agentapi
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sort"
 	"strings"
 	"time"
@@ -36,15 +37,18 @@ import (
 //     device's previous agent and deletes the placeholder; or deletes the
 //     agent (AgentService.Delete) to reject it.
 //
-// Pending links are stored as one JSON settings document
-// (SettingPendingLinks) because the frozen core.Agent has no field for it.
+// Pending links are stored on the agent itself (core.Agent.PendingLink,
+// migration 0005). Before that they lived in the settings document
+// SettingPendingLinks; 0005 moves the rows over and deletes the document.
 
-// SettingPendingLinks is the settings key of the pending-link document
-// (map agent ID -> PendingLink).
+// SettingPendingLinks is the settings key of the pre-0005 pending-link
+// document (map agent ID -> PendingLink). Only migration 0005 reads it.
+//
+// Deprecated: pending links are core.Agent.PendingLink.
 const SettingPendingLinks = "agent.pending_links"
 
 // PendingLink is an agent waiting for an admin to confirm which device it
-// belongs to.
+// belongs to (the list form of core.Agent.PendingLink).
 type PendingLink struct {
 	AgentID string `json:"agent_id"`
 	// DeviceID is the placeholder device the agent reports to meanwhile.
@@ -57,11 +61,12 @@ type PendingLink struct {
 	CreatedAt         time.Time     `json:"created_at"`
 }
 
-// LinkApprover is implemented by *Service. The admin API (M6) can reach it
-// with a type assertion on core.Services.Agents; the routes are not in the
-// frozen api.FleetRoutes yet (see NOTES.md).
+// LinkApprover is implemented by *Service. internal/server adapts it to
+// api.AgentLinkService (GET agents/pending-links, POST agents/{id}/link,
+// DELETE agents/{id}/pending-link).
 type LinkApprover interface {
-	// PendingLinks lists agents waiting for a link decision (oldest first).
+	// PendingLinks lists active agents waiting for a link decision
+	// (oldest first).
 	PendingLinks(ctx context.Context) ([]PendingLink, error)
 	// ApproveLink links a pending agent to deviceID ("" = the candidate):
 	// the device must exist and have the agent's platform. The device's
@@ -69,78 +74,34 @@ type LinkApprover interface {
 	// ErrNotFound when the agent has no pending link. Audited
 	// "agent.link_approved".
 	ApproveLink(ctx context.Context, agentID, deviceID string) (*core.Agent, error)
+	// RejectLink refuses a pending link: the agent registration is revoked
+	// (certificate too) and deleted, and its placeholder device removed.
+	// ErrNotFound when the agent has no pending link. Audited
+	// "agent.link_rejected" and "agent.deleted".
+	RejectLink(ctx context.Context, agentID string) error
 }
 
-func (s *Service) loadPendingLinksLocked(ctx context.Context) (map[string]PendingLink, error) {
-	m := map[string]PendingLink{}
-	if _, err := s.getSetting(ctx, SettingPendingLinks, &m); err != nil {
-		return nil, err
-	}
-	if m == nil {
-		m = map[string]PendingLink{}
-	}
-	return m, nil
+func pendingLinkOf(a *core.Agent) PendingLink {
+	return PendingLink{AgentID: a.ID, DeviceID: a.DeviceID, CandidateDeviceID: a.PendingLink.CandidateDeviceID,
+		Platform: a.Platform, ClaimedSerial: a.PendingLink.ClaimedSerial, Hostname: a.Hostname, CreatedAt: a.PendingLink.RequestedAt}
 }
 
-func (s *Service) savePendingLinkLocked(ctx context.Context, p PendingLink) error {
-	m, err := s.loadPendingLinksLocked(ctx)
-	if err != nil {
-		return err
-	}
-	m[p.AgentID] = p
-	return s.putSetting(ctx, SettingPendingLinks, m)
-}
-
-func (s *Service) removePendingLinkLocked(ctx context.Context, agentID string) error {
-	m, err := s.loadPendingLinksLocked(ctx)
-	if err != nil {
-		return err
-	}
-	if _, ok := m[agentID]; !ok {
-		return nil
-	}
-	delete(m, agentID)
-	return s.putSetting(ctx, SettingPendingLinks, m)
-}
-
-func (s *Service) pendingLinkLocked(ctx context.Context, agentID string) (*PendingLink, error) {
-	m, err := s.loadPendingLinksLocked(ctx)
-	if err != nil {
-		return nil, err
-	}
-	p, ok := m[agentID]
-	if !ok {
-		return nil, nil
-	}
-	return &p, nil
-}
-
-// PendingLinks implements LinkApprover. Links whose agent no longer exists
-// or is revoked are dropped.
+// PendingLinks implements LinkApprover. Revoked agents are not listed.
 func (s *Service) PendingLinks(ctx context.Context) ([]PendingLink, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	m, err := s.loadPendingLinksLocked(ctx)
-	if err != nil {
-		return nil, err
-	}
-	out := make([]PendingLink, 0, len(m))
-	stale := false
-	for id, p := range m {
-		a, err := s.cfg.Store.GetAgent(ctx, id)
-		if errors.Is(err, core.ErrNotFound) || (err == nil && a.Status != core.AgentStatusActive) {
-			delete(m, id)
-			stale = true
-			continue
-		}
+	out := []PendingLink{}
+	for off := 0; ; off += core.MaxPageLimit {
+		list, err := s.cfg.Store.ListAgents(ctx, core.AgentFilter{Status: core.AgentStatusActive, PendingLink: true,
+			Page: core.Page{Limit: core.MaxPageLimit, Offset: off}})
 		if err != nil {
 			return nil, err
 		}
-		out = append(out, p)
-	}
-	if stale {
-		if err := s.putSetting(ctx, SettingPendingLinks, m); err != nil {
-			s.cfg.Log.Warn("agentapi: prune pending links", "err", err)
+		for i := range list {
+			if list[i].PendingLink != nil {
+				out = append(out, pendingLinkOf(&list[i]))
+			}
+		}
+		if len(list) < core.MaxPageLimit {
+			break
 		}
 	}
 	sort.Slice(out, func(i, j int) bool {
@@ -152,6 +113,20 @@ func (s *Service) PendingLinks(ctx context.Context) ([]PendingLink, error) {
 	return out, nil
 }
 
+// RejectLink implements LinkApprover.
+func (s *Service) RejectLink(ctx context.Context, agentID string) error {
+	a, err := s.cfg.Store.GetAgent(ctx, agentID)
+	if err != nil {
+		return err
+	}
+	if a.PendingLink == nil || a.Status != core.AgentStatusActive {
+		return fmt.Errorf("agent %s has no pending link: %w", agentID, core.ErrNotFound)
+	}
+	s.audit(ctx, "agent.link_rejected", "agent", a.ID, map[string]string{
+		"device_id": a.DeviceID, "candidate_device_id": a.PendingLink.CandidateDeviceID, "serial_number": a.PendingLink.ClaimedSerial})
+	return s.Delete(ctx, agentID)
+}
+
 // ApproveLink implements LinkApprover.
 func (s *Service) ApproveLink(ctx context.Context, agentID, deviceID string) (*core.Agent, error) {
 	if strings.TrimSpace(agentID) == "" {
@@ -159,17 +134,14 @@ func (s *Service) ApproveLink(ctx context.Context, agentID, deviceID string) (*c
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	p, err := s.pendingLinkLocked(ctx, agentID)
-	if err != nil {
-		return nil, err
-	}
-	if p == nil {
-		return nil, core.ErrNotFound
-	}
 	a, err := s.cfg.Store.GetAgent(ctx, agentID)
 	if err != nil {
 		return nil, err
 	}
+	if a.PendingLink == nil {
+		return nil, fmt.Errorf("agent %s has no pending link: %w", agentID, core.ErrNotFound)
+	}
+	p := pendingLinkOf(a)
 	if a.Status != core.AgentStatusActive {
 		return nil, invalidf("agent %s is revoked", a.ID)
 	}
@@ -188,11 +160,9 @@ func (s *Service) ApproveLink(ctx context.Context, agentID, deviceID string) (*c
 	}
 	placeholder := a.DeviceID
 	a.DeviceID = target.ID
+	a.PendingLink = nil
 	a.UpdatedAt = s.now()
 	if err := s.cfg.Store.UpdateAgent(ctx, a); err != nil {
-		return nil, err
-	}
-	if err := s.removePendingLinkLocked(ctx, a.ID); err != nil {
 		return nil, err
 	}
 	s.replaceOthers(ctx, target.ID, a.ID)

@@ -11,91 +11,111 @@ import "github.com/sebastiansantos1986/ordinode/internal/core"
 // Pattern is relative to core.PathAPIPrefix (/api/v1/). All the usual API
 // rules apply (auth, CSRF, JSON envelope, list envelope, error mapping);
 // viewers may call GET/HEAD only, so every non-GET route is admin-only.
+// AdminOnly marks routes that viewers may not even read (403).
 // Body/Response name core types unless noted.
 type FleetRoute struct {
 	Method   string
 	Pattern  string
-	Service  string // field of core.Services that serves it
+	Service  string // field of core.Services (or api.Config) that serves it
 	Body     string
 	Response string
+	// AdminOnly: console viewers get 403 even on GET (admin decisions).
+	AdminOnly bool
 }
 
 // FleetRoutes is the exact list of new admin API routes.
 var FleetRoutes = []FleetRoute{
 	// Posture (Posture dashboard, Explore, Dashboards, Vulnerabilities, Device rules)
-	{"GET", "posture", "Posture", "", "PostureOverview"},
-	{"POST", "posture/sync", "Posture+Sources", `{"full":bool}`, "PostureOverview (Sources.Sync{Wait:true}, then Posture.Snapshot(fresh))"},
-	{"GET", "posture/export.csv", "Posture", "", "text/csv attachment posture-YYYY-MM-DD.csv"},
-	{"GET", "posture/devices/{id}", "Posture", "", "FleetDevice (id = FleetDevice.ID or Device.ID)"},
-	{"GET", "posture/vulnerabilities", "Posture", "", "VulnerabilityReport"},
-	{"GET", "posture/query", "Posture", "?q=&group_by=&limit=", "QueryResult (400 bad_request with the position on syntax errors)"},
-	{"GET", "posture/query/parse", "Posture", "?q=", "QueryParse (always 200)"},
-	{"GET", "posture/config", "Posture", "", "FleetConfigSummary"},
-	{"PUT", "posture/software-rules", "Posture", `{"items":[SoftwareRule]}`, `{"items":[SoftwareRule]}`},
-	{"POST", "posture/software-rules/preview", "Posture", "SoftwareRule", "RulePreview"},
-	{"PUT", "posture/tracked-patches", "Posture", `{"items":[TrackedPatch]}`, `{"items":[TrackedPatch]}`},
-	{"GET", "posture/dashboards", "Posture", "", `{"items":[DashboardRef]}`},
-	{"POST", "posture/dashboards", "Posture", "Dashboard (id ignored)", "201 Dashboard"},
-	{"GET", "posture/dashboards/{id}", "Posture", "", "DashboardData"},
-	{"PUT", "posture/dashboards/{id}", "Posture", "Dashboard", "200 Dashboard"},
-	{"DELETE", "posture/dashboards/{id}", "Posture", "", "204"},
+	{"GET", "posture", "Posture", "", "PostureOverview", false},
+	{"POST", "posture/sync", "Posture+Sources", `{"full":bool}`, "PostureOverview (Sources.Sync{Wait:true}, then Posture.Snapshot(fresh))", false},
+	{"GET", "posture/export.csv", "Posture", "", "text/csv attachment posture-YYYY-MM-DD.csv", false},
+	{"GET", "posture/devices/{id}", "Posture", "", "FleetDevice (id = FleetDevice.ID or Device.ID)", false},
+	{"GET", "posture/vulnerabilities", "Posture", "", "VulnerabilityReport", false},
+	{"GET", "posture/query", "Posture", "?q=&group_by=&limit=", "QueryResult (400 bad_request with the position on syntax errors)", false},
+	{"GET", "posture/query/parse", "Posture", "?q=", "QueryParse (always 200)", false},
+	{"GET", "posture/config", "Posture", "", "FleetConfigSummary", false},
+	{"PUT", "posture/software-rules", "Posture", `{"items":[SoftwareRule]}`, `{"items":[SoftwareRule]}`, false},
+	{"POST", "posture/software-rules/preview", "Posture", "SoftwareRule", "RulePreview", false},
+	{"PUT", "posture/tracked-patches", "Posture", `{"items":[TrackedPatch]}`, `{"items":[TrackedPatch]}`, false},
+	{"GET", "posture/dashboards", "Posture", "", `{"items":[DashboardRef]}`, false},
+	{"POST", "posture/dashboards", "Posture", "Dashboard (id ignored)", "201 Dashboard", false},
+	{"GET", "posture/dashboards/{id}", "Posture", "", "DashboardData", false},
+	{"PUT", "posture/dashboards/{id}", "Posture", "Dashboard", "200 Dashboard", false},
+	{"DELETE", "posture/dashboards/{id}", "Posture", "", "204", false},
 
 	// Sources & feeds (Integrations / Data sources)
-	{"GET", "sources", "Sources+Feeds", "", `{"items":[SourceStatus],"feeds":[FeedStatus]}`},
-	{"GET", "sources/{source}", "Sources", "", "SourceStatus with capabilities"},
-	{"POST", "sources/sync", "Sources", "SyncRequest (wait forced false)", `202 {"items":[SourceStatus]}`},
-	{"POST", "feeds/refresh", "Feeds", "", `202 {"items":[FeedStatus]}`},
+	{"GET", "sources", "Sources+Feeds", "", `{"items":[SourceStatus],"feeds":[FeedStatus]}`, false},
+	{"GET", "sources/{source}", "Sources", "", "SourceStatus with capabilities", false},
+	{"POST", "sources/sync", "Sources", "SyncRequest (wait forced false)", `202 {"items":[SourceStatus]}`, false},
+	{"POST", "feeds/refresh", "Feeds", "", `202 {"items":[FeedStatus]}`, false},
 
 	// Patch catalog, findings, remediation drafts
-	{"GET", "catalog", "Patching", "", `{"items":[CatalogEntry]}`},
-	{"POST", "catalog", "Patching", "CatalogInput", "200 CatalogEntry (upsert by identity)"},
-	{"DELETE", "catalog/{id}", "Patching", "", "204"},
-	{"GET", "findings", "Patching", "?platform=&severity=&status=&device_id=&catalog_id=&limit=&offset=", "list of Finding"},
-	{"GET", "devices/{id}/patches", "Patching", "", "DevicePatchReport"},
-	{"GET", "remediations", "Patching", "?device_id=&limit=&offset=", "list of Remediation"},
-	{"POST", "remediations", "Patching", "CreateRemediationRequest", "201 Remediation (execution_mode simulation)"},
+	{"GET", "catalog", "Patching", "", `{"items":[CatalogEntry]}`, false},
+	{"POST", "catalog", "Patching", "CatalogInput", "200 CatalogEntry (upsert by identity)", false},
+	{"DELETE", "catalog/{id}", "Patching", "", "204", false},
+	{"GET", "findings", "Patching", "?platform=&severity=&status=&device_id=&catalog_id=&limit=&offset=", "list of Finding", false},
+	{"GET", "devices/{id}/patches", "Patching", "", "DevicePatchReport", false},
+	{"GET", "remediations", "Patching", "?device_id=&limit=&offset=", "list of Remediation", false},
+	{"POST", "remediations", "Patching", "CreateRemediationRequest", "201 Remediation (execution_mode simulation)", false},
 
 	// Update plans / campaigns (rings)
-	{"GET", "update-plans", "Patching", "", "UpdatePlansData"},
-	{"POST", "update-plans", "Patching", "UpdatePlan (id ignored)", "201 UpdatePlan"},
-	{"POST", "update-plans/preview", "Patching", "UpdatePlan", "UpdatePlanProgress (no members)"},
-	{"GET", "update-plans/{id}", "Patching", "?members=1", "UpdatePlanProgress"},
-	{"PUT", "update-plans/{id}", "Patching", "UpdatePlan", "200 UpdatePlan"},
-	{"DELETE", "update-plans/{id}", "Patching", "", "204"},
-	{"GET", "update-plans/{id}/devices.csv", "Patching", "", "text/csv attachment"},
+	{"GET", "update-plans", "Patching", "", "UpdatePlansData", false},
+	{"POST", "update-plans", "Patching", "UpdatePlan (id ignored)", "201 UpdatePlan", false},
+	{"POST", "update-plans/preview", "Patching", "UpdatePlan", "UpdatePlanProgress (no members)", false},
+	{"GET", "update-plans/{id}", "Patching", "?members=1", "UpdatePlanProgress", false},
+	{"PUT", "update-plans/{id}", "Patching", "UpdatePlan", "200 UpdatePlan", false},
+	{"DELETE", "update-plans/{id}", "Patching", "", "204", false},
+	{"GET", "update-plans/{id}/devices.csv", "Patching", "", "text/csv attachment", false},
 
 	// Evidence reports
-	{"GET", "reports/evidence", "Patching", "?kind=posture|update_plan&plan_id=&format=json|csv", "EvidenceReport or text/csv"},
+	{"GET", "reports/evidence", "Patching", "?kind=posture|update_plan&plan_id=&format=json|csv", "EvidenceReport or text/csv", false},
 
 	// Ordinode Agent
-	{"GET", "agents", "Agents", "?platform=&status=&device_id=&search=&limit=&offset=", "list of Agent"},
-	{"GET", "agents/{id}", "Agents", "", "Agent"},
-	{"POST", "agents/{id}/revoke", "Agents", "", "204"},
-	{"DELETE", "agents/{id}", "Agents", "", "204"},
-	{"GET", "devices/{id}/agent", "Agents", "", "Agent (active agent of the device; 404 if none)"},
-	{"GET", "agent-tokens", "Agents", "?limit=&offset=", "list of AgentEnrollmentToken"},
-	{"POST", "agent-tokens", "Agents", "CreateAgentTokenRequest", "201 AgentTokenCreated"},
-	{"DELETE", "agent-tokens/{id}", "Agents", "", "204 (revoke)"},
-	{"GET", "agent-policy", "Agents", "", "AgentPolicy"},
-	{"PUT", "agent-policy", "Agents", "AgentPolicy", "AgentPolicy"},
-	{"GET", "agent-deployment", "AgentDeploy", "", "AgentDeploymentSettings"},
-	{"PUT", "agent-deployment", "AgentDeploy", "AgentDeploymentSettings", "AgentDeploymentSettings"},
-	{"POST", "devices/{id}/actions/install-agent", "AgentDeploy", "", `201 {"items":[Command]}`},
+	{"GET", "agents", "Agents", "?platform=&status=&device_id=&search=&limit=&offset=", "list of Agent", false},
+	{"GET", "agents/{id}", "Agents", "", "Agent", false},
+	{"POST", "agents/{id}/revoke", "Agents", "", "204", false},
+	{"DELETE", "agents/{id}", "Agents", "", "204", false},
+	{"GET", "devices/{id}/agent", "Agents", "", "Agent (active agent of the device; 404 if none)", false},
+	{"GET", "agent-tokens", "Agents", "?limit=&offset=", "list of AgentEnrollmentToken", false},
+	{"POST", "agent-tokens", "Agents", "CreateAgentTokenRequest", "201 AgentTokenCreated", false},
+	{"DELETE", "agent-tokens/{id}", "Agents", "", "204 (revoke)", false},
+	{"GET", "agent-policy", "Agents", "", "AgentPolicy", false},
+	{"PUT", "agent-policy", "Agents", "AgentPolicy", "AgentPolicy", false},
+	{"GET", "agent-deployment", "AgentDeploy", "", "AgentDeploymentSettings", false},
+	{"PUT", "agent-deployment", "AgentDeploy", "AgentDeploymentSettings", "AgentDeploymentSettings", false},
+	{"POST", "devices/{id}/actions/install-agent", "AgentDeploy", "", `201 {"items":[Command]}`, false},
+
+	// Agent link review (serial-spoofing protection, internal/agentapi/links.go).
+	// Served by api.Config.AgentLinks (internal/server adapts agentapi's
+	// LinkApprover); 501 without it. Approval and rejection are audited by
+	// the agent service ("agent.link_approved", "agent.link_rejected");
+	// moving an agent that has no pending link goes through core
+	// (core.AgentLinker on Services.Devices, audited "agent.linked").
+	{"GET", "agents/pending-links", "AgentLinks", "", `{"items":[PendingAgentLink]}`, true},
+	{"POST", "agents/{id}/link", "AgentLinks+Devices", `{"device_id":"…"} (optional for a pending link: "" = the candidate device; required otherwise)`,
+		"200 Agent (400 platform mismatch / missing device_id, 404 unknown agent or device, 409 revoked agent or another active agent)", false},
+	{"DELETE", "agents/{id}/pending-link", "AgentLinks", "", "204 (agent revoked and deleted, placeholder device removed; 404 when no pending link)", false},
 
 	// End-user notifications (simulation)
-	{"GET", "notifications", "Notifications", "?device_id=&status=&limit=&offset=", "list of AgentNotification"},
-	{"POST", "notifications", "Notifications", "CreateNotificationRequest", "201 AgentNotification"},
-	{"GET", "notification-settings", "Notifications", "", "NotificationSettings"},
-	{"PUT", "notification-settings", "Notifications", "NotificationSettings", "NotificationSettings"},
-	{"GET", "notification-actions", "Notifications", "?device_id=&notification_id=&limit=&offset=", "list of NotificationAction"},
+	{"GET", "notifications", "Notifications", "?device_id=&status=&limit=&offset=", "list of AgentNotification", false},
+	{"POST", "notifications", "Notifications", "CreateNotificationRequest", "201 AgentNotification", false},
+	{"GET", "notification-settings", "Notifications", "", "NotificationSettings", false},
+	{"PUT", "notification-settings", "Notifications", "NotificationSettings", "NotificationSettings", false},
+	{"GET", "notification-actions", "Notifications", "?device_id=&notification_id=&limit=&offset=", "list of NotificationAction", false},
 }
 
-// AgentTokenCreated is the POST /agent-tokens response; the secret and the
-// install commands are only ever shown here.
+// AgentTokenCreated is the POST /agent-tokens response. The secret and the
+// install commands are only ever shown here: BOTH commands embed the
+// secret, so they are as sensitive as the secret itself. The server never
+// stores them (the store keeps only HashSecret(secret)), never logs them,
+// never puts them in audit details, and the response carries
+// Cache-Control: no-store. The console shows them once, in the dialog that
+// follows the creation, and keeps them nowhere else.
 type AgentTokenCreated struct {
 	Token  core.AgentEnrollmentToken `json:"token"`
 	Secret string                    `json:"secret"`
-	// Ready-to-copy installer invocations with the server URL and secret.
-	WindowsCommand string `json:"windows_command"` // powershell -ExecutionPolicy Bypass -File .\Install-OrdinodeAgent.ps1 -ServerUrl <url> -EnrollmentToken '<secret>'
-	MacOSCommand   string `json:"macos_command"`   // ORDINODE_SERVER_URL=<url> sh install-on-mac.sh
+	// Ready-to-copy installer invocations with the server URL and secret
+	// (values shell / PowerShell quoted).
+	WindowsCommand string `json:"windows_command"` // powershell -ExecutionPolicy Bypass -File .\Install-OrdinodeAgent.ps1 -ServerUrl '<url>' -EnrollmentToken '<secret>'
+	MacOSCommand   string `json:"macos_command"`   // ORDINODE_SERVER_URL='<url>' ORDINODE_ENROLLMENT_TOKEN='<secret>' sh install-on-mac.sh
 }

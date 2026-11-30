@@ -39,20 +39,23 @@ and `fleet-config.mjs`; `posturetest` ports `sample-fleet.mjs`.
 * Overview `sources` = external statuses + synthesized `mdm` and `agent`
   entries. CSV uses `encoding/csv` quoting (adds a trailing newline).
 
-## Contract problems (worked around here)
+## Contract problems (resolved at integration)
 
-1. **Legacy rule patterns.** `core.SoftwareRule` has no `macos`/`windows`
-   pattern fields, so `SanitizeSoftwareRule` cannot see PatchOps' legacy
-   rules. `UpgradeLegacyRule` / `DecodeSoftwareRules` take the raw JSON;
-   the service uses them when it loads `SettingSoftwareRules`. Rules arriving
-   through the API (already decoded into `core.SoftwareRule` by M6) lose the
-   legacy fields; the API should send `detect` conditions.
-2. **detect_source null vs absent.** Go "" cannot distinguish them. "" means
-   "infer" (CrowdStrike/Falcon-named required rules use the sensor); any
-   other value opts out and is stored as `"none"` (`DetectSourceNone`) for
-   such rules so the opt-out survives re-sanitising.
-3. **crowdstrike_connected.** `FleetDevice` does not record whether
-   CrowdStrike is connected. `Compute` and `PreviewSoftwareRule` use the real
-   state; the exported `EvaluateSoftwareRule` infers it from the device having
-   a CrowdStrike record.
+1. **Legacy rule patterns.** `core.SoftwareRule` now has `MacOS` / `Windows`
+   (`core.RulePatterns`, a list or a comma-separated string).
+   `SanitizeSoftwareRule` converts them into a Detect condition for a
+   platform without one and drops them, so rules sent through the API keep
+   them. `UpgradeLegacyRule` / `DecodeSoftwareRules` just decode and
+   sanitize.
+2. **detect_source.** `core.RuleDetectSource` is a tri-state: unset
+   (inferred from the name), `crowdstrike`, `off`. JSON null and the
+   pre-integration value `"none"` decode as `off` (`DetectSourceNone` is
+   deprecated). An explicit `off` is kept for every rule.
+3. **crowdstrike_connected.** `FleetDevice.CrowdStrikeConnected` is set by
+   `Compute` from `Input.Connected`; `EvaluateSoftwareRule` and the rule
+   preview use it and no longer guess from the device's records.
 4. `posture.Input` gained `DeviceStatuses` (optional; owned by this package).
+5. **Pending agent links.** `AgentRecords` blanks the serial of an agent
+   with `Agent.PendingLink`, so an unconfirmed serial claim never merges the
+   agent into the device that owns the serial (integration fix; before, the
+   claimed serial merged the placeholder into the real device in posture).

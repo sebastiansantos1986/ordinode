@@ -2,6 +2,8 @@ package core
 
 import (
 	"encoding/json"
+	"fmt"
+	"strings"
 	"time"
 )
 
@@ -366,27 +368,31 @@ type VulnSummary struct {
 // or "". Key is the correlation key: "sn:" + NormalizeSerial, else
 // "host:" + short lower-case hostname, else "src:<kind>:<source_id>".
 type FleetDevice struct {
-	ID                   string                         `json:"id"`
-	DeviceID             string                         `json:"device_id,omitempty"`
-	Key                  string                         `json:"key"`
-	Hostname             string                         `json:"hostname"`
-	SerialNumber         string                         `json:"serial_number"`
-	Platform             string                         `json:"platform"`
-	Model                string                         `json:"model"`
-	Manufacturer         string                         `json:"manufacturer"`
-	Architecture         string                         `json:"architecture"`
-	OS                   SourceOS                       `json:"os"`
-	User                 SourceUser                     `json:"user"`
-	UserGroups           []string                       `json:"user_groups,omitempty"`
-	LastCheckIn          *time.Time                     `json:"last_check_in,omitempty"`
-	Ownership            string                         `json:"ownership,omitempty"`
-	Encrypted            *bool                          `json:"encrypted,omitempty"`
-	Compliance           string                         `json:"compliance,omitempty"`
-	Security             SourceSecurity                 `json:"security"`
-	JamfManaged          *bool                          `json:"jamf_managed,omitempty"`
-	MDMStatus            DeviceStatus                   `json:"mdm_status,omitempty"` // Ordinode Device.Status
-	CrowdStrike          *SensorInfo                    `json:"crowdstrike,omitempty"`
-	CrowdStrikeReporting bool                           `json:"crowdstrike_reporting"`
+	ID                   string         `json:"id"`
+	DeviceID             string         `json:"device_id,omitempty"`
+	Key                  string         `json:"key"`
+	Hostname             string         `json:"hostname"`
+	SerialNumber         string         `json:"serial_number"`
+	Platform             string         `json:"platform"`
+	Model                string         `json:"model"`
+	Manufacturer         string         `json:"manufacturer"`
+	Architecture         string         `json:"architecture"`
+	OS                   SourceOS       `json:"os"`
+	User                 SourceUser     `json:"user"`
+	UserGroups           []string       `json:"user_groups,omitempty"`
+	LastCheckIn          *time.Time     `json:"last_check_in,omitempty"`
+	Ownership            string         `json:"ownership,omitempty"`
+	Encrypted            *bool          `json:"encrypted,omitempty"`
+	Compliance           string         `json:"compliance,omitempty"`
+	Security             SourceSecurity `json:"security"`
+	JamfManaged          *bool          `json:"jamf_managed,omitempty"`
+	MDMStatus            DeviceStatus   `json:"mdm_status,omitempty"` // Ordinode Device.Status
+	CrowdStrike          *SensorInfo    `json:"crowdstrike,omitempty"`
+	CrowdStrikeReporting bool           `json:"crowdstrike_reporting"`
+	// CrowdStrikeConnected: the CrowdStrike source is configured and has
+	// synced (fleet-wide state, copied onto every device by posture.Compute)
+	// so a device without a Falcon record is really missing the sensor.
+	CrowdStrikeConnected bool                           `json:"crowdstrike_connected"`
 	ExtensionAttributes  []ExtensionAttribute           `json:"extension_attributes,omitempty"`
 	Sources              map[SourceKind]SourcePresence  `json:"sources"`
 	Apps                 []SourceApp                    `json:"apps,omitempty"`
@@ -638,6 +644,13 @@ const (
 // query conditions: for kind software an App clause
 // ("e/ Software f/ Name contains \"Okta Verify\""), for kind os a Device
 // query ("e/ Device f/ OSBuild >= 26100"). Scope is an optional Device query.
+//
+// MacOS / Windows are PatchOps' legacy name patterns ("Okta Verify",
+// "com.okta.mobile"). They are accepted on input (API bodies and stored
+// settings) and converted by posture.SanitizeSoftwareRule into a Detect
+// condition for a platform that has none; a sanitized rule never carries
+// them (Detect is authoritative, so clearing a platform's condition in the
+// console cannot be undone by stale patterns).
 type SoftwareRule struct {
 	ID           string            `json:"id"` // "rule_..." (generated when absent)
 	Kind         string            `json:"kind"`
@@ -645,9 +658,78 @@ type SoftwareRule struct {
 	Mode         string            `json:"mode"`
 	Severity     string            `json:"severity"`
 	Scope        string            `json:"scope,omitempty"`
-	Detect       map[string]string `json:"detect"`                  // "macos" / "windows" -> condition
-	DetectSource string            `json:"detect_source,omitempty"` // "crowdstrike": a reporting Falcon sensor counts as installed
+	Detect       map[string]string `json:"detect"` // "macos" / "windows" -> condition
+	DetectSource RuleDetectSource  `json:"detect_source,omitempty"`
 	Platforms    map[string]bool   `json:"platforms"`
+	MacOS        RulePatterns      `json:"macos,omitempty"`   // legacy input only
+	Windows      RulePatterns      `json:"windows,omitempty"` // legacy input only
+}
+
+// RuleDetectSource says whether a reporting CrowdStrike Falcon sensor
+// counts as "installed" for a software rule. It is a tri-state:
+//
+//   - DetectSourceUnset ("", JSON absent): inferred: required rules whose
+//     name mentions CrowdStrike/Falcon use the sensor, others do not;
+//   - DetectSourceCrowdStrike ("crowdstrike"): use the sensor;
+//   - DetectSourceOff ("off"): never use the sensor, even for a
+//     Falcon-named rule.
+//
+// When decoding JSON, null (PatchOps' explicit opt-out), "off", "none"
+// (the value stored before the tri-state existed) and any other unknown
+// string mean DetectSourceOff.
+type RuleDetectSource string
+
+// RuleDetectSource values.
+const (
+	DetectSourceUnset       RuleDetectSource = ""
+	DetectSourceCrowdStrike RuleDetectSource = "crowdstrike"
+	DetectSourceOff         RuleDetectSource = "off"
+)
+
+// UnmarshalJSON implements the tri-state decoding described on
+// RuleDetectSource.
+func (d *RuleDetectSource) UnmarshalJSON(b []byte) error {
+	if string(b) == "null" {
+		*d = DetectSourceOff
+		return nil
+	}
+	var s string
+	if err := json.Unmarshal(b, &s); err != nil {
+		return fmt.Errorf("detect_source: %w", err)
+	}
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case "":
+		*d = DetectSourceUnset
+	case string(DetectSourceCrowdStrike):
+		*d = DetectSourceCrowdStrike
+	default:
+		*d = DetectSourceOff
+	}
+	return nil
+}
+
+// RulePatterns is a legacy PatchOps name-pattern list: a JSON array of
+// strings, or one comma-separated string.
+type RulePatterns []string
+
+// UnmarshalJSON accepts an array of strings, a comma-separated string or
+// null.
+func (p *RulePatterns) UnmarshalJSON(b []byte) error {
+	if string(b) == "null" {
+		*p = nil
+		return nil
+	}
+	var list []string
+	if err := json.Unmarshal(b, &list); err == nil {
+		*p = list
+		return nil
+	}
+	var s string
+	if err := json.Unmarshal(b, &s); err != nil {
+		return fmt.Errorf("name patterns: want a list of strings or a comma-separated string")
+	}
+	*p = strings.Split(s, ",")
+	return nil
 }
 
 // TrackedPatch is a Windows update tracked by build number inference
@@ -858,6 +940,9 @@ const (
 	FindingOutdated  = "outdated"
 	FindingCompliant = "compliant"
 	FindingUnmanaged = "unmanaged"
+	// FindingStatusAll is the FindingFilter.Status value that selects
+	// every status (it is never a Finding.Status).
+	FindingStatusAll = "all"
 )
 
 // Finding is one installed app on one device compared with the catalog

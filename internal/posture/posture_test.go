@@ -755,6 +755,24 @@ func TestMDMAndAgentRecords(t *testing.T) {
 	if got["d1"].Hostname != "Ana's Mac" || len(got["d1"].Sources) != 2 {
 		t.Fatal(got["d1"])
 	}
+
+	// An agent with a pending link claims d1's serial from its placeholder
+	// device d9: it must not merge into d1 before an admin approves it.
+	spoof := core.Agent{ID: "a9", DeviceID: "d9", Platform: core.PlatformMacOS, SerialNumber: "C02MDM0001", Hostname: "spoof", Status: core.AgentStatusActive,
+		LastSeenAt: &seen, PendingLink: &core.AgentPendingLink{CandidateDeviceID: "d1", ClaimedSerial: "C02MDM0001", RequestedAt: seen}}
+	sr := AgentRecords([]core.Agent{spoof}, nil)
+	if len(sr) != 1 || sr[0].SerialNumber != "" {
+		t.Fatalf("pending agent record = %+v", sr)
+	}
+	ids["agent:a9"] = "d9"
+	snap = compute(t, append(append(recs, ar...), sr...), Input{DeviceIDs: ids})
+	got = map[string]*core.FleetDevice{}
+	for i := range snap.Devices {
+		got[snap.Devices[i].ID] = &snap.Devices[i]
+	}
+	if got["d9"] == nil || len(got["d1"].Sources) != 2 || got["d1"].Hostname != "Ana's Mac" {
+		t.Fatalf("pending agent merged: %+v", got)
+	}
 }
 
 func TestSummarize(t *testing.T) {

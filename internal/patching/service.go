@@ -29,6 +29,7 @@ type Store interface {
 	UpdateUpdatePlan(ctx context.Context, p *core.UpdatePlan) error
 	DeleteUpdatePlan(ctx context.Context, id string) error
 	ListUpdatePlans(ctx context.Context) ([]core.UpdatePlan, error)
+	ListNotifications(ctx context.Context, f core.NotificationFilter) ([]core.AgentNotification, error)
 	ListNotificationActions(ctx context.Context, f core.NotificationActionFilter) ([]core.NotificationAction, error)
 	ListInventorySnapshots(ctx context.Context, deviceID string, p core.Page) ([]core.InventorySnapshot, error)
 	PutMetricPoint(ctx context.Context, p core.MetricPoint) error

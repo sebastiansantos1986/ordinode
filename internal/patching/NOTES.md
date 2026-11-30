@@ -20,7 +20,7 @@ enqueues MDM commands or calls agents. Update plans only read inventory.
   truncated values. An unknown severity still falls back to `medium`, as in
   PatchOps.
 - **Findings.** `Status ""` returns outdated findings only, and `"all"`
-  returns every finding. `DeviceID` accepts a FleetDevice.ID or an Ordinode
+  (`core.FindingStatusAll`, accepted by the API) returns every finding. `DeviceID` accepts a FleetDevice.ID or an Ordinode
   Device.ID. Results are sorted by severity, then hostname, then app name.
   (PatchOps only had a mock findings screen.)
 - **Remediation.** An app that is not outdated gives `ErrInvalid`; an unknown
@@ -61,16 +61,13 @@ enqueues MDM commands or calls agents. Update plans only read inventory.
 
 ## Contract issues (worked around here, for the architect)
 
-1. **Notification counts in evidence.** `EvidenceReport.Notifications` is
-   documented as "sent, delivered, acknowledged, deferred". The `Store`
-   subset has no `ListNotifications`, so "sent" and "delivered" cannot be
-   computed. The report fills these keys instead:
-   - `acknowledged`: plan members with at least one action in the window
-   - `deferred`: the number of `defer` actions
-   - one count per action name
-
-   To add sent and delivered, add `ListNotifications` to `patching.Store`.
-   `core.FullStore` already has it.
+1. **Notification counts in evidence** (resolved at integration).
+   `patching.Store` has `ListNotifications`. For each plan member with an
+   Ordinode device, the report counts the notifications created in the plan
+   window: `sent`, `delivered` (delivered or acknowledged) and
+   `acknowledged`. It also fills `devices_acted` (members with at least one
+   action in the window), `deferred` (the number of `defer` actions) and one
+   count per action name. The row evidence lists both.
 2. **API mapping.** `CatalogInput` has no ID. `DELETE catalog/{id}` is
    `DeleteCatalogEntry`, and an unknown ID gives `ErrNotFound`. This is not
    a problem, only a note for M6.

@@ -420,20 +420,11 @@ func (l agentLinks) ApproveLink(ctx context.Context, agentID, deviceID string) (
 	return l.svc.ApproveLink(ctx, agentID, deviceID)
 }
 
-// RejectLink deletes the agent registration of a pending link (its
-// certificate is revoked, its placeholder device removed; audited
-// "agent.deleted"), as agentapi/NOTES.md specifies.
+// RejectLink refuses a pending link: the agent registration is revoked
+// and deleted and its placeholder device removed (audited
+// "agent.link_rejected" and "agent.deleted").
 func (l agentLinks) RejectLink(ctx context.Context, agentID string) error {
-	links, err := l.PendingLinks(ctx)
-	if err != nil {
-		return err
-	}
-	for _, p := range links {
-		if p.AgentID == agentID {
-			return l.svc.Delete(ctx, agentID)
-		}
-	}
-	return fmt.Errorf("agent %s has no pending link: %w", agentID, core.ErrNotFound)
+	return l.svc.RejectLink(ctx, agentID)
 }
 
 var _ api.AgentLinkService = agentLinks{}

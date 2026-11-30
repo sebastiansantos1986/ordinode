@@ -150,3 +150,26 @@
 - The contract does not say what happens with a duplicate SourceID inside one
   `ReplaceSourceRecords` call. The stores reject it with ErrInvalid rather
   than letting the last record win.
+
+## Integration: migration 0005 (`0005_agent_links_c_lower.sql`)
+
+- `agents` gains `link_candidate_device_id`, `link_claimed_serial` and
+  `link_requested_at` (`core.Agent.PendingLink`; pending iff
+  `link_requested_at IS NOT NULL`, partial index), and
+  `AgentFilter.PendingLink`. The migration copies the old
+  `agent.pending_links` settings document onto the rows of agents that are
+  still active, then deletes the document. `TestUpgradeWire` checks this.
+- Locale-independent case-insensitive uniqueness: the Windows identifier,
+  username and update-plan name indexes are rebuilt on
+  `lower(x COLLATE "C")` (ASCII-only folding, like the serial index of
+  0004), and `GetDeviceByIdentifier` / `GetUserByUsername` use the same
+  expression. Searches (`ListDevices`, `ListAgents`) match when either the
+  locale `lower()` or the ASCII `lower(… COLLATE "C")` comparison matches
+  (`ciContains`), so ASCII letters fold on every locale and non-ASCII
+  letters still fold where the locale folds them. 0001–0004 are unchanged.
+- Difference from the memory store, by design: the memory store folds
+  non-ASCII letters too (`strings.EqualFold`), the unique indexes fold ASCII
+  only. Usernames are ASCII (`core.NormalizeUsername`) and Windows
+  identifiers are GUID-like, so only non-ASCII update-plan names can differ
+  (the patching service checks plan names case-insensitively itself).
+

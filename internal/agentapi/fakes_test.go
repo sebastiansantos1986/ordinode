@@ -30,6 +30,10 @@ type fakeStore struct {
 	actions   map[string]*core.NotificationAction
 	settings  map[string][]byte
 	createSeq int
+
+	// Failure injection for the enroll compensation tests.
+	failCreateAgent error
+	failGetSetting  map[string]error
 }
 
 func newFakeStore() *fakeStore {
@@ -312,6 +316,9 @@ func (s *fakeStore) checkAgentLocked(a *core.Agent) error {
 func (s *fakeStore) CreateAgent(_ context.Context, a *core.Agent) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.failCreateAgent != nil {
+		return s.failCreateAgent
+	}
 	if _, ok := s.agents[a.ID]; ok {
 		return core.ErrConflict
 	}
@@ -376,7 +383,7 @@ func (s *fakeStore) ListAgents(_ context.Context, f core.AgentFilter) ([]core.Ag
 	out := []core.Agent{}
 	for _, a := range s.agents {
 		if (f.DeviceID != "" && a.DeviceID != f.DeviceID) || (f.Status != "" && a.Status != f.Status) ||
-			(f.Platform != "" && a.Platform != f.Platform) {
+			(f.Platform != "" && a.Platform != f.Platform) || (f.PendingLink && a.PendingLink == nil) {
 			continue
 		}
 		out = append(out, *clone(a))
@@ -492,6 +499,9 @@ func (s *fakeStore) ListNotificationActions(_ context.Context, f core.Notificati
 func (s *fakeStore) GetSetting(_ context.Context, key string) ([]byte, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if err := s.failGetSetting[key]; err != nil {
+		return nil, err
+	}
 	b, ok := s.settings[key]
 	if !ok {
 		return nil, core.ErrNotFound

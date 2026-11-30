@@ -45,10 +45,15 @@
   function viewAgents(ctx) {
     var q = ctx.query;
     var f = { platform: q.get('platform') || '', status: q.get('status') || '', search: q.get('search') || '' };
+    // Link review is an admin decision: viewers get 403 on pending-links,
+    // so the console does not ask.
+    var admin = !O.isViewer();
     return Promise.all([
       get('/agents', { platform: f.platform, status: f.status, search: f.search, limit: 200 }),
       get('/agent-tokens', { limit: 200 }).catch(function (e) { if (O.isUnavailable(e)) return { items: [], unavailable: true }; throw e; }),
-      O.soft(get('/devices', { limit: 500 }))
+      O.soft(get('/devices', { limit: 500 })),
+      admin ? get('/agents/pending-links').catch(function (e) { if (O.isUnavailable(e)) return { items: [], unavailable: true }; throw e; }) : Promise.resolve(null),
+      admin ? O.soft(get('/audit', { target_type: 'agent', limit: 100 })) : Promise.resolve(null)
     ]).then(function (r) {
       var agents = items(r[0]), tokens = items(r[1]), devices = items(r[2]);
       var devById = {};
@@ -136,17 +141,7 @@
         h('div', { class: 'scroll-x' }, table('tbl-min-960', 'Agents', ['Computer', 'Platform', 'Agent version', 'Status', 'Last seen', 'Certificate expires', 'Enrolled', srOnly('Actions')], agentRows,
           f.platform || f.status || f.search ? 'No agents match these filters.' : 'No agents enrolled yet. Create an enrollment token and run the install command on a computer.')));
 
-      // Link review: agents that created a new agent-only record.
-      var review = agents.filter(function (a) { return a.status === 'active' && devById[a.device_id] && devById[a.device_id].status === 'unmanaged'; });
-      var reviewCard = review.length ? h('section', { class: 'card', 'aria-labelledby': 'lr-h' },
-        h('div', { class: 'card-head' }, h('h2', { id: 'lr-h', text: 'Link review' }), pill(String(review.length), 'orange')),
-        h('p', { class: 'card-note', text: 'These agents found no matching MDM computer, so each created an agent-only record. Check that the serial numbers belong to your fleet: enroll the computer in MDM to adopt the record, or revoke an agent you do not recognise. Agents with a bound token or a matching serial are linked automatically.' }),
-        h('div', { class: 'inner-table' }, table('tbl-min-720', 'Agents to review', ['Computer', 'Serial number', 'Enrolled', 'Token', srOnly('Actions')], review.map(function (a) {
-          return h('tr', null, h('td', null, h('a', { href: '#/devices/' + enc(a.device_id) + '?tab=agent', text: a.hostname || a.serial_number })),
-            h('td', { class: 'mono', text: a.serial_number || '—' }), h('td', null, timeEl(a.enrolled_at, true)),
-            h('td', { class: 'mono', text: a.enrollment_token_id ? O.short(a.enrollment_token_id) : '—' }),
-            h('td', { class: 'right' }, revokeButton(a, confirmSlot, ctx)));
-        })))) : null;
+      var reviewCard = admin ? linkReviewCard(r[3], r[4], agents, devices, devById, confirmSlot, ctx) : null;
 
       ctx.mount(crumbs([['Computers'], ['Agents']]),
         pageHead('Agents', 'The Ordinode Agent: inventory, health and end-user notifications next to MDM', [h('a', { class: 'btn', href: '#/settings/agent' }, 'Agent settings'), newBtn]),
@@ -155,12 +150,131 @@
     });
   }
 
+  // ---------------------------------------------------------------------
+  // Link review (admins only)
+  //
+  // An agent that enrolled with an unbound token and claimed the serial of
+  // an existing computer reports to a separate agent-only placeholder until
+  // an admin approves the link (POST /agents/{id}/link) or rejects the
+  // claim (DELETE /agents/{id}/pending-link). Agents that created their own
+  // agent-only record can be linked to an MDM computer by hand.
+
+  var LINK_ACTIONS = {
+    'agent.link_pending': 'Link requested',
+    'agent.link_approved': 'Link approved',
+    'agent.link_rejected': 'Link rejected',
+    'agent.linked': 'Linked by an admin',
+    'agent.replaced': 'Replaced by a newer agent'
+  };
+
+  function devLabel(d) { return O.deviceName(d) + ' · ' + platformLabel(d.platform) + (d.status === 'unmanaged' ? ' · agent only' : ''); }
+
+  // targetSelect lists the computers an agent of platform can be linked to.
+  function targetSelect(platform, exclude, value, devices, label) {
+    var opts = devices.filter(function (d) { return d.platform === platform && d.id !== exclude && d.status !== 'unenrolled'; })
+      .map(function (d) { return [d.id, devLabel(d)]; });
+    if (value && !opts.some(function (o) { return o[0] === value; })) opts.unshift([value, O.short(value) + ' (not in the first 500 computers)']);
+    if (!value) opts.unshift(['', 'Choose a computer…']);
+    return select(opts, value || '', { 'aria-label': label, 'data-write': true, class: 'select-sm' });
+  }
+
+  function linkReviewCard(pendingRes, auditRes, agents, devices, devById, slot, ctx) {
+    var unavailable = pendingRes && pendingRes.unavailable;
+    var pending = items(pendingRes);
+    var pendingIDs = {};
+    pending.forEach(function (p) { pendingIDs[p.agent_id] = true; });
+    // Agents on their own agent-only record (no pending claim): an MDM
+    // enrollment adopts them only with a bound token or an approval.
+    var orphans = agents.filter(function (a) { return a.status === 'active' && !pendingIDs[a.id] && devById[a.device_id] && devById[a.device_id].status === 'unmanaged'; });
+    var recent = items(auditRes).filter(function (ev) { return LINK_ACTIONS[ev.action]; }).slice(0, 8);
+    if (!pending.length && !orphans.length && !recent.length && !unavailable) return null;
+
+    var pendingRows = pending.map(function (p) {
+      var cand = devById[p.candidate_device_id];
+      var target = targetSelect(p.platform, p.device_id, p.candidate_device_id, devices, 'Link ' + (p.hostname || p.agent_id) + ' to');
+      var who = p.hostname || p.claimed_serial || p.agent_id;
+      var approve = button('Approve', function () {
+        var dev = devById[target.value];
+        var name = dev ? O.deviceName(dev) : O.short(target.value);
+        O.openConfirm(slot, {
+          title: 'Link the agent on ' + who + ' to ' + name + '?',
+          body: 'The agent then reports inventory, health and notifications for ' + name + '. An agent already active on that computer is replaced, and the agent-only placeholder record is deleted. Approve only if you know this agent runs on that computer: anyone with an unbound token can claim a serial number.',
+          confirmLabel: 'Approve link',
+          onConfirm: function () {
+            return api('POST', '/agents/' + enc(p.agent_id) + '/link', { device_id: target.value }).then(function () { toast('Link approved'); ctx.reload(); });
+          }
+        });
+      }, 'btn-primary btn-sm', { 'data-write': true, 'aria-label': 'Approve link of ' + who });
+      var reject = button('Reject', function () {
+        O.openConfirm(slot, {
+          title: 'Reject the claim of ' + who + '?',
+          body: 'The agent registration is revoked and deleted, its certificate stops working and its agent-only placeholder record is removed. ' + (cand ? O.deviceName(cand) + ' is not changed.' : ''),
+          confirmLabel: 'Reject and remove agent', danger: true,
+          onConfirm: function () { return api('DELETE', '/agents/' + enc(p.agent_id) + '/pending-link').then(function () { toast('Claim rejected'); ctx.reload(); }); }
+        });
+      }, 'btn-link', { 'data-write': true, 'aria-label': 'Reject link of ' + who });
+      return h('tr', null,
+        h('td', null, h('a', { class: 'name', href: '#/devices/' + enc(p.device_id) + '?tab=agent', text: who }),
+          h('div', { class: 'cell-sub', text: platformLabel(p.platform) + ' · agent ' + O.short(p.agent_id) })),
+        h('td', { class: 'mono', text: p.claimed_serial || '—' }),
+        h('td', null, cand ? h('a', { href: '#/devices/' + enc(cand.id), text: O.deviceName(cand) }) : h('span', { class: 'mono', text: O.short(p.candidate_device_id) || '—' }),
+          cand ? h('div', { class: 'cell-sub', text: cand.status === 'unmanaged' ? 'Agent only' : 'MDM ' + cand.status }) : null),
+        h('td', null, timeEl(p.created_at, true)),
+        h('td', null, target),
+        h('td', { class: 'right nowrap' }, approve, reject));
+    });
+
+    var orphanRows = orphans.map(function (a) {
+      var target = targetSelect(a.platform, a.device_id, '', devices, 'Link ' + (a.hostname || a.id) + ' to');
+      var hasTargets = target.options.length > 1;
+      var who = a.hostname || a.serial_number || a.id;
+      var link = button('Link', function () {
+        if (!target.value) { toast('Choose the computer to link to', true); target.focus(); return; }
+        var dev = devById[target.value];
+        var name = dev ? O.deviceName(dev) : O.short(target.value);
+        O.openConfirm(slot, {
+          title: 'Move the agent on ' + who + ' to ' + name + '?',
+          body: 'The agent then reports for ' + name + ', its agent-only record is deleted once no agent uses it, and an agent already active on ' + name + ' blocks the move (revoke it first).',
+          confirmLabel: 'Link agent',
+          onConfirm: function () { return api('POST', '/agents/' + enc(a.id) + '/link', { device_id: target.value }).then(function () { toast('Agent linked'); ctx.reload(); }); }
+        });
+      }, 'btn-sm', { 'data-write': true, 'aria-label': 'Link agent on ' + who });
+      return h('tr', null,
+        h('td', null, h('a', { href: '#/devices/' + enc(a.device_id) + '?tab=agent', text: who }), h('div', { class: 'cell-sub', text: platformLabel(a.platform) })),
+        h('td', { class: 'mono', text: a.serial_number || '—' }), h('td', null, timeEl(a.enrolled_at, true)),
+        h('td', null, hasTargets ? target : h('span', { class: 'muted', text: 'No other ' + platformLabel(a.platform) + ' computer' })),
+        h('td', { class: 'right nowrap' }, hasTargets ? link : null, revokeButton(a, slot, ctx)));
+    });
+
+    var historyList = recent.length ? h('div', null, h('h3', { text: 'Recent link decisions' }),
+      h('ul', { class: 'audit-mini' }, recent.map(function (ev) {
+        var d = ev.details || {};
+        return h('li', null, timeEl(ev.time, true), ' · ', h('b', { text: LINK_ACTIONS[ev.action] }), ' · ',
+          h('span', { class: 'mono', text: O.short(ev.target_id) }),
+          d.device_id ? h('span', { text: ' → ' + (devById[d.device_id] ? O.deviceName(devById[d.device_id]) : O.short(d.device_id)) }) : null,
+          h('span', { class: 'muted', text: ' by ' + (ev.actor || 'unknown') }));
+      })), h('p', { class: 'card-note' }, h('a', { href: '#/audit?target_type=agent', text: 'Full audit log for agents' }))) : null;
+
+    return h('section', { class: 'card', 'aria-labelledby': 'lr-h' },
+      h('div', { class: 'card-head' }, h('h2', { id: 'lr-h', text: 'Link review' }), h('span', { class: 'pills' }, pending.length ? pill(pending.length + ' pending', 'orange') : null, pill('Admins only', 'gray'))),
+      unavailable ? h('p', { class: 'notice', text: 'Pending links are not available on this server (HTTP 501).' }) : null,
+      pending.length ? h('div', null,
+        h('p', { class: 'card-note', text: 'These agents used a token that is not bound to a computer and reported the serial number of a computer that is already managed. Until you decide, each reports to a separate agent-only record, so its data cannot reach the real computer.' }),
+        h('div', { class: 'inner-table scroll-x' }, table('tbl-min-960', 'Pending agent links', ['Agent', 'Claimed serial', 'Matches', 'Requested', 'Link to', srOnly('Actions')], pendingRows))) : null,
+      orphans.length ? h('div', null,
+        h('h3', { text: 'Agent-only computers' }),
+        h('p', { class: 'card-note', text: 'These agents found no matching computer and created their own agent-only record. Link one to its MDM computer if the MDM enrollment did not adopt it, or revoke an agent you do not recognise.' }),
+        h('div', { class: 'inner-table scroll-x' }, table('tbl-min-720', 'Agent-only computers', ['Computer', 'Serial number', 'Enrolled', 'Link to', srOnly('Actions')], orphanRows))) : null,
+      historyList);
+  }
+
   function agentRow(a, devById, confirmSlot, ctx) {
     var s = agentState(a);
     var d = devById[a.device_id];
     return h('tr', null,
       h('td', null, h('a', { class: 'name', href: '#/devices/' + enc(a.device_id) + '?tab=agent', text: a.hostname || (d && O.deviceName(d)) || a.serial_number || a.id }),
-        h('div', { class: 'cell-sub' }, a.serial_number || '', d && d.status === 'unmanaged' ? ' · agent only' : '')),
+        h('div', { class: 'cell-sub' }, a.serial_number || '', d && d.status === 'unmanaged' ? ' · agent only' : ''),
+        a.pending_link ? pill('Link pending', 'orange') : null),
       h('td', { text: platformLabel(a.platform) }),
       h('td', { class: 'mono', text: a.agent_version || '—' }),
       h('td', null, statusText(s[0], s[1])),
@@ -230,6 +344,35 @@
   // ---------------------------------------------------------------------
   // Computer record › Agent
 
+  // pendingNotice explains an agent's unconfirmed serial claim on its
+  // placeholder record, with the admin decision.
+  function pendingNotice(a, d, slot, ctx) {
+    var pl = a.pending_link;
+    var who = a.hostname || a.serial_number || a.id;
+    return h('section', { class: 'card card-warn', 'aria-labelledby': 'ag-pl' },
+      h('div', { class: 'card-head' }, h('h2', { id: 'ag-pl', text: 'Link pending approval' }), pill('Admin decision', 'orange')),
+      h('p', null, 'This agent reported serial number ', h('span', { class: 'mono', text: pl.claimed_serial || '—' }),
+        ', which belongs to ', h('a', { href: '#/devices/' + enc(pl.candidate_device_id) + '?tab=agent', text: 'another computer' }),
+        '. It used a token that is not bound to a computer, so it reports to this separate agent-only record until an admin approves the link. Requested ', timeEl(pl.requested_at, true), '.'),
+      h('div', { class: 'actions' },
+        button('Approve link', function () {
+          O.openConfirm(slot, {
+            title: 'Link the agent on ' + who + ' to the computer with serial ' + (pl.claimed_serial || '?') + '?',
+            body: 'The agent then reports for that computer, an agent already active there is replaced and this agent-only record is deleted.',
+            confirmLabel: 'Approve link',
+            onConfirm: function () { return api('POST', '/agents/' + enc(a.id) + '/link', { device_id: pl.candidate_device_id }).then(function () { toast('Link approved'); location.hash = '#/devices/' + enc(pl.candidate_device_id) + '?tab=agent'; }); }
+          });
+        }, 'btn-primary', { 'data-write': true }),
+        button('Reject', function () {
+          O.openConfirm(slot, {
+            title: 'Reject the claim of ' + who + '?',
+            body: 'The agent registration is revoked and deleted and this agent-only record is removed.',
+            confirmLabel: 'Reject and remove agent', danger: true,
+            onConfirm: function () { return api('DELETE', '/agents/' + enc(a.id) + '/pending-link').then(function () { toast('Claim rejected'); location.hash = '#/agents'; }); }
+          });
+        }, 'btn-danger', { 'data-write': true })));
+  }
+
   O.deviceTab({
     id: 'agent', label: 'Agent',
     render: function (d, ctx) {
@@ -247,6 +390,7 @@
         var s = agentState(a);
         var hl = a.health || {};
         return [
+          a.pending_link ? pendingNotice(a, d, slot, ctx) : null,
           h('div', { class: 'grid-2' },
             h('section', { class: 'card', 'aria-labelledby': 'ag-h' },
               h('div', { class: 'card-head' }, h('h2', { id: 'ag-h', text: 'Ordinode Agent' }), statusText(s[0], s[1])),
@@ -271,11 +415,19 @@
           slot];
       }, function (e) {
         if (e.status !== 404) throw e;
-        return [h('section', { class: 'card' },
+        // Admins: agents waiting for approval that claim this computer.
+        var claims = O.isViewer() ? Promise.resolve([]) : get('/agents/pending-links').then(function (r) {
+          return items(r).filter(function (p) { return p.candidate_device_id === d.id; });
+        }, function () { return []; });
+        return claims.then(function (cl) { return [
+          cl.length ? h('section', { class: 'notice', role: 'status' },
+            h('b', { text: cl.length === 1 ? 'An agent claims this computer\'s serial number' : cl.length + ' agents claim this computer\'s serial number' }),
+            ' and waits for approval. ', h('a', { href: '#/agents', text: 'Review it under Computers › Agents' }), '.') : null,
+          h('section', { class: 'card' },
           h('h2', { text: 'Ordinode Agent' }),
           h('p', { class: 'muted', text: 'No agent is enrolled for this computer. The agent adds app inventory, health, installed updates and end-user notifications.' }),
           h('div', { class: 'actions' }, installBtn, tokenLink),
-          d.status !== 'enrolled' ? h('p', { class: 'card-note', text: 'MDM installation needs an MDM-enrolled computer; otherwise install it manually with a bound token.' }) : null), slot];
+          d.status !== 'enrolled' ? h('p', { class: 'card-note', text: 'MDM installation needs an MDM-enrolled computer; otherwise install it manually with a bound token.' }) : null), slot]; });
       });
     }
   });

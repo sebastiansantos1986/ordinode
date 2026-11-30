@@ -32,12 +32,13 @@ certificates.
    an MDM device, or of an agent-only device whose agent is still active ->
    a separate placeholder device (unmanaged, no serial, Identifier
    `agent:<agent ID>`) plus a **pending link** that an admin approves.
-   `core.Agent` has no field for this state, so pending links live in the
-   settings document `agent.pending_links` (map agent ID -> `PendingLink`).
-   **Contract request:** add `Agent.LinkStatus` (or similar) and admin routes
-   `GET agents/pending-links`, `POST agents/{id}/approve-link {device_id}` to
-   `api.FleetRoutes`. Until then M6 can reach them with
-   `svc.Agents.(agentapi.LinkApprover)`. Rejecting = `DELETE agents/{id}`.
+   **Resolved at integration:** the state is `core.Agent.PendingLink`
+   (migration 0005 moved the old `agent.pending_links` settings document
+   onto the agents rows), and the admin routes `GET agents/pending-links`,
+   `POST agents/{id}/link {device_id?}` and `DELETE agents/{id}/pending-link`
+   are in `api.FleetRoutes`, served through `LinkApprover` (`PendingLinks`,
+   `ApproveLink`, `RejectLink`; audited `agent.link_approved` /
+   `agent.link_rejected`).
 2. **Deploy does not create the enrollment token up front** (contract:
    "Deploy creates a device-bound single-use agent token (TTL
    DeployAgentTokenTTL)"). It creates an *install ticket* instead (next
@@ -89,9 +90,15 @@ a nonce", done inside the enroll call:
 
 ## Other behaviour choices
 
+- Enroll is compensated (integration): until the commit point a failure
+  deletes the agent and a device created for it, revokes the issued
+  certificate and releases the token use (`rollbackEnroll`). Reading the
+  policy and marking an install ticket redeemed happen before the commit
+  point, so a client never gets an error for an enrollment that took
+  effect. `TestEnrollCompensation` injects store failures.
 - Audit actions used: `agent_token.created/revoked`, `agent.enrolled`,
   `agent.enroll_failed` (reason, platform, token_id, serial; never the
-  secret), `agent.link_pending`, `agent.link_approved` (new),
+  secret), `agent.link_pending`, `agent.link_approved`, `agent.link_rejected` (new),
   `agent.replaced`, `agent.renewed`, `agent.revoked`, `agent.deleted`,
   `agent.policy_updated`, `agent.deployment_updated`, `agent.deploy_queued`,
   `notification.queued`, `notification.settings_updated`.

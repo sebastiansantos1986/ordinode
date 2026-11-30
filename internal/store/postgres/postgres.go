@@ -266,6 +266,32 @@ func (w *where) add(cond string, args ...any) {
 	w.conds = append(w.conds, cond)
 }
 
+// ciContains is a case-insensitive "any of cols contains ?" condition
+// (strpos, so no LIKE wildcards). lower() follows the database locale
+// (on an ICU tr-TR database lower('I') is 'ı'), so each column is also
+// compared with ASCII-only folding (COLLATE "C"): ASCII letters match
+// case-insensitively on every locale, like the memory store, and
+// non-ASCII letters still fold where the locale folds them. Each column
+// takes two arguments (ciArgs).
+func ciContains(cols ...string) string {
+	parts := make([]string, 0, 2*len(cols))
+	for _, c := range cols {
+		parts = append(parts,
+			"strpos(lower("+c+"), lower(?::text)) > 0",
+			"strpos(lower("+c+` COLLATE "C"), lower(?::text COLLATE "C")) > 0`)
+	}
+	return "(" + strings.Join(parts, " OR ") + ")"
+}
+
+// ciArgs repeats the search term for ciContains over n columns.
+func ciArgs(search string, n int) []any {
+	out := make([]any, 2*n)
+	for i := range out {
+		out[i] = search
+	}
+	return out
+}
+
 func (w *where) sql() string {
 	if len(w.conds) == 0 {
 		return ""

@@ -425,7 +425,7 @@
       var p = fd.sources[k] || {};
       return h('tr', null, h('td', { text: O.SOURCE_LABELS[k] || k }), h('td', { class: 'mono', text: O.short(p.id) || '—' }),
         h('td', null, timeEl(p.last_check_in, true)), h('td', { text: p.os_version || '—' }),
-        h('td', { text: p.compliance || (p.managed === true ? 'Managed' : p.managed === false ? 'Not managed' : '—') }));
+        h('td', { text: (p.compliance && p.compliance !== 'unknown' ? p.compliance : '') || (p.managed === true ? 'Managed' : p.managed === false ? 'Not managed' : '—') }));
     });
     out.push(h('div', { class: 'grid-2' },
       h('section', { class: 'card', 'aria-label': 'Risk' },
@@ -1065,7 +1065,7 @@
     hints();
     function collect() {
       var out = { id: r.id || undefined, kind: kind.value, name: name.value.trim(), mode: mode.value, severity: sev.value, scope: scope.value.trim() || undefined,
-        detect: {}, detect_source: cs.checked ? 'crowdstrike' : undefined, platforms: { macos: mac.checked, windows: win.checked } };
+        detect: {}, detect_source: cs.checked ? 'crowdstrike' : (r.id ? 'off' : undefined), platforms: { macos: mac.checked, windows: win.checked } };
       if (dMac.value.trim()) out.detect.macos = dMac.value.trim();
       if (dWin.value.trim()) out.detect.windows = dWin.value.trim();
       if (!out.name) throw new Error('Enter a name.');

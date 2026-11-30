@@ -100,12 +100,7 @@ func (s *Service) Inventory(ctx context.Context, agentID string, inv core.AgentI
 	if err != nil {
 		return nil, err
 	}
-	s.mu.Lock()
-	pending, err := s.pendingLinkLocked(ctx, a.ID)
-	s.mu.Unlock()
-	if err != nil {
-		return nil, err
-	}
+	pending := a.PendingLink
 	now := s.now()
 	snap := &core.InventorySnapshot{
 		ID:                    s.cfg.IDs.NewID(),
@@ -221,7 +216,6 @@ func (s *Service) Revoke(ctx context.Context, id string) error {
 	if err := s.revokeAgent(ctx, a); err != nil {
 		return err
 	}
-	_ = s.removePendingLinkLocked(ctx, a.ID)
 	s.audit(ctx, "agent.revoked", "agent", a.ID, map[string]string{"device_id": a.DeviceID})
 	return nil
 }
@@ -240,7 +234,6 @@ func (s *Service) Delete(ctx context.Context, id string) error {
 	if err := s.cfg.Store.DeleteAgent(ctx, a.ID); err != nil {
 		return err
 	}
-	_ = s.removePendingLinkLocked(ctx, a.ID)
 	s.deleteOrphanPlaceholder(ctx, a.DeviceID)
 	s.audit(ctx, "agent.deleted", "agent", a.ID, map[string]string{"device_id": a.DeviceID})
 	return nil

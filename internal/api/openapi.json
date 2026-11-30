@@ -3550,7 +3550,7 @@
             "name": "status",
             "in": "query",
             "required": false,
-            "description": "outdated | compliant | unmanaged",
+            "description": "outdated (default) | compliant | unmanaged | all",
             "schema": {
               "type": "string"
             }
@@ -4448,7 +4448,7 @@
         "tags": [
           "agents"
         ],
-        "description": "Backed by core.Services.Agents (501 not_implemented when that service is not configured). Admin only (viewers: 403).",
+        "description": "Backed by core.Services.Agents (501 not_implemented when that service is not configured). Admin only (viewers: 403). The response embeds the secret in windows_command and macos_command; show it once and do not store it.",
         "responses": {
           "201": {
             "description": "Create an agent enrollment token (secret and install commands shown once)",
@@ -5122,7 +5122,7 @@
         "tags": [
           "agents"
         ],
-        "description": "Admins only (viewers: 403).",
+        "description": "Admins only (viewers: 403). Served by the agent service (501 when it is not configured). Oldest first.",
         "responses": {
           "200": {
             "description": "Pending links",
@@ -5191,7 +5191,8 @@
           "501": {
             "$ref": "#/components/responses/NotImplemented"
           }
-        }
+        },
+        "description": "Admin only (viewers: 403). Refuses the claim: the agent registration is revoked (certificate too) and deleted, and its placeholder device removed. Audited agent.link_rejected and agent.deleted. 404 when the agent has no pending link."
       }
     }
   },
@@ -6369,7 +6370,7 @@
       },
       "FleetDevice": {
         "type": "object",
-        "description": "core.FleetDevice: one device merged from MDM, agent and external sources, with posture issues and redacted raw records"
+        "description": "core.FleetDevice: one device merged from MDM, agent and external sources, with posture issues and redacted raw records. crowdstrike_connected: the CrowdStrike source is configured and synced (fleet-wide)."
       },
       "VulnerabilityReport": {
         "type": "object",
@@ -6389,7 +6390,7 @@
       },
       "SoftwareRule": {
         "type": "object",
-        "description": "core.SoftwareRule"
+        "description": "core.SoftwareRule. detect_source is a tri-state: absent/\"\" = inferred (required rules named CrowdStrike/Falcon use the sensor), \"crowdstrike\" = a reporting Falcon sensor counts as installed, \"off\" (also null or \"none\") = never use the sensor. Legacy PatchOps name patterns \"macos\" / \"windows\" (list of strings or a comma-separated string) are accepted on input and converted into detect conditions; responses never contain them."
       },
       "RulePreview": {
         "type": "object",
@@ -6457,11 +6458,11 @@
       },
       "EvidenceReport": {
         "type": "object",
-        "description": "core.EvidenceReport"
+        "description": "core.EvidenceReport. For update plans, notifications counts end-user notifications of plan members in the plan window: sent, delivered, acknowledged; devices_acted (members with at least one action), deferred (defer actions) and one count per action name."
       },
       "Agent": {
         "type": "object",
-        "description": "core.Agent"
+        "description": "core.Agent. pending_link (object: candidate_device_id, claimed_serial, requested_at) is present while the agent waits for an admin link decision (GET /agents/pending-links)."
       },
       "AgentEnrollmentToken": {
         "type": "object",
@@ -6518,7 +6519,7 @@
       },
       "AgentTokenCreated": {
         "type": "object",
-        "description": "POST /agent-tokens response; the secret is shown only here",
+        "description": "POST /agent-tokens response. The secret and both install commands (which embed the secret) are shown only here: never stored (only a hash), logged or audited; Cache-Control: no-store.",
         "properties": {
           "token": {
             "$ref": "#/components/schemas/AgentEnrollmentToken"
@@ -6542,7 +6543,7 @@
       },
       "PendingAgentLink": {
         "type": "object",
-        "description": "An agent that claimed the serial of an existing device without a device-bound token",
+        "description": "An agent that claimed the serial of an existing device without a device-bound token (the list form of Agent.pending_link)",
         "properties": {
           "agent_id": {
             "type": "string"
@@ -6563,7 +6564,8 @@
             "type": "string"
           },
           "created_at": {
-            "type": "string"
+            "type": "string",
+            "format": "date-time"
           }
         }
       }

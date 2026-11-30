@@ -1,10 +1,12 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"strings"
 	"testing"
@@ -33,6 +35,7 @@ func withFleet(h *harness) *fleetFakes {
 		}
 		return &core.Device{ID: id}, nil
 	}
+	h.api.cfg.AgentLinks = &fakeLinks{links: []PendingAgentLink{{AgentID: "x1", DeviceID: "ph", CandidateDeviceID: "cand"}}}
 	return f
 }
 
@@ -57,6 +60,8 @@ func routeBody(r FleetRoute) any {
 	switch r.Pattern {
 	case "posture/software-rules", "posture/tracked-patches":
 		return `{"items":[]}`
+	case "agents/{id}/link":
+		return `{"device_id":"d1"}`
 	}
 	return "{}"
 }
@@ -94,7 +99,7 @@ func TestFleetRoutesRoles(t *testing.T) {
 	at := h.login("admin1", userPassword)
 	for _, r := range FleetRoutes {
 		w := h.do(r.Method, routeURL(r), routeBody(r), noAuth(), browser(vt))
-		if r.Method == "GET" {
+		if r.Method == "GET" && !r.AdminOnly {
 			if w.Code/100 != 2 {
 				t.Errorf("viewer %s %s: %d %s", r.Method, r.Pattern, w.Code, w.Body.String())
 			}
@@ -249,8 +254,25 @@ func TestFleetCSVExports(t *testing.T) {
 func TestAgentTokenCreatedCommands(t *testing.T) {
 	h := newHarness(t)
 	withFleet(h)
+	var logs bytes.Buffer
+	h.api.log = slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
 	w := h.do("POST", "/api/v1/agent-tokens", `{"description":"lab","platform":"windows"}`)
 	wantStatus(t, w, 201)
+	// The commands embed the secret: never cached, logged or audited.
+	if w.Header().Get("Cache-Control") != "no-store" {
+		t.Fatal("agent token response without Cache-Control: no-store")
+	}
+	if strings.Contains(logs.String(), "s3cr") {
+		t.Fatalf("secret logged: %s", logs.String())
+	}
+	h.audit.mu.Lock()
+	events := append([]core.AuditEvent(nil), h.audit.recorded...)
+	h.audit.mu.Unlock()
+	for _, ev := range events {
+		if b, _ := json.Marshal(ev); strings.Contains(string(b), "s3cr") {
+			t.Fatalf("secret audited: %s", b)
+		}
+	}
 	got := decode[AgentTokenCreated](t, w)
 	if got.Secret != "s3cr'et" || got.Token.ID != "atok1" {
 		t.Fatalf("%+v", got)
@@ -315,6 +337,10 @@ func TestFleetListsPaginate(t *testing.T) {
 		t.Fatalf("%+v %v", l, f.patching.calls)
 	}
 	wantError(t, h.do("GET", "/api/v1/findings?status=weird", nil), 400, "bad_request")
+	wantStatus(t, h.do("GET", "/api/v1/findings?status=all", nil), 200) // every status (the UI's "All statuses")
+	if !f.patching.has(fmt.Sprintf("Findings(,all,%d,0)", core.DefaultPageLimit)) {
+		t.Fatalf("status=all not passed through: %v", f.patching.calls)
+	}
 	wantError(t, h.do("GET", "/api/v1/findings?severity=extreme", nil), 400, "bad_request")
 	w = h.do("GET", "/api/v1/notifications?status=queued,delivered", nil)
 	wantStatus(t, w, 200)

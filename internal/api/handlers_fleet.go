@@ -676,7 +676,7 @@ func (a *API) listFindings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch f.Status {
-	case "", core.FindingOutdated, core.FindingCompliant, core.FindingUnmanaged:
+	case "", core.FindingOutdated, core.FindingCompliant, core.FindingUnmanaged, core.FindingStatusAll:
 	default:
 		a.fail(w, r, invalidf("unknown finding status %q", f.Status))
 		return

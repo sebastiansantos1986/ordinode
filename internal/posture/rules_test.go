@@ -121,22 +121,62 @@ func TestRulesV2(t *testing.T) {
 	if got := EvaluateSoftwareRule(falcon, &core.FleetDevice{Platform: "windows", AppsSource: core.SourceIntune, CrowdStrikeReporting: true, CrowdStrike: &core.SensorInfo{Version: "7.30"}}, now); got.Status != "installed" || got.Match.Version != "7.30" {
 		t.Fatal(got)
 	}
-	cr, _ := compileRule(falcon)
-	if got := evalRule(cr, &core.FleetDevice{Platform: "windows"}, now, true); got.Status != "missing" {
+	if got := EvaluateSoftwareRule(falcon, &core.FleetDevice{Platform: "windows", CrowdStrikeConnected: true}, now); got.Status != "missing" {
 		t.Fatal(got)
 	}
-	if got := evalRule(cr, &core.FleetDevice{Platform: "windows"}, now, false); got.Status != "unknown" {
+	if got := EvaluateSoftwareRule(falcon, &core.FleetDevice{Platform: "windows"}, now); got.Status != "unknown" {
 		t.Fatal(got)
 	}
-	if got := EvaluateSoftwareRule(falcon, &core.FleetDevice{Platform: "windows", Sources: map[core.SourceKind]core.SourcePresence{core.SourceCrowdStrike: {}}}, now); got.Status != "missing" {
-		t.Fatal("exported variant infers the connection from the device")
+	// A CrowdStrike record on the device no longer makes the exported
+	// variant guess that CrowdStrike is connected.
+	if got := EvaluateSoftwareRule(falcon, &core.FleetDevice{Platform: "windows", Sources: map[core.SourceKind]core.SourcePresence{core.SourceCrowdStrike: {}}}, now); got.Status != "unknown" {
+		t.Fatal(got)
 	}
-	off, _ := SanitizeSoftwareRule(core.SoftwareRule{Name: "Falcon Firewall", DetectSource: "none", Detect: map[string]string{"macos": `e/ App f/ Name = x`}})
-	if off.DetectSource != DetectSourceNone {
-		t.Fatal(off.DetectSource)
+	// Compute copies the connection state onto every device.
+	snap, err := Compute([]core.SourceRecord{{Source: core.SourceIntune, SourceID: "i1", SerialNumber: "SER1", Hostname: "PC1", Platform: "windows"}},
+		Input{Now: now, Rules: []core.SoftwareRule{falcon}, Connected: map[core.SourceKind]bool{core.SourceIntune: true, core.SourceCrowdStrike: true}})
+	if err != nil || len(snap.Devices) != 1 || !snap.Devices[0].CrowdStrikeConnected || len(snap.Devices[0].Rules) != 1 || snap.Devices[0].Rules[0].Status != "missing" {
+		t.Fatalf("compute: %v %+v", err, snap)
 	}
-	if again, _ := SanitizeSoftwareRule(off); again.DetectSource != DetectSourceNone {
-		t.Fatal("opt-out must survive re-sanitizing")
+
+	// detect_source tri-state: absent = infer, "crowdstrike" = on, "off" /
+	// null / legacy "none" = off (survives re-sanitizing).
+	for _, body := range []string{`"off"`, `null`, `"none"`} {
+		var in core.SoftwareRule
+		if err := json.Unmarshal([]byte(`{"name":"Falcon Firewall","detect_source":`+body+`,"detect":{"macos":"e/ App f/ Name = x"}}`), &in); err != nil {
+			t.Fatal(err)
+		}
+		off, _ := SanitizeSoftwareRule(in)
+		if off.DetectSource != core.DetectSourceOff {
+			t.Fatalf("%s: %q", body, off.DetectSource)
+		}
+		if again, _ := SanitizeSoftwareRule(off); again.DetectSource != core.DetectSourceOff {
+			t.Fatal("opt-out must survive re-sanitizing")
+		}
+		b, _ := json.Marshal(off)
+		if !strings.Contains(string(b), `"detect_source":"off"`) {
+			t.Fatal(string(b))
+		}
+	}
+	var unset core.SoftwareRule
+	_ = json.Unmarshal([]byte(`{"name":"Falcon Firewall","detect":{"macos":"e/ App f/ Name = x"}}`), &unset)
+	if r, _ := SanitizeSoftwareRule(unset); r.DetectSource != core.DetectSourceCrowdStrike {
+		t.Fatalf("unset must infer the sensor: %q", r.DetectSource)
+	}
+	if r, _ := SanitizeSoftwareRule(core.SoftwareRule{Name: "Okta", Detect: map[string]string{"macos": `e/ App f/ Name = x`}}); r.DetectSource != core.DetectSourceUnset {
+		t.Fatalf("non-Falcon rule: %q", r.DetectSource)
+	}
+
+	// Legacy name patterns arriving in an API body (decoded straight into
+	// core.SoftwareRule) are converted, not lost.
+	var api core.SoftwareRule
+	if err := json.Unmarshal([]byte(`{"name":"BeyondTrust EPM","macos":"PrivilegeManagement, BeyondTrust","windows":["Privilege Management"],"detect":{"windows":"e/ Software f/ Name = \"EPM\""}}`), &api); err != nil {
+		t.Fatal(err)
+	}
+	conv, err := SanitizeSoftwareRule(api)
+	if err != nil || conv.Detect["macos"] != PatternsToCondition([]string{"PrivilegeManagement", "BeyondTrust"}) ||
+		conv.Detect["windows"] != `e/ Software f/ Name = "EPM"` || conv.MacOS != nil || conv.Windows != nil || !conv.Platforms["macos"] {
+		t.Fatalf("legacy patterns: %v %+v", err, conv)
 	}
 
 	forcepoint, err := SanitizeSoftwareRule(core.SoftwareRule{Name: "Forcepoint DLP", Scope: "e/ Device f/ CrowdStrikeHostType = Workstation",

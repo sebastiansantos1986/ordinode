@@ -272,6 +272,12 @@ func AgentRecords(agents []core.Agent, inventory map[string]*core.InventorySnaps
 			Managed:      boolp(true),
 			Compliance:   "unknown",
 		}
+		if a.PendingLink != nil {
+			// Unconfirmed serial claim (serial-spoofing protection): the
+			// agent must not correlate with the device that owns the serial
+			// until an admin approves the link.
+			r.SerialNumber = ""
+		}
 		switch {
 		case h.DiskEncrypted != nil:
 			r.Encrypted = boolp(*h.DiskEncrypted)
@@ -292,7 +298,7 @@ func AgentRecords(agents []core.Agent, inventory map[string]*core.InventorySnaps
 		}
 		r.Raw, _ = json.Marshal(map[string]any{"id": a.ID, "device_id": a.DeviceID, "status": a.Status, "platform": a.Platform,
 			"hostname": a.Hostname, "serial_number": a.SerialNumber, "agent_version": a.AgentVersion, "enrolled_at": a.EnrolledAt,
-			"last_seen_at": a.LastSeenAt, "cert_not_after": a.CertNotAfter, "health": a.Health})
+			"last_seen_at": a.LastSeenAt, "cert_not_after": a.CertNotAfter, "health": a.Health, "pending_link": a.PendingLink})
 		out = append(out, r)
 	}
 	return out
@@ -1054,7 +1060,7 @@ func evaluateDevice(d *core.FleetDevice, in *Input, base osBaseline, apps map[st
 
 	d.Rules = nil
 	for _, cr := range rules {
-		res := evalRule(cr, d, now, in.Connected[core.SourceCrowdStrike])
+		res := evalRule(cr, d, now)
 		if res.Status == "not_applicable" {
 			continue
 		}
@@ -1264,6 +1270,7 @@ func Compute(records []core.SourceRecord, in Input) (*core.PostureSnapshot, erro
 		if st, ok := in.DeviceStatuses[d.DeviceID]; ok && d.DeviceID != "" {
 			d.MDMStatus = st
 		}
+		d.CrowdStrikeConnected = in.Connected[core.SourceCrowdStrike]
 		d.UserGroups = []string{}
 		if email := strings.ToLower(d.User.Email); email != "" {
 			if g := in.UserGroups[email]; g != nil {

@@ -72,6 +72,11 @@ func cloneAgent(a *core.Agent) *core.Agent {
 	n.RevokedAt = utcPtr(a.RevokedAt)
 	n.CreatedAt = utc(a.CreatedAt)
 	n.UpdatedAt = utc(a.UpdatedAt)
+	if a.PendingLink != nil {
+		pl := *a.PendingLink
+		pl.RequestedAt = utc(pl.RequestedAt)
+		n.PendingLink = &pl
+	}
 	return &n
 }
 

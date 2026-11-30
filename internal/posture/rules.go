@@ -61,9 +61,11 @@ var (
 	reRuleWord   = regexp.MustCompile(`(?i)SoftwareRule`)
 )
 
-// DetectSourceNone is stored in SoftwareRule.DetectSource when a rule whose
-// name mentions CrowdStrike/Falcon explicitly does not use the sensor
-// (PatchOps: detect_source null vs absent).
+// DetectSourceNone is the value stored for an explicit sensor opt-out
+// before core.RuleDetectSource existed. It decodes as
+// core.DetectSourceOff.
+//
+// Deprecated: use core.DetectSourceOff.
 const DetectSourceNone = "none"
 
 // PatternsToCondition converts legacy name patterns into an App condition
@@ -132,10 +134,13 @@ func ruleID(id string) string {
 // severity (default high, prohibited medium), detect conditions must parse
 // (App clause for software, Device query for os; Device conditions may not
 // mention SoftwareRule), CrowdStrike/Falcon required rules default
-// DetectSource "crowdstrike", ID generated "rule_" + 12 hex when missing or
-// malformed. Errors wrap core.ErrInvalid. Legacy name-pattern rules are
-// upgraded by DecodeSoftwareRules.
+// DetectSource "crowdstrike" unless it is core.DetectSourceOff, ID generated
+// "rule_" + 12 hex when missing or malformed. Errors wrap core.ErrInvalid.
+// Legacy name patterns (in.MacOS / in.Windows) become the Detect condition
+// of a platform that has none (software rules only); the result never
+// carries patterns.
 func SanitizeSoftwareRule(in core.SoftwareRule) (core.SoftwareRule, error) {
+	in = upgradePatterns(in)
 	name := clip(in.Name, 80)
 	if name == "" {
 		return core.SoftwareRule{}, &incompleteError{"A rule needs a name"}
@@ -178,20 +183,17 @@ func SanitizeSoftwareRule(in core.SoftwareRule) (core.SoftwareRule, error) {
 	if in.Mode == core.RuleModeProhibited {
 		mode = core.RuleModeProhibited
 	}
-	detectSource := ""
-	switch in.DetectSource {
-	case "":
+	detectSource := in.DetectSource
+	switch detectSource {
+	case core.DetectSourceUnset:
 		if reFalconName.MatchString(name) && mode == core.RuleModeRequired {
-			detectSource = "crowdstrike"
+			detectSource = core.DetectSourceCrowdStrike
 		}
-	case "crowdstrike":
-		detectSource = "crowdstrike"
+	case core.DetectSourceCrowdStrike:
 	default:
-		if reFalconName.MatchString(name) && mode == core.RuleModeRequired {
-			detectSource = DetectSourceNone
-		}
+		detectSource = core.DetectSourceOff
 	}
-	sensor := detectSource == "crowdstrike"
+	sensor := detectSource == core.DetectSourceCrowdStrike
 	if len(detect) == 0 && !sensor {
 		return core.SoftwareRule{}, &incompleteError{"Give the rule a name and say how to detect it"}
 	}
@@ -204,50 +206,39 @@ func SanitizeSoftwareRule(in core.SoftwareRule) (core.SoftwareRule, error) {
 		Platforms: map[string]bool{"macos": detect["macos"] != "" || sensor, "windows": detect["windows"] != "" || sensor}}, nil
 }
 
-// legacyRule is a stored rule that may use PatchOps' old name patterns.
-type legacyRule struct {
-	core.SoftwareRule
-	MacOS   json.RawMessage `json:"macos"`
-	Windows json.RawMessage `json:"windows"`
+// upgradePatterns converts legacy name patterns into Detect conditions for
+// the platforms that have none, and drops the patterns.
+func upgradePatterns(r core.SoftwareRule) core.SoftwareRule {
+	if len(r.MacOS) == 0 && len(r.Windows) == 0 {
+		return r
+	}
+	detect := make(map[string]string, len(r.Detect)+2)
+	for k, v := range r.Detect {
+		detect[k] = v
+	}
+	if r.Kind != core.RuleKindOS {
+		for key, patterns := range map[string][]string{"macos": r.MacOS, "windows": r.Windows} {
+			if strings.TrimSpace(detect[key]) != "" || len(patterns) == 0 {
+				continue
+			}
+			if c := PatternsToCondition(clipList(patterns, 12)); c != "" {
+				detect[key] = c
+			}
+		}
+	}
+	r.Detect, r.MacOS, r.Windows = detect, nil, nil
+	return r
 }
 
-func patternList(raw json.RawMessage) []string {
-	var list []string
-	if json.Unmarshal(raw, &list) == nil {
-		return list
-	}
-	var s string
-	if json.Unmarshal(raw, &s) == nil {
-		return strings.Split(s, ",")
-	}
-	return nil
-}
-
-// UpgradeLegacyRule converts PatchOps' legacy "macos"/"windows" name
-// patterns (JSON fields absent from core.SoftwareRule) into Detect
-// conditions where the rule has no detection for that platform.
+// UpgradeLegacyRule decodes one stored or submitted rule and converts
+// PatchOps' legacy "macos"/"windows" name patterns into Detect conditions
+// where the rule has no detection for that platform.
 func UpgradeLegacyRule(raw json.RawMessage) (core.SoftwareRule, error) {
-	var lr legacyRule
-	if err := json.Unmarshal(raw, &lr); err != nil {
+	var r core.SoftwareRule
+	if err := json.Unmarshal(raw, &r); err != nil {
 		return core.SoftwareRule{}, fmt.Errorf("%w: %v", core.ErrInvalid, err)
 	}
-	r := lr.SoftwareRule
-	var hasDetect struct {
-		Detect map[string]json.RawMessage `json:"detect"`
-	}
-	_ = json.Unmarshal(raw, &hasDetect)
-	for key, patterns := range map[string]json.RawMessage{"macos": lr.MacOS, "windows": lr.Windows} {
-		if _, ok := hasDetect.Detect[key]; ok || len(patterns) == 0 {
-			continue
-		}
-		if c := PatternsToCondition(clipList(patternList(patterns), 12)); c != "" {
-			if r.Detect == nil {
-				r.Detect = map[string]string{}
-			}
-			r.Detect[key] = c
-		}
-	}
-	return r, nil
+	return upgradePatterns(r), nil
 }
 
 func clipList(list []string, max int) []string {
@@ -283,9 +274,9 @@ func DecodeSoftwareRules(data []byte) ([]core.SoftwareRule, error) {
 	return out, nil
 }
 
-func legacy(id, name, mode, severity, detectSource string, macos, windows []string) core.SoftwareRule {
+func legacy(id, name, mode, severity string, detectSource core.RuleDetectSource, macos, windows []string) core.SoftwareRule {
 	r, err := SanitizeSoftwareRule(core.SoftwareRule{ID: id, Name: name, Mode: mode, Severity: severity, DetectSource: detectSource,
-		Detect: map[string]string{"macos": PatternsToCondition(macos), "windows": PatternsToCondition(windows)}})
+		MacOS: macos, Windows: windows})
 	if err != nil {
 		panic(err)
 	}
@@ -377,7 +368,7 @@ type compiledRule struct {
 }
 
 func compileRule(r core.SoftwareRule) (compiledRule, error) {
-	cr := compiledRule{rule: r, devices: map[string]query.Query{}, apps: map[string]*query.Clause{}, sensor: r.DetectSource == "crowdstrike"}
+	cr := compiledRule{rule: r, devices: map[string]query.Query{}, apps: map[string]*query.Clause{}, sensor: r.DetectSource == core.DetectSourceCrowdStrike}
 	if cr.rule.Kind == "" {
 		cr.rule.Kind = core.RuleKindSoftware
 	}
@@ -439,7 +430,7 @@ func cachedRule(r core.SoftwareRule) (compiledRule, error) {
 	return cr, nil
 }
 
-func evalRule(cr compiledRule, d *core.FleetDevice, now time.Time, crowdstrikeConnected bool) core.RuleResult {
+func evalRule(cr compiledRule, d *core.FleetDevice, now time.Time) core.RuleResult {
 	r := cr.rule
 	res := core.RuleResult{RuleID: r.ID, Name: r.Name, Kind: r.Kind, Mode: r.Mode, Severity: r.Severity}
 	if cr.sensor {
@@ -492,24 +483,22 @@ func evalRule(cr compiledRule, d *core.FleetDevice, now time.Time, crowdstrikeCo
 		}
 		return set("missing", nil)
 	}
-	if cr.sensor && crowdstrikeConnected {
+	if cr.sensor && d.CrowdStrikeConnected {
 		return set("missing", nil)
 	}
 	return set("unknown", nil)
 }
 
 // EvaluateSoftwareRule returns installed / missing / unknown /
-// not_applicable for one device. A FleetDevice does not record whether
-// CrowdStrike is connected; this function treats it as connected when the
-// device has a CrowdStrike record (Compute and the service use the real
-// connection state).
+// not_applicable for one device. A sensor rule counts a device without a
+// reporting Falcon sensor as missing only when d.CrowdStrikeConnected
+// (set by Compute from Input.Connected); otherwise it is unknown.
 func EvaluateSoftwareRule(rule core.SoftwareRule, d *core.FleetDevice, now time.Time) core.RuleResult {
 	cr, err := cachedRule(rule)
 	if err != nil {
 		return core.RuleResult{RuleID: rule.ID, Name: rule.Name, Kind: rule.Kind, Mode: rule.Mode, Severity: rule.Severity, Status: "unknown"}
 	}
-	_, cs := d.Sources[core.SourceCrowdStrike]
-	return evalRule(cr, d, now, cs || d.CrowdStrike != nil)
+	return evalRule(cr, d, now)
 }
 
 // ---------------------------------------------------------------------------

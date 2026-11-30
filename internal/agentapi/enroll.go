@@ -64,7 +64,7 @@ type resolved struct {
 	device  *core.Device
 	created bool
 	mode    string
-	pending *PendingLink
+	pending *core.AgentPendingLink
 }
 
 // Enroll implements core.AgentService. See links.go for the serial-spoofing
@@ -132,30 +132,25 @@ func (s *Service) Enroll(ctx context.Context, req core.AgentEnrollRequest) (*cor
 		}
 		return nil, err
 	}
+	// Compensation (the store has no multi-call transaction, as in core's
+	// WindowsEnroll): until ok is set, every failure below undoes what this
+	// enrollment did, in reverse order: delete the agent and a device
+	// created for it, revoke the issued certificate and give the token use
+	// back.
 	ok := false
 	var (
-		res  resolved
-		cert *x509.Certificate
+		res          resolved
+		cert         *x509.Certificate
+		agentCreated bool
+		agentID      = s.cfg.IDs.NewID()
 	)
 	defer func() {
 		if ok {
 			return
 		}
-		// Roll back: give the token use back, revoke the certificate and
-		// remove a device created for this enrollment.
-		bg := context.WithoutCancel(ctx)
-		if err := s.cfg.Store.ReleaseAgentToken(bg, tok.ID); err != nil {
-			s.cfg.Log.Warn("agentapi: release agent token", "token", tok.ID, "err", err)
-		}
-		if cert != nil {
-			_ = s.cfg.Store.RevokeCertificate(bg, core.SerialString(cert.SerialNumber), s.now())
-		}
-		if res.created && res.device != nil {
-			_ = s.cfg.Store.DeleteDevice(bg, res.device.ID)
-		}
+		s.rollbackEnroll(context.WithoutCancel(ctx), tok.ID, agentID, agentCreated, res, cert)
 	}()
 
-	agentID := s.cfg.IDs.NewID()
 	res, err = s.resolveDeviceLocked(ctx, tok, in, agentID)
 	if err != nil {
 		if errors.Is(err, core.ErrUnauthorized) || errors.Is(err, core.ErrInvalid) {
@@ -185,6 +180,7 @@ func (s *Service) Enroll(ctx context.Context, req core.AgentEnrollRequest) (*cor
 		CertNotAfter:      &notAfter,
 		EnrollmentTokenID: tok.ID,
 		Health:            core.AgentHealth{AssignedUser: in.assignedUser, Model: in.model, Architecture: in.architecture},
+		PendingLink:       res.pending,
 		EnrolledAt:        now,
 		LastSeenAt:        &now,
 		CreatedAt:         now,
@@ -193,16 +189,18 @@ func (s *Service) Enroll(ctx context.Context, req core.AgentEnrollRequest) (*cor
 	if err := s.cfg.Store.CreateAgent(ctx, agent); err != nil {
 		return nil, err
 	}
-	if res.pending != nil {
-		res.pending.AgentID = agentID
-		if err := s.savePendingLinkLocked(ctx, *res.pending); err != nil {
-			_ = s.cfg.Store.DeleteAgent(context.WithoutCancel(ctx), agentID)
-			return nil, err
-		}
+	agentCreated = true
+	// Everything that can still fail runs before the commit point, so a
+	// client never gets an error for an enrollment that took effect.
+	pol, err := s.Policy(ctx)
+	if err != nil {
+		return nil, err
 	}
 	if ticket != nil {
+		// A ticket that cannot be marked redeemed could be redeemed again
+		// (no replay detection): fail and let the agent retry.
 		if err := s.markTicketRedeemedLocked(ctx, ticket.ID, agentID); err != nil {
-			s.cfg.Log.Warn("agentapi: mark install ticket redeemed", "ticket", ticket.ID, "err", err)
+			return nil, err
 		}
 	}
 	ok = true
@@ -224,10 +222,6 @@ func (s *Service) Enroll(ctx context.Context, req core.AgentEnrollRequest) (*cor
 		s.audit(actx, "agent.link_pending", "agent", agentID, map[string]string{
 			"device_id": res.device.ID, "candidate_device_id": res.pending.CandidateDeviceID, "serial_number": in.serial})
 	}
-	pol, err := s.Policy(ctx)
-	if err != nil {
-		return nil, err
-	}
 	return &core.AgentEnrollResult{
 		Agent:          *agent,
 		DeviceID:       res.device.ID,
@@ -235,6 +229,30 @@ func (s *Service) Enroll(ctx context.Context, req core.AgentEnrollRequest) (*cor
 		CACertificates: [][]byte{s.cfg.CA.Certificate().Raw},
 		Policy:         *pol,
 	}, nil
+}
+
+// rollbackEnroll undoes a failed enrollment (see Enroll). Each step is
+// best effort and logged; a failure of one step does not stop the others.
+func (s *Service) rollbackEnroll(ctx context.Context, tokenID, agentID string, agentCreated bool, res resolved, cert *x509.Certificate) {
+	if agentCreated {
+		if err := s.cfg.Store.DeleteAgent(ctx, agentID); err != nil && !errors.Is(err, core.ErrNotFound) {
+			s.cfg.Log.Warn("agentapi: enroll rollback: delete agent", "agent", agentID, "err", err)
+		}
+	}
+	if res.created && res.device != nil {
+		if err := s.cfg.Store.DeleteDevice(ctx, res.device.ID); err != nil && !errors.Is(err, core.ErrNotFound) {
+			s.cfg.Log.Warn("agentapi: enroll rollback: delete device", "device", res.device.ID, "err", err)
+		}
+	}
+	if cert != nil {
+		serial := core.SerialString(cert.SerialNumber)
+		if err := s.cfg.Store.RevokeCertificate(ctx, serial, s.now()); err != nil && !errors.Is(err, core.ErrNotFound) {
+			s.cfg.Log.Warn("agentapi: enroll rollback: revoke certificate", "serial", serial, "err", err)
+		}
+	}
+	if err := s.cfg.Store.ReleaseAgentToken(ctx, tokenID); err != nil {
+		s.cfg.Log.Warn("agentapi: enroll rollback: release agent token", "token", tokenID, "err", err)
+	}
 }
 
 type enrollInput struct {
@@ -260,7 +278,6 @@ func (s *Service) replaceOthers(ctx context.Context, deviceID, keepID string) {
 			s.cfg.Log.Warn("agentapi: revoke replaced agent", "agent", a.ID, "err", err)
 			continue
 		}
-		_ = s.removePendingLinkLocked(ctx, a.ID)
 		s.audit(ctx, "agent.replaced", "agent", a.ID, map[string]string{"device_id": deviceID, "replaced_by": keepID})
 	}
 }
@@ -327,13 +344,10 @@ func (s *Service) resolveDeviceLocked(ctx context.Context, tok *core.AgentEnroll
 	if err != nil {
 		return resolved{}, err
 	}
-	return resolved{device: d, created: true, mode: linkPending, pending: &PendingLink{
-		DeviceID:          d.ID,
+	return resolved{device: d, created: true, mode: linkPending, pending: &core.AgentPendingLink{
 		CandidateDeviceID: target.ID,
-		Platform:          in.platform,
 		ClaimedSerial:     in.serial,
-		Hostname:          in.hostname,
-		CreatedAt:         s.now(),
+		RequestedAt:       s.now(),
 	}}, nil
 }
 

@@ -140,7 +140,7 @@ func filterFindings(all []core.Finding, f core.FindingFilter) []core.Finding {
 			if x.Status != core.FindingOutdated {
 				continue
 			}
-		case "all":
+		case core.FindingStatusAll:
 		default:
 			if x.Status != status {
 				continue

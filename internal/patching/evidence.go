@@ -3,6 +3,7 @@ package patching
 import (
 	"context"
 	"encoding/csv"
+	"fmt"
 	"io"
 	"sort"
 	"strings"
@@ -186,7 +187,7 @@ func (s *Service) planEvidence(ctx context.Context, planID string) (*core.Eviden
 	rep.Summary[MemberPending] = res.Totals.Pending
 	rep.Summary[MemberNoData] = res.Totals.NoData
 	rep.Summary["total"] = res.Totals.Total
-	rep.Notifications = map[string]int{"acknowledged": 0, "deferred": 0}
+	rep.Notifications = map[string]int{"sent": 0, "delivered": 0, "acknowledged": 0, "deferred": 0, "devices_acted": 0}
 
 	for _, r := range res.Rings {
 		for _, mem := range r.Members {
@@ -211,8 +212,14 @@ func (s *Service) planEvidence(ctx context.Context, planID string) (*core.Eviden
 				} else {
 					parts = append(parts, "no application inventory")
 				}
+				if sent, delivered, acked := s.deviceNotificationCounts(ctx, d.DeviceID, since); sent > 0 {
+					rep.Notifications["sent"] += sent
+					rep.Notifications["delivered"] += delivered
+					rep.Notifications["acknowledged"] += acked
+					parts = append(parts, fmt.Sprintf("notifications (simulation): %d sent, %d delivered, %d acknowledged", sent, delivered, acked))
+				}
 				if acts := s.deviceActions(ctx, d.DeviceID, since); len(acts) > 0 {
-					rep.Notifications["acknowledged"]++
+					rep.Notifications["devices_acted"]++
 					names := make([]string, 0, len(acts))
 					for _, a := range acts {
 						names = append(names, a.Action)
@@ -230,6 +237,38 @@ func (s *Service) planEvidence(ctx context.Context, planID string) (*core.Eviden
 	}
 	rep.Summary["devices"] = len(rep.Rows)
 	return rep, nil
+}
+
+// deviceNotificationCounts counts the end-user notifications created for an
+// Ordinode device since the plan window start: sent (created), delivered
+// (the agent fetched them) and acknowledged (the user answered).
+func (s *Service) deviceNotificationCounts(ctx context.Context, deviceID string, since time.Time) (sent, delivered, acked int) {
+	if deviceID == "" {
+		return 0, 0, 0
+	}
+	for off := 0; off < 20*core.MaxPageLimit; off += core.MaxPageLimit {
+		list, err := s.cfg.Store.ListNotifications(ctx, core.NotificationFilter{DeviceID: deviceID, Page: core.Page{Limit: core.MaxPageLimit, Offset: off}})
+		if err != nil {
+			s.cfg.Log.Warn("patching: notifications", "device", deviceID, "err", err)
+			return sent, delivered, acked
+		}
+		for _, n := range list { // newest first
+			if n.CreatedAt.Before(since) {
+				return sent, delivered, acked
+			}
+			sent++
+			if n.DeliveredAt != nil || n.AcknowledgedAt != nil {
+				delivered++
+			}
+			if n.AcknowledgedAt != nil {
+				acked++
+			}
+		}
+		if len(list) < core.MaxPageLimit {
+			break
+		}
+	}
+	return sent, delivered, acked
 }
 
 // deviceActions returns the notification actions recorded for an Ordinode

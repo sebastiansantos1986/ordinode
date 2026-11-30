@@ -246,6 +246,55 @@ func TestUI(t *testing.T) {
 	itemFields("/audit?limit=8", "time", "actor", "action", "target_type", "target_id")
 	itemFields("/users?limit=500", "id", "username", "display_name", "role", "disabled")
 
+	// Link review (Computers › Agents, admins only): the UI calls the three
+	// link routes, and they answer with the shapes the UI reads.
+	for _, want := range []uiCall{{"GET", "/agents/pending-links"}, {"POST", "/agents/{param}/link"}, {"DELETE", "/agents/{param}/pending-link"}} {
+		found := false
+		for _, c := range calls {
+			found = found || c == want
+		}
+		if !found {
+			t.Errorf("the UI does not call %s %s", want.Method, want.Path)
+		}
+	}
+	if !strings.Contains(fleetJS.String(), "O.isViewer() ? Promise.resolve([]) : get('/agents/pending-links')") ||
+		!strings.Contains(fleetJS.String(), "admin ? get('/agents/pending-links')") {
+		t.Error("agents.js must not call the admin-only pending-links route for viewers")
+	}
+	if st, _ := e.api("GET", "/agents/pending-links", nil, nil); st != http.StatusNotImplemented {
+		linkSerial := newSerial("C02")
+		_, linkMac := e.enrollMac(linkSerial)
+		open := e.agentToken(core.CreateAgentTokenRequest{Description: "ui link review", Platform: core.PlatformMacOS})
+		claim := e.enrollAgent(open.Secret, core.PlatformMacOS, linkSerial)
+		reject := e.enrollAgent(open.Secret, core.PlatformMacOS, linkSerial)
+		var agent map[string]any
+		e.mustAPI(200, "GET", "/agents/"+claim.res.Agent.ID, nil, &agent)
+		if pl, ok := agent["pending_link"].(map[string]any); !ok || pl["candidate_device_id"] != linkMac.ID || pl["claimed_serial"] != linkSerial {
+			t.Errorf("agent pending_link read by the UI: %v", agent["pending_link"])
+		}
+		itemFields("/agents/pending-links", "agent_id", "device_id", "candidate_device_id", "platform", "claimed_serial", "hostname", "created_at")
+		// Approve with the UI's body (the picker's device ID).
+		var linked core.Agent
+		e.mustAPI(200, "POST", "/agents/"+claim.res.Agent.ID+"/link", map[string]any{"device_id": linkMac.ID}, &linked)
+		if linked.DeviceID != linkMac.ID || linked.PendingLink != nil {
+			t.Errorf("approved link: %+v", linked)
+		}
+		e.mustAPI(204, "DELETE", "/agents/"+reject.res.Agent.ID+"/pending-link", nil, nil)
+		// The decisions show up in the audit list the card reads.
+		itemFields("/audit?target_type=agent&limit=100", "time", "actor", "action", "target_id", "details")
+		var ev list[core.AuditEvent]
+		e.mustAPI(200, "GET", "/audit?target_type=agent&limit=100", nil, &ev)
+		seen := map[string]bool{}
+		for _, x := range ev.Items {
+			seen[x.Action] = true
+		}
+		for _, a := range []string{"agent.link_pending", "agent.link_approved", "agent.link_rejected"} {
+			if !seen[a] {
+				t.Errorf("audit lacks %s for the Link review card", a)
+			}
+		}
+	}
+
 	// Destructive calls last, deletes of the device very last.
 	sort.SliceStable(calls, func(i, j int) bool { return rank(calls[i]) < rank(calls[j]) })
 	for _, c := range calls {
@@ -306,7 +355,7 @@ var uiQueries = map[string][]string{
 	"/devices/{param}/inventory": {"limit=25"},
 	"/devices/{param}/commands":  {"limit=50", "limit=50&offset=50"},
 	"/profiles":                  {"platform=windows&limit=500"},
-	"/audit":                     {"limit=8", "action=command.queued&limit=500", "target_type=device&actor=api:bootstrap&limit=100&offset=100"},
+	"/audit":                     {"limit=8", "action=command.queued&limit=500", "target_type=device&actor=api:bootstrap&limit=100&offset=100", "target_type=agent&limit=100"},
 	"/enrollment-tokens":         {"limit=500"},
 	"/api-tokens":                {"limit=500"},
 	"/users":                     {"limit=500"},

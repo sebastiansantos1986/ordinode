@@ -919,15 +919,12 @@ func (s *Service) PreviewSoftwareRule(ctx context.Context, rule core.SoftwareRul
 	if err != nil {
 		return nil, err
 	}
-	s.mu.Lock()
-	cs := s.connected[core.SourceCrowdStrike]
-	s.mu.Unlock()
 	p := &core.RulePreview{Rule: r,
 		Tally:    core.RuleTally{"macos": {"installed": 0, "missing": 0, "unknown": 0}, "windows": {"installed": 0, "missing": 0, "unknown": 0}},
 		Examples: map[string][]core.RulePreviewExample{"installed": {}, "missing": {}, "unknown": {}}}
 	for i := range snap.Devices {
 		d := &snap.Devices[i]
-		res := evalRule(cr, d, snap.GeneratedAt, cs)
+		res := evalRule(cr, d, snap.GeneratedAt)
 		if p.Tally[d.Platform] == nil || res.Status == "not_applicable" {
 			continue
 		}

@@ -178,7 +178,6 @@ func (s *Service) burnTicketLocked(ctx context.Context, t *installTicket) {
 	if t.AgentID != "" {
 		if a, err := s.cfg.Store.GetAgent(ctx, t.AgentID); err == nil {
 			if err := s.revokeAgent(ctx, a); err == nil {
-				_ = s.removePendingLinkLocked(ctx, a.ID)
 				s.audit(ctx, "agent.revoked", "agent", a.ID, map[string]string{"device_id": a.DeviceID, "reason": "install_ticket_replayed"})
 			}
 		}

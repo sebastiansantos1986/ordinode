@@ -57,7 +57,7 @@ func (s *Store) GetUser(ctx context.Context, id string) (*core.User, error) {
 }
 
 func (s *Store) GetUserByUsername(ctx context.Context, username string) (*core.User, error) {
-	u, err := scanUser(s.db.QueryRowContext(ctx, sqlSelectUser+" WHERE lower(username) = lower($1)", username))
+	u, err := scanUser(s.db.QueryRowContext(ctx, sqlSelectUser+` WHERE lower(username COLLATE "C") = lower($1::text COLLATE "C")`, username))
 	if err != nil {
 		return nil, mapErr(err, "get user by username")
 	}

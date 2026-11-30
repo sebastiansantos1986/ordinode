@@ -96,8 +96,25 @@ type Agent struct {
 	EnrolledAt time.Time   `json:"enrolled_at"`
 	LastSeenAt *time.Time  `json:"last_seen_at,omitempty"`
 	RevokedAt  *time.Time  `json:"revoked_at,omitempty"`
-	CreatedAt  time.Time   `json:"created_at"`
-	UpdatedAt  time.Time   `json:"updated_at"`
+	// PendingLink is set while the agent waits for an admin to confirm
+	// which device it belongs to (serial-spoofing protection, see
+	// internal/agentapi/links.go): it enrolled with an unbound token and
+	// claimed the serial of an existing device, so it reports to a
+	// separate agent-only placeholder device (DeviceID) meanwhile. nil
+	// once approved, or for agents that never needed approval.
+	PendingLink *AgentPendingLink `json:"pending_link,omitempty"`
+	CreatedAt   time.Time         `json:"created_at"`
+	UpdatedAt   time.Time         `json:"updated_at"`
+}
+
+// AgentPendingLink is an agent's unconfirmed claim to an existing device.
+type AgentPendingLink struct {
+	// CandidateDeviceID is the existing device whose serial the agent
+	// reported (not a foreign key: the device may be deleted meanwhile).
+	CandidateDeviceID string `json:"candidate_device_id"`
+	// ClaimedSerial is the serial number the agent reported.
+	ClaimedSerial string    `json:"claimed_serial"`
+	RequestedAt   time.Time `json:"requested_at"`
 }
 
 // AgentHealth is the state reported by the latest heartbeat.
@@ -122,6 +139,8 @@ type AgentFilter struct {
 	Platform Platform    `json:"platform,omitempty"`
 	Status   AgentStatus `json:"status,omitempty"`
 	DeviceID string      `json:"device_id,omitempty"`
+	// PendingLink: only agents with a PendingLink.
+	PendingLink bool `json:"pending_link,omitempty"`
 	// Search: case-insensitive substring of Hostname, SerialNumber or ID.
 	Search string `json:"search,omitempty"`
 	Page   Page   `json:"page"`

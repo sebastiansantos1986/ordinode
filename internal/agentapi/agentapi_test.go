@@ -203,6 +203,81 @@ func TestEnrollTokenFailures(t *testing.T) {
 	}
 }
 
+// TestEnrollCompensation: a failure after the token use was consumed undoes
+// everything the enrollment did (token use, device, agent, certificate).
+func TestEnrollCompensation(t *testing.T) {
+	boom := errors.New("store down")
+	certsRevoked := func(e *env) (issued, revoked int) {
+		e.store.mu.Lock()
+		defer e.store.mu.Unlock()
+		for _, c := range e.store.certs {
+			issued++
+			if c.RevokedAt != nil {
+				revoked++
+			}
+		}
+		return
+	}
+	check := func(t *testing.T, e *env, tokID string, devices int) {
+		t.Helper()
+		if got, _ := e.store.GetAgentToken(bg, tokID); got.Uses != 0 {
+			t.Errorf("token use not given back: %d", got.Uses)
+		}
+		if n := len(e.store.agents); n != 0 {
+			t.Errorf("agents left: %d", n)
+		}
+		if n := len(e.store.devices); n != devices {
+			t.Errorf("devices = %d, want %d", n, devices)
+		}
+		if issued, revoked := certsRevoked(e); issued != 1 || revoked != 1 {
+			t.Errorf("certificates issued %d revoked %d, want 1/1", issued, revoked)
+		}
+	}
+
+	t.Run("CreateAgentFails", func(t *testing.T) {
+		e := newEnv(t)
+		tok, secret, _ := e.svc.CreateToken(bg, core.CreateAgentTokenRequest{MaxUses: 1})
+		e.store.failCreateAgent = boom
+		if _, err := e.svc.Enroll(bg, enrollReq(secret, newAgentKey(t), core.PlatformMacOS, "C02ROLL0001")); !errors.Is(err, boom) {
+			t.Fatalf("err = %v", err)
+		}
+		check(t, e, tok.ID, 0) // the new agent-only device is deleted
+		e.store.failCreateAgent = nil
+		if _, err := e.svc.Enroll(bg, enrollReq(secret, newAgentKey(t), core.PlatformMacOS, "C02ROLL0001")); err != nil {
+			t.Fatalf("retry with the single-use token: %v", err)
+		}
+	})
+	t.Run("PendingLinkPlaceholder", func(t *testing.T) {
+		e := newEnv(t)
+		e.mdmDevice(core.PlatformMacOS, "C02ROLL0002")
+		tok, secret, _ := e.svc.CreateToken(bg, core.CreateAgentTokenRequest{})
+		e.store.failCreateAgent = boom
+		if _, err := e.svc.Enroll(bg, enrollReq(secret, newAgentKey(t), core.PlatformMacOS, "C02ROLL0002")); !errors.Is(err, boom) {
+			t.Fatalf("err = %v", err)
+		}
+		check(t, e, tok.ID, 1) // placeholder deleted, MDM device kept
+		if links, _ := e.svc.PendingLinks(bg); len(links) != 0 {
+			t.Errorf("pending links = %+v", links)
+		}
+	})
+	t.Run("FailureAfterAgentCreated", func(t *testing.T) {
+		e := newEnv(t)
+		d := e.mdmDevice(core.PlatformMacOS, "C02ROLL0003")
+		tok, secret, _ := e.svc.CreateToken(bg, core.CreateAgentTokenRequest{DeviceID: d.ID, MaxUses: 1})
+		e.store.failGetSetting = map[string]error{core.SettingAgentPolicy: boom}
+		if _, err := e.svc.Enroll(bg, enrollReq(secret, newAgentKey(t), core.PlatformMacOS, "C02ROLL0003")); !errors.Is(err, boom) {
+			t.Fatalf("err = %v", err)
+		}
+		check(t, e, tok.ID, 1) // agent deleted; the existing device is kept
+		if _, err := e.store.GetDevice(bg, d.ID); err != nil {
+			t.Fatalf("bound device deleted: %v", err)
+		}
+		if ev := e.audit.find("agent.enrolled"); len(ev) != 0 {
+			t.Errorf("rolled-back enrollment audited as enrolled: %+v", ev)
+		}
+	})
+}
+
 func TestEnrollBoundToken(t *testing.T) {
 	e := newEnv(t)
 	d := e.mdmDevice(core.PlatformMacOS, "C02BOUND001")
@@ -258,6 +333,9 @@ func TestSerialSpoofingProtection(t *testing.T) {
 	if len(e.audit.find("agent.link_pending")) != 1 {
 		t.Error("no agent.link_pending audit")
 	}
+	if ag, _ := e.store.GetAgent(bg, res.Agent.ID); ag.PendingLink == nil || ag.PendingLink.CandidateDeviceID != real.ID || res.Agent.PendingLink == nil {
+		t.Fatalf("agent pending link = %+v", ag.PendingLink)
+	}
 	// Inventory stays on the placeholder, serial not exposed for correlation.
 	if _, err := e.svc.Inventory(bg, res.Agent.ID, core.AgentInventory{OS: &core.AgentOS{Version: "1.0"}}); err != nil {
 		t.Fatal(err)
@@ -302,6 +380,36 @@ func TestSerialSpoofingProtection(t *testing.T) {
 	}
 	if d, _ := e.store.GetDevice(bg, real.ID); d.OSVersion != "15.1" {
 		t.Errorf("MDM fields overwritten: %+v", d)
+	}
+	if ag, _ := e.store.GetAgent(bg, res.Agent.ID); ag.PendingLink != nil {
+		t.Errorf("pending link kept after approval: %+v", ag.PendingLink)
+	}
+	if err := e.svc.RejectLink(bg, res.Agent.ID); !errors.Is(err, core.ErrNotFound) {
+		t.Errorf("reject an approved agent: %v", err)
+	}
+
+	// Rejection: the claim is refused, the agent and its placeholder go.
+	res2, err := e.svc.Enroll(bg, enrollReq(e.token(core.CreateAgentTokenRequest{}), newAgentKey(t), core.PlatformMacOS, "C02SPOOF001"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if links, _ := e.svc.PendingLinks(bg); len(links) != 1 || links[0].AgentID != res2.Agent.ID {
+		t.Fatalf("links = %+v", links)
+	}
+	if err := e.svc.RejectLink(core.WithActor(bg, "user:admin"), res2.Agent.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.store.GetAgent(bg, res2.Agent.ID); !errors.Is(err, core.ErrNotFound) {
+		t.Errorf("rejected agent kept: %v", err)
+	}
+	if _, err := e.store.GetDevice(bg, res2.DeviceID); !errors.Is(err, core.ErrNotFound) {
+		t.Errorf("placeholder kept: %v", err)
+	}
+	if ev := e.audit.find("agent.link_rejected"); len(ev) != 1 || ev[0].Actor != "user:admin" {
+		t.Errorf("reject audit = %+v", ev)
+	}
+	if links, _ := e.svc.PendingLinks(bg); len(links) != 0 {
+		t.Errorf("links after reject = %+v", links)
 	}
 }
 

@@ -130,8 +130,9 @@ func (s *Store) GetDevice(ctx context.Context, id string) (*core.Device, error) 
 
 func (s *Store) GetDeviceByIdentifier(ctx context.Context, platform core.Platform, identifier string) (*core.Device, error) {
 	if platform == core.PlatformWindows {
-		// Matches the unique index devices_windows_identifier_key (lower(identifier)).
-		return s.getDevice(ctx, "get device by identifier", "platform = $1 AND lower(identifier) = lower($2)", string(platform), identifier)
+		// Matches the unique index devices_windows_identifier_key
+		// (lower(identifier COLLATE "C"), locale-independent, 0005).
+		return s.getDevice(ctx, "get device by identifier", `platform = $1 AND lower(identifier COLLATE "C") = lower($2::text COLLATE "C")`, string(platform), identifier)
 	}
 	// Exact, like devices_macos_identifier_key.
 	return s.getDevice(ctx, "get device by identifier", "platform = $1 AND identifier = $2", string(platform), identifier)
@@ -187,8 +188,7 @@ func (s *Store) ListDevices(ctx context.Context, f core.DeviceFilter) ([]core.De
 	}
 	if f.Search != "" {
 		// strpos instead of LIKE: no wildcard/escape semantics.
-		w.add("(strpos(lower(device_name), lower(?)) > 0 OR strpos(lower(serial_number), lower(?)) > 0 OR strpos(lower(identifier), lower(?)) > 0)",
-			f.Search, f.Search, f.Search)
+		w.add(ciContains("device_name", "serial_number", "identifier"), ciArgs(f.Search, 3)...)
 	}
 	q := sqlSelectDevice + w.sql() + ` ORDER BY created_at DESC, id COLLATE "C" ASC` + w.page(f.Page)
 	rows, err := s.db.QueryContext(ctx, q, w.args...)

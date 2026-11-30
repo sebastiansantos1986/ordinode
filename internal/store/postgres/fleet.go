@@ -285,6 +285,8 @@ var agentCols = []string{
 	"id", "device_id", "platform", "serial_number", "hostname", "agent_version", "status",
 	"cert_fingerprint", "cert_serial", "cert_not_after", "enrollment_token_id", "health",
 	"enrolled_at", "last_seen_at", "revoked_at", "created_at", "updated_at",
+	// 0005: Agent.PendingLink (pending iff link_requested_at IS NOT NULL).
+	"link_candidate_device_id", "link_claimed_serial", "link_requested_at",
 }
 
 var (
@@ -293,7 +295,8 @@ var (
 	sqlUpdateAgent = `UPDATE agents SET device_id = $2, platform = $3, serial_number = $4, hostname = $5,
 agent_version = $6, status = $7, cert_fingerprint = $8, cert_serial = $9, cert_not_after = $10,
 enrollment_token_id = $11, health = $12::text::jsonb, enrolled_at = $13, last_seen_at = $14,
-revoked_at = $15, updated_at = $16 WHERE id = $1`
+revoked_at = $15, updated_at = $16, link_candidate_device_id = $17, link_claimed_serial = $18,
+link_requested_at = $19 WHERE id = $1`
 )
 
 // agentArgs returns the values of agentCols.
@@ -302,10 +305,18 @@ func agentArgs(a *core.Agent) ([]any, error) {
 	if err != nil {
 		return nil, err
 	}
+	var (
+		candidate, claimed string
+		requested          any
+	)
+	if p := a.PendingLink; p != nil {
+		candidate, claimed, requested = p.CandidateDeviceID, p.ClaimedSerial, ts(p.RequestedAt)
+	}
 	return []any{
 		a.ID, a.DeviceID, string(a.Platform), a.SerialNumber, a.Hostname, a.AgentVersion, string(a.Status),
 		a.CertFingerprint, a.CertSerial, nullTS(a.CertNotAfter), a.EnrollmentTokenID, health,
 		ts(a.EnrolledAt), nullTS(a.LastSeenAt), nullTS(a.RevokedAt), ts(a.CreatedAt), ts(a.UpdatedAt),
+		candidate, claimed, requested,
 	}, nil
 }
 
@@ -315,11 +326,17 @@ func scanAgent(r rowScanner) (*core.Agent, error) {
 		platform, status        string
 		notAfter, seen, revoked sql.NullTime
 		health                  sql.NullString
+		candidate, claimed      string
+		requested               sql.NullTime
 	)
 	if err := r.Scan(&a.ID, &a.DeviceID, &platform, &a.SerialNumber, &a.Hostname, &a.AgentVersion, &status,
 		&a.CertFingerprint, &a.CertSerial, &notAfter, &a.EnrollmentTokenID, &health,
-		&a.EnrolledAt, &seen, &revoked, &a.CreatedAt, &a.UpdatedAt); err != nil {
+		&a.EnrolledAt, &seen, &revoked, &a.CreatedAt, &a.UpdatedAt,
+		&candidate, &claimed, &requested); err != nil {
 		return nil, err
+	}
+	if requested.Valid {
+		a.PendingLink = &core.AgentPendingLink{CandidateDeviceID: candidate, ClaimedSerial: claimed, RequestedAt: requested.Time.UTC()}
 	}
 	a.Platform, a.Status = core.Platform(platform), core.AgentStatus(status)
 	a.CertNotAfter, a.LastSeenAt, a.RevokedAt = timePtr(notAfter), timePtr(seen), timePtr(revoked)
@@ -363,8 +380,9 @@ func (s *Store) UpdateAgent(ctx context.Context, a *core.Agent) error {
 	if err != nil {
 		return err
 	}
-	// Drop created_at (immutable); updated_at becomes $16.
-	args = append(args[:15:15], args[16])
+	// Drop created_at (immutable); updated_at and the link columns become
+	// $16..$19.
+	args = append(args[:15:15], args[16:]...)
 	return s.execOne(ctx, "update agent", sqlUpdateAgent, args...)
 }
 
@@ -383,9 +401,11 @@ func (s *Store) ListAgents(ctx context.Context, f core.AgentFilter) ([]core.Agen
 	if f.DeviceID != "" {
 		w.add("device_id = ?", f.DeviceID)
 	}
+	if f.PendingLink {
+		w.add("link_requested_at IS NOT NULL")
+	}
 	if f.Search != "" {
-		w.add("(strpos(lower(hostname), lower(?)) > 0 OR strpos(lower(serial_number), lower(?)) > 0 OR strpos(lower(id), lower(?)) > 0)",
-			f.Search, f.Search, f.Search)
+		w.add(ciContains("hostname", "serial_number", "id"), ciArgs(f.Search, 3)...)
 	}
 	q := sqlSelectAgent + w.sql() + ` ORDER BY created_at DESC, id COLLATE "C" ASC` + w.page(f.Page)
 	rows, err := s.query(ctx, "list agents", q, w.args...)

@@ -480,6 +480,43 @@ var agentTests = []fleetTest{
 		must(t, err)
 		wantEqual(t, got, &want, "failed updates change nothing")
 	}},
+	{"PendingLink", func(t *testing.T, s core.FullStore) {
+		createDevice(t, s, macDevice("d1", "udid-1"))
+		createDevice(t, s, macDevice("d2", "udid-2"))
+		a := agent("a1", "d1")
+		a.PendingLink = &core.AgentPendingLink{CandidateDeviceID: "d2", ClaimedSerial: "C02CLAIM", RequestedAt: at(time.Minute).In(est)}
+		must(t, s.CreateAgent(ctx, a))
+		must(t, s.CreateAgent(ctx, agent("a2", "d1")))
+		a.PendingLink.ClaimedSerial = "mutated" // the store keeps its own copy
+		want := agent("a1", "d1")
+		want.PendingLink = &core.AgentPendingLink{CandidateDeviceID: "d2", ClaimedSerial: "C02CLAIM", RequestedAt: at(time.Minute)}
+		got, err := s.GetAgent(ctx, "a1")
+		must(t, err)
+		wantEqual(t, got, want, "pending link round trip")
+		got.PendingLink.CandidateDeviceID = "changed"
+		list, err := s.ListAgents(ctx, core.AgentFilter{PendingLink: true})
+		must(t, err)
+		wantIDs(t, agentIDs(list), []string{"a1"}, "PendingLink filter")
+		wantEqual(t, &list[0], want, "listed pending agent")
+
+		// A candidate device that does not exist is allowed (no FK).
+		b := agent("a3", "d1")
+		b.PendingLink = &core.AgentPendingLink{CandidateDeviceID: "gone", RequestedAt: t0}
+		must(t, s.CreateAgent(ctx, b))
+
+		// Approval: UpdateAgent clears the link and may move the agent.
+		u := *want
+		u.DeviceID, u.PendingLink = "d2", nil
+		must(t, s.UpdateAgent(ctx, &u))
+		got, err = s.GetAgent(ctx, "a1")
+		must(t, err)
+		if got.PendingLink != nil || got.DeviceID != "d2" {
+			t.Fatalf("after approval: %+v", got)
+		}
+		list, err = s.ListAgents(ctx, core.AgentFilter{PendingLink: true})
+		must(t, err)
+		wantIDs(t, agentIDs(list), []string{"a3"}, "PendingLink filter after approval")
+	}},
 	{"Touch", func(t *testing.T, s core.FullStore) {
 		createDevice(t, s, macDevice("d1", "udid-1"))
 		a := agent("a1", "d1")

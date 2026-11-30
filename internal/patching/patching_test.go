@@ -813,6 +813,14 @@ func TestUpdatePlanEvidence(t *testing.T) {
 			{ActionID: "a2", DeviceID: "dev-1", Action: "defer", Mode: "simulation", ReceivedAt: planNow.Add(-30 * time.Hour)},
 			{ActionID: "a1", DeviceID: "dev-1", Action: "dismiss", Mode: "simulation", ReceivedAt: planNow.Add(-200 * time.Hour)}, // before the window
 		}
+		delivered, acked := planNow.Add(-29*time.Hour), planNow.Add(-2*time.Hour)
+		env.store.notifications = []core.AgentNotification{
+			{ID: "n3", DeviceID: "dev-1", Status: "queued", CreatedAt: planNow.Add(-3 * time.Hour)},
+			{ID: "n2", DeviceID: "dev-1", Status: "acknowledged", CreatedAt: planNow.Add(-30 * time.Hour), DeliveredAt: &delivered, AcknowledgedAt: &acked},
+			{ID: "n1", DeviceID: "dev-1", Status: "delivered", CreatedAt: planNow.Add(-31 * time.Hour), DeliveredAt: &delivered},
+			{ID: "n0", DeviceID: "dev-1", Status: "acknowledged", CreatedAt: planNow.Add(-200 * time.Hour), DeliveredAt: &delivered, AcknowledgedAt: &acked}, // before the window
+			{ID: "nx", DeviceID: "other", Status: "queued", CreatedAt: planNow.Add(-3 * time.Hour)},                                                          // not a member
+		}
 		rep, err := env.svc.Evidence(ctx, core.EvidenceRequest{Kind: "update_plan", PlanID: plan.ID})
 		must(t, err)
 		if len(rep.Rows) != 2 || rep.Summary["updated"] != 1 || rep.Summary["pending"] != 1 || rep.Summary["devices"] != 2 {
@@ -825,7 +833,11 @@ func TestUpdatePlanEvidence(t *testing.T) {
 		if !strings.Contains(r.Evidence, "notification actions (simulation): defer, install_now") || strings.Contains(r.Evidence, "dismiss") {
 			t.Fatalf("evidence = %q", r.Evidence)
 		}
-		if rep.Notifications["acknowledged"] != 1 || rep.Notifications["deferred"] != 1 || rep.Notifications["install_now"] != 1 {
+		if !strings.Contains(r.Evidence, "notifications (simulation): 3 sent, 2 delivered, 1 acknowledged") {
+			t.Fatalf("evidence = %q", r.Evidence)
+		}
+		if rep.Notifications["sent"] != 3 || rep.Notifications["delivered"] != 2 || rep.Notifications["acknowledged"] != 1 ||
+			rep.Notifications["devices_acted"] != 1 || rep.Notifications["deferred"] != 1 || rep.Notifications["install_now"] != 1 {
 			t.Fatalf("notifications = %+v", rep.Notifications)
 		}
 		if rep.Rows[1].BeforeVersion != "" || rep.Rows[1].AfterVersion != "141" || rep.Rows[1].Status != MemberPending {
