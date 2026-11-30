@@ -39,6 +39,8 @@ type Store struct {
 	users       map[string]*core.User
 	sessions    map[string]*core.Session
 
+	fleet fleetData // core.FleetStore tables (fleet.go)
+
 	seq int64
 }
 
@@ -61,6 +63,7 @@ func New() *Store {
 		apiTokens:   map[string]*core.APIToken{},
 		users:       map[string]*core.User{},
 		sessions:    map[string]*core.Session{},
+		fleet:       newFleetData(),
 	}
 }
 
@@ -282,6 +285,7 @@ func (s *Store) DeleteDevice(ctx context.Context, id string) error {
 			delete(s.snapshots, k)
 		}
 	}
+	s.deleteDeviceFleet(id)
 	return nil
 }
 

@@ -87,7 +87,9 @@ func runSuite(t *testing.T, s *Store) {
 	}
 	storetest.Run(t, func(t *testing.T) core.Store {
 		if _, err := s.db.ExecContext(ctx, `TRUNCATE devices, enrollment_tokens, enrollments, certificates,
-commands, profiles, assignments, inventory_snapshots, audit_events, api_tokens, users, sessions CASCADE`); err != nil {
+commands, profiles, assignments, inventory_snapshots, audit_events, api_tokens, users, sessions,
+agent_tokens, agents, source_records, source_states, feed_states, catalog_entries, remediations,
+update_plans, agent_notifications, notification_actions, settings, metric_points CASCADE`); err != nil {
 			t.Fatalf("truncate: %v", err)
 		}
 		return s
@@ -228,17 +230,21 @@ func TestColumnsMatchSchema(t *testing.T) {
 	check("api_tokens", apiTokenCols)
 	check("users", userCols)
 	check("sessions", sessionCols)
-	// PatchOps merge (migrations/0004): the store module adds a check(...)
-	// per table below once internal/store/postgres/fleet.go is implemented.
-	fleetTables := []string{"agent_tokens", "agents", "source_records", "source_states", "feed_states",
-		"catalog_entries", "remediations", "update_plans", "agent_notifications", "notification_actions",
-		"settings", "metric_points"}
-	for _, table := range fleetTables {
-		if len(schema[table]) == 0 {
-			t.Errorf("migrations do not create %s", table)
-		}
-	}
-	if len(schema) != 13+len(fleetTables) { // the 12 above + schema_migrations + fleet tables
+	// PatchOps merge (migrations/0004).
+	check("agent_tokens", agentTokenCols)
+	check("agents", agentCols)
+	check("source_records", sourceRecordCols)
+	check("source_states", []string{"source", "status", "connector_state", "updated_at"})
+	check("feed_states", []string{"kind", "etag", "last_modified", "fetched_at", "capability", "data", "updated_at"})
+	check("catalog_entries", catalogCols)
+	check("remediations", remediationCols)
+	check("update_plans", updatePlanCols)
+	check("agent_notifications", notificationCols)
+	check("notification_actions", notificationActionCols)
+	check("settings", settingCols)
+	check("metric_points", metricPointCols)
+	const fleetTables = 12
+	if len(schema) != 13+fleetTables { // the 12 above + schema_migrations + fleet tables
 		t.Errorf("schema has %d tables: %v", len(schema), schema)
 	}
 }

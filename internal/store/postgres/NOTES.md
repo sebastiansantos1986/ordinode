@@ -2,7 +2,8 @@
 
 ## Testing
 
-- `internal/store/storetest.Run` is the shared conformance suite (about 70 cases).
+- `internal/store/storetest.Run` is the shared conformance suite (120 cases; 47 of them for
+  `core.FleetStore`, skipped for stores that do not implement it).
   The semantics it fixes where `core.Store` doc comments say nothing are listed
   in the storetest package doc comment.
 - memory: always runs, including under `-race`.
@@ -69,3 +70,83 @@
   automatically in `Migrate` at startup. `ListUsers` orders by
   `username COLLATE "C"`, then id. The conformance suite (Users, Sessions)
   passed against PostgreSQL 16 through the pgwire test driver.
+
+## PatchOps merge (module M5: core.FleetStore, migration 0004)
+
+- Every `core.FleetStore` method is implemented in `memory/fleet.go` (deep
+  copies in `memory/fleet_clone.go`) and `postgres/fleet.go`. The cases are
+  in `storetest/fleet.go` and `storetest/fleet_data.go`; the package doc
+  comment of storetest lists the semantics they pin down where the contract
+  says nothing.
+- `0004_patchops_merge.sql` was amended (not yet applied anywhere):
+  - The serial index expression is now
+    `regexp_replace(translate(serial_number, 'a..z', 'A..Z'), '[^A-Z0-9]', '', 'g')`.
+    `upper()` depends on the database locale (with an ICU `tr-TR` locale,
+    `upper('i')` is `İ`). `strings.ToUpper` in `core.NormalizeSerial` also maps
+    U+0131 and U+017F to ASCII `I`/`S`, so a second partial index
+    `devices_serial_nonascii_idx` (`serial_number ~ '[^\x01-\x7f]'`) makes
+    non-ASCII serials candidates too. `ListDevicesBySerial` filters the
+    candidates with `core.NormalizeSerial` in Go and sorts in Go, so the
+    result is exactly the memory store's. An EXPLAIN test checks that both
+    indexes are used.
+  - `source_states.source` has a CHECK (the five `SourceKind`s), and
+    `metric_points.day` has a `YYYY-MM-DD` CHECK.
+- The CHECK constraints are mirrored in the memory store (`ErrInvalid`).
+  Both stores also validate in Go: the source of `ReplaceSourceRecords` must
+  be external, each record must have that source, a SourceID may not be
+  duplicated, and JSON input must be valid (setting values, metric values,
+  feed data, `Raw`, capability samples). A metric series may not be empty
+  and its date must be YYYY-MM-DD. `PruneMetricPoints(keep < 0)` returns
+  `ErrInvalid`, and `keep == 0` empties the series.
+- `SourceRecord.Raw` larger than 64 KiB is dropped by both stores, as the
+  contract allows.
+- `ReplaceSourceRecords` is one transaction that takes
+  `LOCK TABLE source_records IN SHARE ROW EXCLUSIVE MODE` before it deletes
+  and inserts, in batches of 200 rows. Without the lock, two concurrent
+  replaces under READ COMMITTED produced a union of both snapshots or a
+  primary-key conflict; the conformance case `ConcurrentReplaceIsAtomic`
+  caught this. Readers are not blocked.
+- JSONB re-formats JSON (key order and whitespace), so `GetSetting`, metric
+  values, feed data and `Raw` come back semantically equal, not
+  byte-identical. JSONB cannot store U+0000, so the Postgres store rewrites
+  every `\u0000` escape to `�` before writing; this applies to struct
+  strings inside JSONB columns too. The memory store keeps U+0000. Times
+  inside JSONB keep nanoseconds and are converted to UTC on read (a
+  reflection walk).
+- `agent_notifications`: the `status`, `action`, `delivered_at` and
+  `acknowledged_at` columns are authoritative. `data` holds the notification
+  as it was created, and those fields are overwritten from the columns on
+  read. `UpdateNotification` is one UPDATE.
+- `DeleteDevice` (Postgres) now runs in a transaction. It deletes the device
+  (agents, notifications and actions cascade by FK), then the remediations
+  with that `device_id`, which has no FK. A missing device returns
+  ErrNotFound and deletes nothing.
+- `ListCatalogEntries` sorts in Go (`strings.ToLower(Name)`, then ID), so
+  both stores give the same order under any collation. Update-plan name
+  uniqueness uses `lower(name)` (Postgres) and `strings.EqualFold` (memory),
+  like usernames.
+- `AddNotificationAction` and `CreateNotification` check ErrConflict before
+  the device FK (ErrNotFound), which is Postgres' order. The FK on
+  `notification_actions.device_id` makes a missing device ErrNotFound; the
+  contract only names the ErrConflict case.
+- `Migrate` now delegates to `migrate(ctx, list)`. `TestUpgradeWire` uses it
+  to build a 0001–0003 database, writes devices, upgrades in place, and
+  checks serial lookup, `unmanaged`, agents and the cascade.
+- Results with PostgreSQL 16 through the pgwire test driver: all 120 cases,
+  `TestUpgradeWire` and the concurrent `Migrate` pass on a C.UTF-8 database
+  and on an ICU `en-US` database. On an ICU `tr-TR` database, three
+  pre-existing MDM cases fail (`Devices/UpdateUniqueness`,
+  `Devices/ListFilters`, `Users/CreateGetRoundTrip`). Their `lower()`-based
+  unique indexes and lookups from 0002/0003 depend on the locale: Turkish
+  lower-cases `I` to `ı`. All fleet cases pass there. Fixing those cases
+  would need new indexes in a 0005 migration (for example `lower(x COLLATE
+  "C")`), which is left to the architect.
+
+### Contract observations (core is read-only for M5)
+
+- `FleetStore` gives no transaction across calls. For example, the agent
+  service's consume-token / create-device / create-agent sequence is not
+  atomic. This is the same limitation as the MDM enrollment flow.
+- The contract does not say what happens with a duplicate SourceID inside one
+  `ReplaceSourceRecords` call. The stores reject it with ErrInvalid rather
+  than letting the last record win.

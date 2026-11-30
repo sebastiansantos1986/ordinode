@@ -58,6 +58,12 @@ func (s *Store) Migrate(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	return s.migrate(ctx, list)
+}
+
+// migrate applies the not-yet-applied migrations of list, in order. Tests
+// call it with a prefix of Migrations() to build an older schema.
+func (s *Store) migrate(ctx context.Context, list []Migration) error {
 	conn, err := s.db.Conn(ctx)
 	if err != nil {
 		return fmt.Errorf("postgres: migrate: conn: %w", err)

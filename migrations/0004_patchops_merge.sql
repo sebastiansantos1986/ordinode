@@ -1,8 +1,12 @@
 -- 0004_patchops_merge.sql: schema for the features merged from PatchOps
 -- (docs/merge-patchops.md). Mirrors core.FleetStore (internal/core/store_fleet.go).
 --  * devices: status 'unmanaged' (agent-only device) and a serial lookup
---    index (core.NormalizeSerial without the placeholder filter, which the
---    store applies in Go before querying);
+--    index (core.NormalizeSerial without the placeholder/length filter,
+--    which the store applies in Go before querying). The expression upper-
+--    cases with translate() so it does not depend on the database locale;
+--    Go's strings.ToUpper also maps two non-ASCII letters to ASCII
+--    (U+0131 -> I, U+017F -> S), so serials with non-ASCII characters get
+--    a second partial index, are read as candidates and filtered in Go;
 --  * Ordinode Agent: enrollment tokens (separate from MDM tokens) and agent
 --    registrations (client certificate fingerprint, last heartbeat);
 --  * read-only external sources (Intune / Jamf / CrowdStrike) records and
@@ -16,7 +20,9 @@
 ALTER TABLE devices DROP CONSTRAINT IF EXISTS devices_status_check;
 ALTER TABLE devices ADD CONSTRAINT devices_status_check
     CHECK (status IN ('pending', 'enrolled', 'unenrolling', 'unenrolled', 'unmanaged'));
-CREATE INDEX devices_serial_key_idx ON devices (platform, (upper(regexp_replace(serial_number, '[^A-Za-z0-9]', '', 'g'))));
+CREATE INDEX devices_serial_key_idx ON devices (platform,
+    (regexp_replace(translate(serial_number, 'abcdefghijklmnopqrstuvwxyz', 'ABCDEFGHIJKLMNOPQRSTUVWXYZ'), '[^A-Z0-9]', '', 'g')));
+CREATE INDEX devices_serial_nonascii_idx ON devices (platform) WHERE serial_number ~ '[^\x01-\x7f]';
 
 CREATE TABLE agent_tokens (
     id           TEXT PRIMARY KEY,
@@ -66,7 +72,7 @@ CREATE TABLE source_records (
 CREATE INDEX source_records_serial_idx ON source_records (serial_key) WHERE serial_key <> '';
 
 CREATE TABLE source_states (
-    source          TEXT PRIMARY KEY,
+    source          TEXT PRIMARY KEY CHECK (source IN ('mdm', 'agent', 'intune', 'jamf', 'crowdstrike')),
     status          JSONB NOT NULL,                -- core.SourceStatus
     connector_state BYTEA,
     updated_at      TIMESTAMPTZ NOT NULL
@@ -157,7 +163,7 @@ CREATE TABLE settings (
 
 CREATE TABLE metric_points (
     series TEXT NOT NULL,
-    day    TEXT NOT NULL,                          -- YYYY-MM-DD (server-local calendar day)
+    day    TEXT NOT NULL CHECK (day ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$'), -- YYYY-MM-DD (server-local calendar day)
     value  JSONB NOT NULL,
     PRIMARY KEY (series, day)
 );

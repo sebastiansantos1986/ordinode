@@ -36,6 +36,25 @@
 //   - UpdateCommand leaves DeviceID, Platform, Type, ProfileID, Seq and
 //     CreatedAt untouched; UpdateDevice and UpdateProfile leave Platform and
 //     CreatedAt untouched.
+//
+// core.FleetStore (fleet*.go; run when the store implements core.FullStore):
+//   - The CHECK constraints of migrations/0004 hold in every store: invalid
+//     Agent platform/status, CatalogEntry platform/severity, UpdatePlan
+//     status, notification status, remediation / action mode other than
+//     "simulation", unknown FeedKind or SourceState source -> ErrInvalid.
+//   - JSON-valued input that is not valid JSON (settings, metric values,
+//     feed data, SourceRecord.Raw, capability samples) -> ErrInvalid. JSON
+//     values are compared semantically (Postgres JSONB re-formats them).
+//   - ReplaceSourceRecords: duplicate SourceID in one call -> ErrInvalid;
+//     a Raw larger than 64 KiB is dropped; any error leaves the previous
+//     records in place.
+//   - AgentNotification / NotificationAction / Agent with a missing device
+//     -> ErrNotFound (FK); ErrConflict wins over ErrNotFound.
+//   - PutMetricPoint: empty series or a Date that is not YYYY-MM-DD ->
+//     ErrInvalid. PruneMetricPoints(keep < 0) -> ErrInvalid; keep 0 empties
+//     the series. List* without paging return a non-nil-or-empty slice.
+//   - Update* of the fleet entities keep CreatedAt; Delete*/Update*/Touch*/
+//     Revoke*/Consume*/Release* on a missing key -> ErrNotFound.
 package storetest
 
 import (
@@ -67,6 +86,19 @@ func Run(t *testing.T, newStore func(t *testing.T) core.Store) {
 		{"Users", userTests},
 		{"Sessions", sessionTests},
 		{"Lifecycle", lifecycleTests},
+		// core.FleetStore (PatchOps merge); skipped for stores without it.
+		{"FleetSerial", fleet(serialTests)},
+		{"FleetAgentTokens", fleet(agentTokenTests)},
+		{"FleetAgents", fleet(agentTests)},
+		{"FleetSources", fleet(sourceTests)},
+		{"FleetFeeds", fleet(feedTests)},
+		{"FleetCatalog", fleet(catalogTests)},
+		{"FleetRemediations", fleet(remediationTests)},
+		{"FleetUpdatePlans", fleet(planTests)},
+		{"FleetNotifications", fleet(notificationTests)},
+		{"FleetSettings", fleet(settingTests)},
+		{"FleetMetrics", fleet(metricTests)},
+		{"FleetCascades", fleet(cascadeTests)},
 	}
 	for _, g := range groups {
 		t.Run(g.name, func(t *testing.T) {

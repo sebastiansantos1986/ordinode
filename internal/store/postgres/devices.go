@@ -208,7 +208,27 @@ func (s *Store) ListDevices(ctx context.Context, f core.DeviceFilter) ([]core.De
 }
 
 func (s *Store) DeleteDevice(ctx context.Context, id string) error {
-	// commands, assignments, enrollments and inventory_snapshots cascade via
-	// ON DELETE CASCADE; certificates and audit_events have no FK.
-	return s.execOne(ctx, "delete device", "DELETE FROM devices WHERE id = $1", id)
+	// commands, assignments, enrollments, inventory_snapshots, agents,
+	// agent_notifications and notification_actions cascade via ON DELETE
+	// CASCADE; certificates and audit_events have no FK. remediations has
+	// no FK (DeviceID may name an external-only FleetDevice), so the
+	// FleetStore cascade deletes them here, in the same transaction.
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return mapErr(err, "delete device")
+	}
+	defer tx.Rollback()
+	res, err := tx.ExecContext(ctx, "DELETE FROM devices WHERE id = $1", id)
+	if err != nil {
+		return mapErr(err, "delete device")
+	}
+	if n, err := res.RowsAffected(); err != nil {
+		return mapErr(err, "delete device")
+	} else if n == 0 {
+		return notFound("delete device")
+	}
+	if _, err := tx.ExecContext(ctx, "DELETE FROM remediations WHERE device_id = $1", id); err != nil {
+		return mapErr(err, "delete device")
+	}
+	return mapErr(tx.Commit(), "delete device")
 }
