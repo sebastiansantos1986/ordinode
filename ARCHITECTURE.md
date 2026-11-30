@@ -131,7 +131,34 @@ api                              -> core
 web                              -> core
 cmd/ordinode                    -> everything
 *_test.go anywhere               -> additionally testutil (and the package's own allowed imports)
+
+# PatchOps merge (docs/merge-patchops.md)
+feeds                            -> core
+posture/query                    -> core
+posture                          -> core, posture/query
+posture/posturetest              -> core               (tests only)
+patching                         -> core, posture/query
+connectors                       -> core
+connectors/{intune,jamf,crowdstrike} -> core, connectors
+agentinstall                     -> core, plist
+agentapi                         -> core, pki, identity
+apple/commands, windows/omadm    -> additionally agentinstall (agent install commands)
+server                           -> additionally every package above
 ```
+
+### PatchOps merge (fleet posture, patching, Ordinode Agent)
+
+The features of PatchOps (fleet posture across Ordinode MDM, the Ordinode
+Agent and read-only Intune / Jamf / CrowdStrike sources; public CVE feeds;
+patch catalog, findings, simulation-only remediation drafts, update plans;
+end-user notifications) are being ported into this binary. The design,
+feature map, contracts and implementer ownership map are in
+[docs/merge-patchops.md](docs/merge-patchops.md). Contract files:
+`internal/core/{types_agent,types_fleet,store_fleet,services_fleet,fleet_helpers}.go`,
+`internal/api/fleet_routes.go`, `migrations/0004_patchops_merge.sql`.
+Agent requests use `/agent/v1/*` (`core.PathAgent*`) with a client
+certificate from our CA (template `agent-identity`); only
+`POST /agent/v1/enroll` (short-lived token + CSR) works without one.
 
 ---
 

@@ -1,0 +1,1227 @@
+package core
+
+import (
+	"encoding/json"
+	"time"
+)
+
+// Wire and storage types of the fleet-posture / patch-management features
+// ported from PatchOps. JSON tags ARE the admin REST API format (snake_case,
+// matching the PatchOps API where a PatchOps field existed, so the ported
+// console code needs few renames). Dates without time are "YYYY-MM-DD"
+// strings (server-local calendar day, as in PatchOps).
+
+// ---------------------------------------------------------------------------
+// Sources (MDM, agent and read-only external systems)
+
+// SourceKind names where a device record came from.
+type SourceKind string
+
+const (
+	SourceMDM         SourceKind = "mdm"         // Ordinode MDM inventory (Device + MDM inventory snapshots)
+	SourceAgent       SourceKind = "agent"       // Ordinode Agent (Agent + agent inventory snapshots)
+	SourceIntune      SourceKind = "intune"      // Microsoft Intune (Graph, read-only)
+	SourceJamf        SourceKind = "jamf"        // Jamf Pro (read-only)
+	SourceCrowdStrike SourceKind = "crowdstrike" // CrowdStrike Falcon (read-only)
+)
+
+// ExternalSourceKinds are the read-only connector sources, in display order.
+var ExternalSourceKinds = []SourceKind{SourceCrowdStrike, SourceJamf, SourceIntune}
+
+// Valid reports whether k is a known source.
+func (k SourceKind) Valid() bool {
+	switch k {
+	case SourceMDM, SourceAgent, SourceIntune, SourceJamf, SourceCrowdStrike:
+		return true
+	}
+	return false
+}
+
+// External reports whether k is a read-only external connector source.
+func (k SourceKind) External() bool {
+	return k == SourceIntune || k == SourceJamf || k == SourceCrowdStrike
+}
+
+// SourceOS is the OS block of a SourceRecord.
+type SourceOS struct {
+	Name    string `json:"name"`
+	Version string `json:"version"`
+	Build   string `json:"build,omitempty"`
+}
+
+// SourceUser is the primary user of a device as a source reports it.
+type SourceUser struct {
+	Name  string `json:"name"`
+	Email string `json:"email"` // email or UPN, lower-cased for group matching
+}
+
+// SourceSecurity holds optional security flags (nil = not reported).
+type SourceSecurity struct {
+	SIP        *bool `json:"sip,omitempty"`        // Jamf
+	Gatekeeper *bool `json:"gatekeeper,omitempty"` // Jamf
+	Firewall   *bool `json:"firewall,omitempty"`   // Jamf, Ordinode MDM SecurityInfo
+	Jailbroken *bool `json:"jailbroken,omitempty"` // Intune
+}
+
+// SourceApp is one installed application as a source reports it.
+type SourceApp struct {
+	Name          string `json:"name"`
+	Version       string `json:"version"`
+	Publisher     string `json:"publisher,omitempty"`
+	BundleID      string `json:"bundle_id,omitempty"`
+	InstallSource string `json:"install_source,omitempty"`
+}
+
+// ExtensionAttribute is a Jamf extension attribute value.
+type ExtensionAttribute struct {
+	Name  string `json:"name"`
+	Value string `json:"value"`
+}
+
+// SensorInfo is CrowdStrike Falcon sensor state.
+type SensorInfo struct {
+	Version     string   `json:"version"`
+	RFM         bool     `json:"rfm"`       // reduced functionality mode
+	Status      string   `json:"status"`    // Falcon host status
+	Contained   bool     `json:"contained"` // network-contained (or pending)
+	ProductType string   `json:"product_type,omitempty"`
+	Tags        []string `json:"tags,omitempty"`
+}
+
+// Vulnerability is one open CVE on a device (CrowdStrike Spotlight, or OS
+// CVEs derived from the Apple SOFA / Microsoft MSRC feeds, enriched with
+// CISA KEV).
+type Vulnerability struct {
+	CVE         string     `json:"cve"`
+	Source      string     `json:"source,omitempty"`  // reporting source: "crowdstrike" | "apple" | "microsoft"
+	Sources     []string   `json:"sources,omitempty"` // after merge: every source that reported it
+	Severity    string     `json:"severity"`
+	Score       *float64   `json:"score,omitempty"` // CVSS base score
+	ExPRT       string     `json:"exprt,omitempty"`
+	Exploit     string     `json:"exploit,omitempty"` // "Unproven" | "Available" | "Easily accessible" | "Actively used"
+	KEV         bool       `json:"kev"`
+	Product     string     `json:"product,omitempty"`
+	Status      string     `json:"status,omitempty"`
+	Remediation []string   `json:"remediation,omitempty"`
+	KBs         []string   `json:"kbs,omitempty"`
+	FixedIn     string     `json:"fixed_in,omitempty"`
+	FirstSeen   *time.Time `json:"first_seen,omitempty"`
+	Description string     `json:"description,omitempty"`
+	URL         string     `json:"url,omitempty"`
+}
+
+// SourceRecord is one device as one source reports it, normalized to the
+// shared shape (PatchOps' connector record). Ordinode MDM devices and agents
+// are converted to SourceRecords (Source mdm / agent) by the posture engine;
+// external connectors return them from Collect and the source service stores
+// them (Store.ReplaceSourceRecords).
+//
+// Collected flags distinguish "not collected" from "collected, empty".
+type SourceRecord struct {
+	Source        SourceKind     `json:"source"`
+	SourceID      string         `json:"source_id"`
+	Hostname      string         `json:"hostname"`
+	SerialNumber  string         `json:"serial_number"`
+	Platform      string         `json:"platform"` // "macos" | "windows" | "ios" | "android" | "linux" | "other"
+	Model         string         `json:"model,omitempty"`
+	Manufacturer  string         `json:"manufacturer,omitempty"`
+	Architecture  string         `json:"architecture,omitempty"`
+	OS            SourceOS       `json:"os"`
+	OSApproximate bool           `json:"os_approximate,omitempty"` // partial version (CrowdStrike); precise sources win
+	User          SourceUser     `json:"user"`
+	LastCheckIn   *time.Time     `json:"last_check_in,omitempty"`
+	EnrolledAt    *time.Time     `json:"enrolled_at,omitempty"`
+	Managed       *bool          `json:"managed,omitempty"`
+	Compliance    string         `json:"compliance,omitempty"` // Intune complianceState lower-cased; "" / "unknown" elsewhere
+	Encrypted     *bool          `json:"encrypted,omitempty"`
+	Security      SourceSecurity `json:"security"`
+	Ownership     string         `json:"ownership,omitempty"`
+
+	AppsCollected bool        `json:"apps_collected"`
+	Apps          []SourceApp `json:"apps,omitempty"`
+
+	KBsCollected  bool       `json:"kbs_collected"`
+	ReportedKBs   []string   `json:"reported_kbs,omitempty"`
+	ReportedKBsAt *time.Time `json:"reported_kbs_at,omitempty"`
+
+	ExtensionAttributes []ExtensionAttribute `json:"extension_attributes,omitempty"`
+	Sensor              *SensorInfo          `json:"sensor,omitempty"`
+
+	VulnerabilitiesCollected bool            `json:"vulnerabilities_collected"`
+	Vulnerabilities          []Vulnerability `json:"vulnerabilities,omitempty"`
+
+	// Raw is the source's original record with secrets redacted (shown in
+	// the device panel and Data sources). Never sent to agents; may be
+	// dropped by the store when larger than 64 KiB.
+	Raw json.RawMessage `json:"raw,omitempty"`
+}
+
+// Source states (SourceStatus.State, SourceCapability.State).
+const (
+	SourceStateNotConfigured = "not_configured"
+	SourceStatePending       = "pending"
+	SourceStateSyncing       = "syncing"
+	SourceStateOK            = "ok"
+	SourceStateStale         = "stale" // last sync failed; serving the previous records
+	SourceStateError         = "error"
+	SourceStateDisabled      = "disabled"
+	SourceStateNoPermission  = "no_permission"
+	SourceStateNotRun        = "not_run"
+)
+
+// FieldStat is the fill rate of one field across a capability's raw records.
+type FieldStat struct {
+	Field   string  `json:"field"`
+	Filled  int     `json:"filled"`
+	Pct     float64 `json:"pct"`
+	Example string  `json:"example,omitempty"`
+}
+
+// SourceCapability is one API capability of a connector (e.g. Intune
+// "devices", "kb_reports", "groups"; CrowdStrike "hosts", "apps",
+// "vulnerabilities"; feeds "apple", "microsoft", "kev") with its permission
+// state, counts, field fill rates and up to 3 redacted sample records.
+type SourceCapability struct {
+	Name     string            `json:"name"`
+	Label    string            `json:"label"`
+	Scope    string            `json:"scope"` // permission / scope it needs
+	State    string            `json:"state"`
+	Count    int               `json:"count"`
+	Error    string            `json:"error,omitempty"`
+	SyncedAt *time.Time        `json:"synced_at,omitempty"`
+	SyncMode string            `json:"sync_mode,omitempty"` // "incremental" | "full" | "unchanged (not downloaded)" ...
+	Fields   []FieldStat       `json:"fields,omitempty"`
+	Samples  []json.RawMessage `json:"samples,omitempty"`
+}
+
+// SourceStatus is the state of one source as Data sources shows it.
+type SourceStatus struct {
+	Source       SourceKind         `json:"source"`
+	Label        string             `json:"label"`
+	Configured   bool               `json:"configured"`
+	State        string             `json:"state"`
+	DeviceCount  int                `json:"device_count"`
+	SyncedAt     *time.Time         `json:"synced_at,omitempty"`
+	AttemptedAt  *time.Time         `json:"attempted_at,omitempty"`
+	Error        string             `json:"error,omitempty"`
+	Progress     string             `json:"progress,omitempty"`
+	Capabilities []SourceCapability `json:"capabilities,omitempty"`
+}
+
+// SourceState is the persisted per-source sync state (Store.PutSourceState):
+// the last status and the connector's opaque incremental-sync state (e.g.
+// Intune per-device app cache keys, CrowdStrike "changed since" cursors).
+// Never contains credentials or tokens.
+type SourceState struct {
+	Source         SourceKind   `json:"source"`
+	Status         SourceStatus `json:"status"`
+	ConnectorState []byte       `json:"connector_state,omitempty"`
+	UpdatedAt      time.Time    `json:"updated_at"`
+}
+
+// SyncRequest is the input to SourceService.Sync.
+type SyncRequest struct {
+	Source SourceKind `json:"source,omitempty"` // "" = every configured external source
+	Full   bool       `json:"full"`             // ignore incremental state
+	// Wait blocks until the sync finished (API: POST /posture/sync).
+	// Otherwise the sync runs in the background and Sync returns at once.
+	Wait bool `json:"wait"`
+}
+
+// GroupCondition is a group reference found in a query
+// (r/ ( e/ User r/ ( e/ Group f/ Name <Op> <Value> ) )).
+type GroupCondition struct {
+	Op    string `json:"op"` // "=" | "starts_with" | "contains"
+	Value string `json:"value"`
+}
+
+// UserGroups maps a lower-cased user email/UPN to the names of the Entra ID
+// groups the user belongs to (directly or nested).
+type UserGroups map[string][]string
+
+// ---------------------------------------------------------------------------
+// Public vulnerability feeds
+
+// FeedKind names a public feed.
+type FeedKind string
+
+const (
+	FeedApple     FeedKind = "apple"     // SOFA macOS data feed
+	FeedMicrosoft FeedKind = "microsoft" // MSRC CVRF security updates
+	FeedKEV       FeedKind = "kev"       // CISA Known Exploited Vulnerabilities
+)
+
+// FeedKinds lists every feed.
+var FeedKinds = []FeedKind{FeedApple, FeedMicrosoft, FeedKEV}
+
+// FeedState is the persisted copy of one feed (Store.PutFeedState): the
+// conditional-GET validators and the parsed, compact data (feed-specific
+// JSON owned by internal/feeds), so a restart serves data at once and
+// unchanged feeds are not downloaded again.
+type FeedState struct {
+	Kind         FeedKind         `json:"kind"`
+	ETag         string           `json:"etag,omitempty"`
+	LastModified string           `json:"last_modified,omitempty"`
+	FetchedAt    *time.Time       `json:"fetched_at,omitempty"`
+	Capability   SourceCapability `json:"capability"`
+	Data         json.RawMessage  `json:"data,omitempty"`
+	UpdatedAt    time.Time        `json:"updated_at"`
+}
+
+// OSBaselines are the vendor-published latest OS versions.
+type OSBaselines struct {
+	// MacLatestByMajor: macOS major -> latest ProductVersion (SOFA).
+	MacLatestByMajor map[int]string `json:"mac_latest_by_major,omitempty"`
+	// WinLatestUBRByBuild: Windows feature build -> newest fixed UBR (MSRC).
+	WinLatestUBRByBuild map[int]int `json:"win_latest_ubr_by_build,omitempty"`
+}
+
+// KEVEntry is one CISA KEV catalog entry.
+type KEVEntry struct {
+	CVE        string `json:"cve"`
+	Vendor     string `json:"vendor,omitempty"`
+	Product    string `json:"product,omitempty"`
+	DateAdded  string `json:"date_added,omitempty"`
+	DueDate    string `json:"due_date,omitempty"`
+	Ransomware bool   `json:"ransomware"`
+}
+
+// ---------------------------------------------------------------------------
+// Posture (merged fleet view + checks)
+
+// SourcePresence is what one source says about a merged device.
+type SourcePresence struct {
+	ID          string      `json:"id"`
+	LastCheckIn *time.Time  `json:"last_check_in,omitempty"`
+	Managed     *bool       `json:"managed,omitempty"`
+	Compliance  string      `json:"compliance,omitempty"`
+	OSVersion   string      `json:"os_version,omitempty"`
+	Sensor      *SensorInfo `json:"sensor,omitempty"`
+}
+
+// PostureIssue is one failed check on a device.
+type PostureIssue struct {
+	ID       string `json:"id"`  // e.g. not_encrypted, os_unsupported, stale, apps_outdated, cves, software_missing
+	Key      string `json:"key"` // aggregation key (id, or id + ":" + title)
+	Severity string `json:"severity"`
+	Title    string `json:"title"`
+	Detail   string `json:"detail,omitempty"`
+}
+
+// AppBehind is an installed app below its target version.
+type AppBehind struct {
+	Name          string `json:"name"`
+	Version       string `json:"version"`
+	TargetVersion string `json:"target_version"`
+	TargetSource  string `json:"target_source"` // "approved_baseline" | "fleet_newest"
+	Severity      string `json:"severity"`
+}
+
+// AppMatch names the app (or OS) that satisfied a rule.
+type AppMatch struct {
+	Name    string `json:"name"`
+	Version string `json:"version"`
+}
+
+// RuleResult is a device's outcome for one SoftwareRule.
+type RuleResult struct {
+	RuleID       string    `json:"rule_id"`
+	Name         string    `json:"name"`
+	Kind         string    `json:"kind"` // "software" | "os"
+	Mode         string    `json:"mode"` // "required" | "prohibited"
+	Severity     string    `json:"severity"`
+	DetectSource string    `json:"detect_source,omitempty"`
+	Status       string    `json:"status"` // "installed" | "missing" | "unknown" (not_applicable results are dropped)
+	Match        *AppMatch `json:"match,omitempty"`
+}
+
+// PatchState is a device's status for one Windows update (tracked KB, or a
+// KB CrowdStrike Spotlight recommends).
+type PatchState struct {
+	KB            string   `json:"kb"`
+	Title         string   `json:"title"`
+	Severity      string   `json:"severity"`
+	Status        string   `json:"status"`           // "installed" | "missing" | "unknown"
+	Method        string   `json:"method,omitempty"` // "build" | "reported" | "spotlight"
+	RequiredBuild string   `json:"required_build,omitempty"`
+	CVEs          []string `json:"cves,omitempty"`
+}
+
+// VulnSummary counts a device's open CVEs.
+type VulnSummary struct {
+	Total     int      `json:"total"`
+	Critical  int      `json:"critical"`
+	High      int      `json:"high"`
+	Medium    int      `json:"medium"`
+	Low       int      `json:"low"`
+	Exploited int      `json:"exploited"`
+	MaxScore  *float64 `json:"max_score,omitempty"`
+}
+
+// FleetDevice is one physical device after correlating every source by
+// serial number + platform (hostname as fallback), plus its evaluation.
+//
+// ID: the Ordinode Device.ID when an Ordinode Device (MDM and/or agent)
+// exists for it, otherwise "ext:" + Key. DeviceID is the Ordinode Device.ID
+// or "". Key is the correlation key: "sn:" + NormalizeSerial, else
+// "host:" + short lower-case hostname, else "src:<kind>:<source_id>".
+type FleetDevice struct {
+	ID                   string                         `json:"id"`
+	DeviceID             string                         `json:"device_id,omitempty"`
+	Key                  string                         `json:"key"`
+	Hostname             string                         `json:"hostname"`
+	SerialNumber         string                         `json:"serial_number"`
+	Platform             string                         `json:"platform"`
+	Model                string                         `json:"model"`
+	Manufacturer         string                         `json:"manufacturer"`
+	Architecture         string                         `json:"architecture"`
+	OS                   SourceOS                       `json:"os"`
+	User                 SourceUser                     `json:"user"`
+	UserGroups           []string                       `json:"user_groups,omitempty"`
+	LastCheckIn          *time.Time                     `json:"last_check_in,omitempty"`
+	Ownership            string                         `json:"ownership,omitempty"`
+	Encrypted            *bool                          `json:"encrypted,omitempty"`
+	Compliance           string                         `json:"compliance,omitempty"`
+	Security             SourceSecurity                 `json:"security"`
+	JamfManaged          *bool                          `json:"jamf_managed,omitempty"`
+	MDMStatus            DeviceStatus                   `json:"mdm_status,omitempty"` // Ordinode Device.Status
+	CrowdStrike          *SensorInfo                    `json:"crowdstrike,omitempty"`
+	CrowdStrikeReporting bool                           `json:"crowdstrike_reporting"`
+	ExtensionAttributes  []ExtensionAttribute           `json:"extension_attributes,omitempty"`
+	Sources              map[SourceKind]SourcePresence  `json:"sources"`
+	Apps                 []SourceApp                    `json:"apps,omitempty"`
+	AppsSource           SourceKind                     `json:"apps_source,omitempty"` // "" = no app inventory
+	Vulnerabilities      []Vulnerability                `json:"vulnerabilities,omitempty"`
+	ReportedKBs          []string                       `json:"reported_kbs,omitempty"`
+	ReportedKBsAt        *time.Time                     `json:"reported_kbs_at,omitempty"`
+	Raw                  map[SourceKind]json.RawMessage `json:"raw,omitempty"` // redacted; only in GET /posture/devices/{id}
+
+	// Evaluation.
+	OSStatus       string         `json:"os_status"` // current | update_available | older_release | below_minimum | unsupported | unknown
+	CheckInAgeDays *float64       `json:"check_in_age_days,omitempty"`
+	Issues         []PostureIssue `json:"issues"`
+	AppsBehind     []AppBehind    `json:"apps_behind,omitempty"`
+	Rules          []RuleResult   `json:"software,omitempty"`
+	Patches        []PatchState   `json:"patches,omitempty"`
+	VulnSummary    *VulnSummary   `json:"vuln_summary,omitempty"`
+	RiskScore      int            `json:"risk_score"`
+	RiskLevel      string         `json:"risk_level"` // critical | high | medium | low | healthy
+}
+
+// FleetDeviceSummary is the list form of FleetDevice (PatchOps
+// deviceListItem): no apps, raw, CVE list, extension attributes or patches.
+type FleetDeviceSummary struct {
+	ID              string                        `json:"id"`
+	DeviceID        string                        `json:"device_id,omitempty"`
+	Hostname        string                        `json:"hostname"`
+	SerialNumber    string                        `json:"serial_number"`
+	Platform        string                        `json:"platform"`
+	Model           string                        `json:"model"`
+	OS              SourceOS                      `json:"os"`
+	User            SourceUser                    `json:"user"`
+	LastCheckIn     *time.Time                    `json:"last_check_in,omitempty"`
+	Encrypted       *bool                         `json:"encrypted,omitempty"`
+	Compliance      string                        `json:"compliance,omitempty"`
+	MDMStatus       DeviceStatus                  `json:"mdm_status,omitempty"`
+	Sources         map[SourceKind]SourcePresence `json:"sources"`
+	OSStatus        string                        `json:"os_status"`
+	Issues          []PostureIssue                `json:"issues"` // Detail omitted
+	RiskScore       int                           `json:"risk_score"`
+	RiskLevel       string                        `json:"risk_level"`
+	AppCount        int                           `json:"app_count"`
+	AppsBehindCount int                           `json:"apps_behind_count"`
+	AppsBehindNames []string                      `json:"apps_behind_names,omitempty"`
+	PatchesMissing  int                           `json:"patches_missing"`
+	VulnSummary     *VulnSummary                  `json:"vuln_summary,omitempty"`
+}
+
+// PostureSummary is the executive summary. Percentages are nil when the
+// denominator is 0; Score is nil for an empty fleet.
+type PostureSummary struct {
+	Score          *int           `json:"score"`
+	Devices        int            `json:"devices"`
+	MacOS          int            `json:"macos"`
+	Windows        int            `json:"windows"`
+	HealthyPct     *float64       `json:"healthy_pct"`
+	EncryptedPct   *float64       `json:"encrypted_pct"`
+	CompliantPct   *float64       `json:"compliant_pct"`
+	OSCurrentPct   *float64       `json:"os_current_pct"`
+	CheckedIn7dPct *float64       `json:"checked_in_7d_pct"`
+	AppsCurrentPct *float64       `json:"apps_current_pct"`
+	ByRisk         map[string]int `json:"by_risk"` // critical, high, medium, low, healthy
+}
+
+// PostureCoverage counts devices per source.
+type PostureCoverage struct {
+	InMDM                int `json:"in_mdm"` // Ordinode MDM (pending/enrolled/unenrolling)
+	WithAgent            int `json:"with_agent"`
+	InJamf               int `json:"in_jamf"`
+	InIntune             int `json:"in_intune"`
+	InCrowdStrike        int `json:"in_crowdstrike"`
+	CrowdStrikeReporting int `json:"crowdstrike_reporting"`
+	JamfAndIntune        int `json:"jamf_and_intune"`
+	MacsMissingJamf      int `json:"macs_missing_jamf"`
+	PCsMissingIntune     int `json:"pcs_missing_intune"`
+	WithoutAgent         int `json:"without_agent"`
+	AppInventory         int `json:"app_inventory"`
+}
+
+// RiskType aggregates one issue key across the fleet.
+type RiskType struct {
+	ID        string         `json:"id"`
+	Title     string         `json:"title"`
+	Severity  string         `json:"severity"`
+	Count     int            `json:"count"`
+	Platforms map[string]int `json:"platforms"`
+}
+
+// OSVersionCount is one row of the OS distribution.
+type OSVersionCount struct {
+	Version string `json:"version"`
+	Name    string `json:"name"`
+	Count   int    `json:"count"`
+	Status  string `json:"status"`
+}
+
+// VersionCount counts installs of one app version.
+type VersionCount struct {
+	Version string `json:"version"`
+	Count   int    `json:"count"`
+}
+
+// AppSummary is one application across the fleet (outdated-apps table).
+type AppSummary struct {
+	Name          string         `json:"name"`
+	Platform      string         `json:"platform"`
+	Installs      int            `json:"installs"`
+	Behind        int            `json:"behind"`
+	CurrentPct    *float64       `json:"current_pct"`
+	TargetVersion string         `json:"target_version"`
+	TargetSource  string         `json:"target_source"`
+	Watchlisted   bool           `json:"watchlisted"`
+	Severity      string         `json:"severity"` // highest severity among devices behind, or "none"
+	Versions      []VersionCount `json:"versions"`
+}
+
+// PostureBaselines is the OS baseline summary shown on Posture.
+type PostureBaselines struct {
+	MacOSLatest         string `json:"macos_latest,omitempty"`
+	MacOSMinimum        string `json:"macos_minimum,omitempty"`
+	WindowsLatest       string `json:"windows_latest,omitempty"`
+	WindowsMinimumBuild int    `json:"windows_minimum_build"`
+	Published           bool   `json:"published"` // vendor feeds were used
+}
+
+// RuleTally counts rule outcomes per platform.
+type RuleTally map[string]map[string]int // platform -> status -> count
+
+// SoftwareRuleView is a rule with its fleet tally and plain-English texts.
+type SoftwareRuleView struct {
+	SoftwareRule
+	Tally      RuleTally         `json:"tally"`
+	ScopeText  string            `json:"scope_text,omitempty"`
+	DetectText map[string]string `json:"detect_text,omitempty"` // platform -> text
+}
+
+// PatchTally is a tracked patch with fleet counts.
+type PatchTally struct {
+	TrackedPatch
+	Tally map[string]int `json:"tally"` // installed, missing, unknown, reported
+}
+
+// CVESummary is one CVE across the fleet.
+type CVESummary struct {
+	CVE         string   `json:"cve"`
+	Severity    string   `json:"severity"`
+	Score       *float64 `json:"score,omitempty"`
+	ExPRT       string   `json:"exprt,omitempty"`
+	Exploit     string   `json:"exploit,omitempty"`
+	KEV         bool     `json:"kev"`
+	Products    []string `json:"products,omitempty"`
+	Sources     []string `json:"sources,omitempty"`
+	Devices     int      `json:"devices"`
+	FixedIn     string   `json:"fixed_in,omitempty"`
+	Remediation []string `json:"remediation,omitempty"`
+	KBs         []string `json:"kbs,omitempty"`
+}
+
+// VulnAggregate summarizes CVEs across the fleet.
+type VulnAggregate struct {
+	DevicesReporting int          `json:"devices_reporting"`
+	Unique           int          `json:"unique"`
+	Total            int          `json:"total"`
+	List             []CVESummary `json:"list"`
+}
+
+// PostureSnapshot is one full posture computation (cached by the posture
+// service until inputs change or 5 minutes pass).
+type PostureSnapshot struct {
+	GeneratedAt        time.Time                   `json:"generated_at"`
+	Summary            PostureSummary              `json:"summary"`
+	Coverage           PostureCoverage             `json:"coverage"`
+	Baselines          PostureBaselines            `json:"baselines"`
+	TopRisks           []RiskType                  `json:"top_risks"`
+	Rules              []SoftwareRuleView          `json:"software"`
+	Patches            []PatchTally                `json:"patches"`
+	KBReportingDevices int                         `json:"kb_reporting_devices"`
+	Vulnerabilities    VulnAggregate               `json:"vulnerabilities"`
+	OS                 map[string][]OSVersionCount `json:"os"`
+	Apps               []AppSummary                `json:"apps"`
+	Devices            []FleetDevice               `json:"devices"`
+}
+
+// PostureHistoryPoint is one day of the posture trend (kept 180 days).
+type PostureHistoryPoint struct {
+	Date     string `json:"date"`
+	Score    int    `json:"score"`
+	Devices  int    `json:"devices"`
+	Critical int    `json:"critical"`
+	High     int    `json:"high"`
+}
+
+// PostureOverview is GET /api/v1/posture.
+type PostureOverview struct {
+	GeneratedAt   time.Time                   `json:"generated_at"`
+	Syncing       bool                        `json:"syncing"`
+	FeedsProgress string                      `json:"feeds_progress,omitempty"`
+	Settings      PostureSettings             `json:"settings"`
+	Sources       []SourceStatus              `json:"sources"`
+	Summary       PostureSummary              `json:"summary"`
+	Coverage      PostureCoverage             `json:"coverage"`
+	Baselines     PostureBaselines            `json:"baselines"`
+	TopRisks      []RiskType                  `json:"top_risks"`
+	OS            map[string][]OSVersionCount `json:"os"`
+	Apps          []AppSummary                `json:"apps"` // first 200
+	Trend         []PostureHistoryPoint       `json:"trend"`
+	Devices       []FleetDeviceSummary        `json:"devices"`
+}
+
+// PostureSettings are the tunables (PatchOps POSTURE_* env vars; in Ordinode
+// config keys posture_* / MDM_POSTURE_*).
+type PostureSettings struct {
+	StaleDays          int    `json:"stale_days"`          // default 14
+	SyncMinutes        int    `json:"sync_minutes"`        // default 30, min 5
+	MinMacOS           string `json:"min_macos,omitempty"` // flag Macs below (high)
+	LatestMacOS        string `json:"latest_macos,omitempty"`
+	MinWindowsBuild    int    `json:"min_windows_build"` // default 22000
+	LatestWindowsBuild int    `json:"latest_windows_build,omitempty"`
+}
+
+// VulnerabilityReport is GET /api/v1/posture/vulnerabilities.
+type VulnerabilityReport struct {
+	GeneratedAt  time.Time        `json:"generated_at"`
+	Source       SourceCapability `json:"source"` // CrowdStrike Spotlight capability
+	Feeds        []FeedStatus     `json:"feeds"`
+	FeedsLoading bool             `json:"feeds_loading"`
+	Summary      VulnAggregate    `json:"summary"` // List = every CVE
+}
+
+// FeedStatus is the state of one public feed.
+type FeedStatus struct {
+	Kind FeedKind `json:"kind"`
+	SourceCapability
+}
+
+// ---------------------------------------------------------------------------
+// Device rules, tracked patches, dashboards, queries
+
+// Rule kinds and modes.
+const (
+	RuleKindSoftware   = "software"
+	RuleKindOS         = "os"
+	RuleModeRequired   = "required"
+	RuleModeProhibited = "prohibited"
+)
+
+// SoftwareRule is a required/prohibited software rule or an OS requirement
+// (PatchOps fleet-config sanitizeSoftwareRule). Detect holds per-platform
+// query conditions: for kind software an App clause
+// ("e/ Software f/ Name contains \"Okta Verify\""), for kind os a Device
+// query ("e/ Device f/ OSBuild >= 26100"). Scope is an optional Device query.
+type SoftwareRule struct {
+	ID           string            `json:"id"` // "rule_..." (generated when absent)
+	Kind         string            `json:"kind"`
+	Name         string            `json:"name"` // unique case-insensitively
+	Mode         string            `json:"mode"`
+	Severity     string            `json:"severity"`
+	Scope        string            `json:"scope,omitempty"`
+	Detect       map[string]string `json:"detect"`                  // "macos" / "windows" -> condition
+	DetectSource string            `json:"detect_source,omitempty"` // "crowdstrike": a reporting Falcon sensor counts as installed
+	Platforms    map[string]bool   `json:"platforms"`
+}
+
+// TrackedPatch is a Windows update tracked by build number inference
+// (Builds: "26100.7171" = on feature build 26100 the KB is present from UBR
+// 7171) and/or exact KB reports.
+type TrackedPatch struct {
+	KB       string   `json:"kb"`
+	Title    string   `json:"title,omitempty"`
+	Builds   []string `json:"builds"`
+	Severity string   `json:"severity"`
+	Released string   `json:"released,omitempty"` // YYYY-MM-DD
+}
+
+// Widget types and tones.
+var (
+	WidgetTypes = []string{"donut", "breakdown", "trend", "number", "table"}
+	WidgetTones = []string{"good", "bad", "warn", "neutral"}
+)
+
+// WidgetSeries is one query of a widget.
+type WidgetSeries struct {
+	Label string `json:"label"`
+	Query string `json:"query"`
+	Tone  string `json:"tone"`
+}
+
+// Widget is one dashboard tile.
+type Widget struct {
+	ID      string         `json:"id"` // "w_..."
+	Title   string         `json:"title"`
+	Type    string         `json:"type"`
+	GroupBy string         `json:"group_by,omitempty"` // breakdown only; a Device field
+	Size    string         `json:"size,omitempty"`     // "normal" | "wide"
+	Series  []WidgetSeries `json:"series"`
+}
+
+// Dashboard is a saved reporting view.
+type Dashboard struct {
+	ID      string   `json:"id"` // "dash_..."
+	Name    string   `json:"name"`
+	Widgets []Widget `json:"widgets"`
+}
+
+// DashboardRef lists a dashboard.
+type DashboardRef struct {
+	ID          string `json:"id"`
+	Name        string `json:"name"`
+	WidgetCount int    `json:"widget_count"`
+}
+
+// TrendPoint is one day of a query count.
+type TrendPoint struct {
+	Date  string `json:"date"`
+	Count int    `json:"count"`
+}
+
+// GroupCount is one bucket of a breakdown.
+type GroupCount struct {
+	Label string `json:"label"`
+	Count int    `json:"count"`
+}
+
+// SeriesData is an evaluated widget series.
+type SeriesData struct {
+	WidgetSeries
+	Count       int                  `json:"count"`
+	Description string               `json:"description,omitempty"`
+	Trend       []TrendPoint         `json:"trend,omitempty"`
+	Change      *int                 `json:"change,omitempty"`
+	ChangeSince string               `json:"change_since,omitempty"`
+	Devices     []FleetDeviceSummary `json:"devices,omitempty"` // table widgets (first series, 50 rows)
+	Groups      []GroupCount         `json:"groups,omitempty"`  // breakdown widgets (first series)
+}
+
+// WidgetData is an evaluated widget.
+type WidgetData struct {
+	Widget
+	Series  []SeriesData `json:"series"`
+	Warning string       `json:"warning,omitempty"`
+	Error   string       `json:"error,omitempty"`
+}
+
+// DashboardData is GET /api/v1/posture/dashboards/{id}.
+type DashboardData struct {
+	GeneratedAt time.Time    `json:"generated_at"`
+	Dashboard   DashboardRef `json:"dashboard"`
+	Widgets     []WidgetData `json:"widgets"`
+}
+
+// QueryRequest runs a fleet query (Cyclops-style e/ f/ r/ syntax).
+type QueryRequest struct {
+	Query   string `json:"query"`
+	GroupBy string `json:"group_by,omitempty"`
+	Limit   int    `json:"limit,omitempty"` // default 100, max 1000
+}
+
+// QueryResult is the answer to a QueryRequest.
+type QueryResult struct {
+	Count       int                  `json:"count"`
+	Total       int                  `json:"total"`
+	Devices     []FleetDeviceSummary `json:"devices"`
+	Description string               `json:"description,omitempty"`
+	Warning     string               `json:"warning,omitempty"`
+	Groups      []GroupCount         `json:"groups,omitempty"`
+}
+
+// QueryParse is the builder's text -> tree conversion. Errors are data
+// (OK false, Error, Position) so the editor can show them inline.
+type QueryParse struct {
+	OK          bool            `json:"ok"`
+	Clauses     json.RawMessage `json:"clauses,omitempty"` // internal/posture/query AST as JSON
+	Description string          `json:"description,omitempty"`
+	Error       string          `json:"error,omitempty"`
+	Position    *int            `json:"position,omitempty"`
+}
+
+// QueryField documents one field of a query entity.
+type QueryField struct {
+	Name        string   `json:"name"`
+	Type        string   `json:"type"` // string | number | version | date | bool | list
+	Description string   `json:"description"`
+	Operators   []string `json:"operators"`
+	Suggestions []string `json:"suggestions,omitempty"`
+}
+
+// QueryEntity documents one query entity.
+type QueryEntity struct {
+	Description string       `json:"description"`
+	Fields      []QueryField `json:"fields"`
+	Relations   []string     `json:"relations,omitempty"`
+}
+
+// SuggestedWidget is a ready-made widget offered by "Add widget".
+type SuggestedWidget struct {
+	Rule   string `json:"rule,omitempty"`
+	Widget Widget `json:"widget"`
+}
+
+// AppNameCount feeds the builder's app-name picker.
+type AppNameCount struct {
+	Name    string `json:"name"`
+	Devices int    `json:"devices"`
+}
+
+// KBReporting describes exact installed-KB reporting coverage.
+type KBReporting struct {
+	Configured bool   `json:"configured"`
+	Devices    int    `json:"devices"`
+	Error      string `json:"error,omitempty"`
+}
+
+// FleetConfigSummary is GET /api/v1/posture/config (Device rules + Explore).
+type FleetConfigSummary struct {
+	SoftwareRules    []SoftwareRuleView        `json:"software_rules"`
+	AppNames         map[string][]AppNameCount `json:"app_names"` // platform -> top 1500
+	TrackedPatches   []PatchTally              `json:"tracked_patches"`
+	KBReporting      KBReporting               `json:"kb_reporting"`
+	Dashboards       []DashboardRef            `json:"dashboards"`
+	Reference        map[string]QueryEntity    `json:"reference"`
+	SuggestedWidgets []SuggestedWidget         `json:"suggested_widgets"`
+}
+
+// RulePreview is a dry run of an unsaved rule.
+type RulePreview struct {
+	Rule     SoftwareRule                    `json:"rule"`
+	Tally    RuleTally                       `json:"tally"`
+	Examples map[string][]RulePreviewExample `json:"examples"` // status -> up to 5
+}
+
+// RulePreviewExample is one device in a RulePreview.
+type RulePreviewExample struct {
+	ID       string    `json:"id"`
+	Hostname string    `json:"hostname"`
+	Platform string    `json:"platform"`
+	Match    *AppMatch `json:"match,omitempty"`
+}
+
+// ---------------------------------------------------------------------------
+// Patch catalog, findings, remediation drafts
+
+// CatalogEntry is an administrator-approved baseline version of one app.
+// Identity = SoftwareIdentity(platform, name, identifier, identifier) and is
+// unique; saving an entry with an existing identity updates it.
+type CatalogEntry struct {
+	ID              string    `json:"id"`
+	Identity        string    `json:"identity"`
+	Platform        Platform  `json:"platform"`
+	Name            string    `json:"name"`       // <= 120 chars
+	Identifier      string    `json:"identifier"` // bundle id / product code, <= 180 chars
+	ApprovedVersion string    `json:"approved_version"`
+	Severity        string    `json:"severity"` // default medium
+	Source          string    `json:"source"`   // "administrator_baseline"
+	CreatedAt       time.Time `json:"created_at"`
+	UpdatedAt       time.Time `json:"updated_at"`
+}
+
+// CatalogInput is the body of POST /api/v1/catalog.
+type CatalogInput struct {
+	Platform        Platform `json:"platform"`
+	Name            string   `json:"name"`
+	Identifier      string   `json:"identifier"`
+	ApprovedVersion string   `json:"approved_version"`
+	Severity        string   `json:"severity,omitempty"`
+}
+
+// Finding statuses.
+const (
+	FindingOutdated  = "outdated"
+	FindingCompliant = "compliant"
+	FindingUnmanaged = "unmanaged"
+)
+
+// Finding is one installed app on one device compared with the catalog
+// (PatchOps assessDevice).
+type Finding struct {
+	DeviceID         string `json:"device_id"` // FleetDevice.ID
+	Hostname         string `json:"hostname"`
+	Platform         string `json:"platform"`
+	SoftwareName     string `json:"software_name"`
+	Identity         string `json:"identity"`
+	InstalledVersion string `json:"installed_version"`
+	CatalogID        string `json:"catalog_id,omitempty"`
+	ApprovedVersion  string `json:"approved_version,omitempty"`
+	Severity         string `json:"severity,omitempty"`
+	Status           string `json:"status"`
+}
+
+// FindingFilter selects findings. Status "" = outdated only (the Findings
+// screen); "all" = every status.
+type FindingFilter struct {
+	Platform  string `json:"platform,omitempty"`
+	Severity  string `json:"severity,omitempty"`
+	Status    string `json:"status,omitempty"`
+	DeviceID  string `json:"device_id,omitempty"`
+	CatalogID string `json:"catalog_id,omitempty"`
+	Page      Page   `json:"page"`
+}
+
+// DevicePatchSummary is a device's patch_summary.
+type DevicePatchSummary struct {
+	Installed       int    `json:"installed"`
+	Managed         int    `json:"managed"`
+	Outdated        int    `json:"outdated"`
+	Compliant       int    `json:"compliant"`
+	HighestSeverity string `json:"highest_severity"` // critical | high | medium | none
+}
+
+// DevicePatchReport is GET /api/v1/devices/{id}/patches.
+type DevicePatchReport struct {
+	DeviceID     string             `json:"device_id"`
+	Summary      DevicePatchSummary `json:"summary"`
+	Software     []Finding          `json:"software"`
+	Remediations []Remediation      `json:"remediations"`
+}
+
+// Remediation execution modes / statuses / types. Only simulation exists:
+// a draft can never download, elevate, install or restart anything.
+const (
+	RemediationModeSimulation = "simulation"
+	RemediationStatusDraft    = "draft"
+	RemediationTypeInstallPkg = "install_approved_package"
+)
+
+// Remediation is a typed, simulation-only remediation draft.
+type Remediation struct {
+	ID               string    `json:"id"`
+	DeviceID         string    `json:"device_id"` // FleetDevice.ID
+	CatalogID        string    `json:"catalog_id"`
+	SoftwareName     string    `json:"software_name"`
+	InstalledVersion string    `json:"installed_version"`
+	TargetVersion    string    `json:"target_version"`
+	Type             string    `json:"type"`
+	Status           string    `json:"status"`
+	ExecutionMode    string    `json:"execution_mode"`
+	CreatedBy        string    `json:"created_by,omitempty"`
+	CreatedAt        time.Time `json:"created_at"`
+}
+
+// CreateRemediationRequest is the body of POST /api/v1/remediations. The
+// app must be outdated against the catalog (else ErrInvalid).
+type CreateRemediationRequest struct {
+	DeviceID  string `json:"device_id"`
+	CatalogID string `json:"catalog_id"`
+}
+
+// RemediationFilter selects remediations (CreatedAt descending).
+type RemediationFilter struct {
+	DeviceID string `json:"device_id,omitempty"`
+	Page     Page   `json:"page"`
+}
+
+// ---------------------------------------------------------------------------
+// Update plans (rings / campaigns)
+
+// Update plan statuses.
+const (
+	PlanStatusDraft  = "draft"
+	PlanStatusActive = "active"
+	PlanStatusPaused = "paused"
+	PlanStatusDone   = "done"
+)
+
+// PlanRing is one deployment ring. Devices is a Device query; "" means
+// "everyone not in an earlier ring". Start/Deadline are YYYY-MM-DD or "".
+type PlanRing struct {
+	Name     string `json:"name"`
+	Devices  string `json:"devices,omitempty"`
+	Start    string `json:"start,omitempty"`
+	Deadline string `json:"deadline,omitempty"`
+}
+
+// UpdatePlan rolls a software update out in rings and tracks it from
+// inventory. Ordinode does not install anything for a plan (PatchOps
+// update-plans.mjs): the admin deploys with their tool of choice and devices
+// move from pending to updated when inventory reports TargetVersion or newer.
+type UpdatePlan struct {
+	ID            string     `json:"id"`   // "plan_..."
+	Name          string     `json:"name"` // unique case-insensitively, <= 80
+	App           string     `json:"app"`  // App clause, e.g. e/ Software f/ Name = "Google Chrome"
+	Platform      string     `json:"platform,omitempty"`
+	TargetVersion string     `json:"target_version"`
+	Owner         string     `json:"owner,omitempty"`
+	Notes         string     `json:"notes,omitempty"`
+	Status        string     `json:"status"`
+	Rings         []PlanRing `json:"rings"` // 1..6
+	CreatedAt     time.Time  `json:"created_at"`
+	UpdatedAt     time.Time  `json:"updated_at"`
+}
+
+// PlanCounts counts devices of a ring/plan.
+type PlanCounts struct {
+	Updated int `json:"updated"`
+	Pending int `json:"pending"`
+	NoData  int `json:"no_data"`
+}
+
+// PlanMember is one device of a ring.
+type PlanMember struct {
+	DeviceID string     `json:"id"`
+	Hostname string     `json:"hostname"`
+	Platform string     `json:"platform"`
+	User     string     `json:"user,omitempty"`
+	Version  string     `json:"version,omitempty"`
+	Status   string     `json:"status"` // updated | pending | no_data
+	LastSeen *time.Time `json:"last_seen,omitempty"`
+}
+
+// RingProgress is an evaluated ring.
+type RingProgress struct {
+	PlanRing
+	Counts   PlanCounts   `json:"counts"`
+	Total    int          `json:"total"`
+	Pct      *float64     `json:"pct"`
+	DaysLeft *int         `json:"days_left"`
+	State    string       `json:"state"` // empty | done | overdue | upcoming | in_progress
+	Members  []PlanMember `json:"members,omitempty"`
+}
+
+// PlanTotals are plan-wide counts.
+type PlanTotals struct {
+	PlanCounts
+	Total int      `json:"total"`
+	Pct   *float64 `json:"pct"`
+}
+
+// PlanHistoryPoint is one day of plan progress (kept 120 days).
+type PlanHistoryPoint struct {
+	Date    string `json:"date"`
+	Updated int    `json:"updated"`
+	Pending int    `json:"pending"`
+}
+
+// UpdatePlanProgress is an evaluated plan.
+type UpdatePlanProgress struct {
+	UpdatePlan
+	Rings       []RingProgress     `json:"rings"`
+	Totals      PlanTotals         `json:"totals"`
+	State       string             `json:"state"` // draft | paused | done | complete | overdue | on_track
+	CurrentRing string             `json:"current_ring,omitempty"`
+	History     []PlanHistoryPoint `json:"history,omitempty"`
+}
+
+// PlanSuggestion is an outdated app to start a plan from.
+type PlanSuggestion struct {
+	Name          string `json:"name"`
+	Platform      string `json:"platform"`
+	TargetVersion string `json:"target_version"`
+	Behind        int    `json:"behind"`
+	Installs      int    `json:"installs"`
+}
+
+// UpdatePlansData is GET /api/v1/update-plans.
+type UpdatePlansData struct {
+	GeneratedAt time.Time            `json:"generated_at"`
+	Plans       []UpdatePlanProgress `json:"plans"`
+	Suggestions []PlanSuggestion     `json:"suggestions"`
+}
+
+// ---------------------------------------------------------------------------
+// Evidence reports
+
+// EvidenceRequest selects an evidence report. Kind "posture" (fleet
+// snapshot: every device, risk, issues) or "update_plan" (PlanID required:
+// every ring member with before/after version from inventory history and
+// the notification actions recorded for that device).
+type EvidenceRequest struct {
+	Kind   string `json:"kind"`
+	PlanID string `json:"plan_id,omitempty"`
+}
+
+// EvidenceRow is one device line of an evidence report.
+type EvidenceRow struct {
+	DeviceID      string     `json:"device_id"`
+	Hostname      string     `json:"hostname"`
+	Platform      string     `json:"platform"`
+	Ring          string     `json:"ring,omitempty"`
+	BeforeVersion string     `json:"before_version,omitempty"`
+	AfterVersion  string     `json:"after_version,omitempty"`
+	Status        string     `json:"status"`
+	Evidence      string     `json:"evidence"` // e.g. "agent inventory 2026-11-30T10:00Z; notification acknowledged"
+	ObservedAt    *time.Time `json:"observed_at,omitempty"`
+}
+
+// EvidenceReport is GET /api/v1/reports/evidence (JSON; ?format=csv gives
+// the rows as CSV with formula neutralisation).
+type EvidenceReport struct {
+	ID            string         `json:"id"`
+	Kind          string         `json:"kind"`
+	Title         string         `json:"title"`
+	GeneratedAt   time.Time      `json:"generated_at"`
+	Organization  string         `json:"organization,omitempty"`
+	Summary       map[string]int `json:"summary"`
+	Notifications map[string]int `json:"notifications,omitempty"` // sent, delivered, acknowledged, deferred
+	Rows          []EvidenceRow  `json:"rows"`
+}
+
+// ---------------------------------------------------------------------------
+// End-user notifications (PUSH-style, simulation only)
+
+// NotificationSettings is the white-label appearance of agent popups
+// (PatchOps /api/settings/notifications). Sanitized by
+// NotificationService.SetSettings: AccentColor "#RRGGBB" (else previous),
+// PopupWidth 420..720, MaxDeferrals 0..10, Presentation custom|system,
+// Position center|top_right|..., strings <= 200.
+type NotificationSettings struct {
+	Presentation          string `json:"presentation"`
+	AppName               string `json:"app_name"`
+	Organization          string `json:"organization"`
+	AccentColor           string `json:"accent_color"`
+	Symbol                string `json:"symbol"`
+	PopupWidth            int    `json:"popup_width"`
+	Position              string `json:"position"`
+	Sound                 string `json:"sound"`
+	PrimaryLabel          string `json:"primary_label"`
+	SecondaryLabel        string `json:"secondary_label"`
+	ShowClose             bool   `json:"show_close"`
+	MaxDeferrals          int    `json:"max_deferrals"`
+	RequireDeferralReason bool   `json:"require_deferral_reason"`
+	SupportEmail          string `json:"support_email"`
+	SupportPhone          string `json:"support_phone"`
+	HelpURL               string `json:"help_url"`
+}
+
+// DefaultNotificationSettings returns the PatchOps defaults, rebranded.
+func DefaultNotificationSettings() NotificationSettings {
+	return NotificationSettings{Presentation: "custom", AppName: "Ordinode Security Updates",
+		Organization: "Your Organization", AccentColor: "#2563EB", Symbol: "arrow.down.circle.fill",
+		PopupWidth: 540, Position: "center", Sound: "Funk", PrimaryLabel: "Install Now",
+		SecondaryLabel: "Remind Me Later", ShowClose: true, MaxDeferrals: 3}
+}
+
+// Notification statuses and the only execution mode.
+const (
+	NotificationQueued         = "queued"
+	NotificationDelivered      = "delivered"
+	NotificationAcknowledged   = "acknowledged"
+	NotificationModeSimulation = "simulation"
+)
+
+// NotificationActions are the allowlisted user actions; anything else ->
+// ErrInvalid. All are recorded only (simulation): nothing is installed,
+// scheduled or restarted.
+var NotificationActions = []string{"install_now", "schedule", "defer", "restart", "details", "dismiss"}
+
+// AgentNotification is a popup queued for one device's agent.
+type AgentNotification struct {
+	ID             string               `json:"id"`
+	DeviceID       string               `json:"device_id"`
+	Title          string               `json:"title"`        // <= 120
+	Subtitle       string               `json:"subtitle"`     // <= 120
+	Body           string               `json:"body"`         // <= 500
+	Category       string               `json:"category"`     // "ORDINODE_UPDATE"
+	Presentation   string               `json:"presentation"` // custom | system
+	Appearance     NotificationSettings `json:"appearance"`
+	Mode           string               `json:"mode"` // always "simulation"
+	Status         string               `json:"status"`
+	Action         string               `json:"action,omitempty"`
+	CreatedBy      string               `json:"created_by,omitempty"`
+	CreatedAt      time.Time            `json:"created_at"`
+	DeliveredAt    *time.Time           `json:"delivered_at,omitempty"`
+	AcknowledgedAt *time.Time           `json:"acknowledged_at,omitempty"`
+}
+
+// CreateNotificationRequest is the body of POST /api/v1/notifications.
+type CreateNotificationRequest struct {
+	DeviceID     string                `json:"device_id"`
+	Title        string                `json:"title"`
+	Subtitle     string                `json:"subtitle,omitempty"`
+	Body         string                `json:"body"`
+	Presentation string                `json:"presentation,omitempty"`
+	Appearance   *NotificationSettings `json:"appearance,omitempty"`
+}
+
+// NotificationFilter selects notifications (CreatedAt descending).
+type NotificationFilter struct {
+	DeviceID string   `json:"device_id,omitempty"`
+	Statuses []string `json:"statuses,omitempty"`
+	Page     Page     `json:"page"`
+}
+
+// NotificationActionInput is the agent's report of a user action
+// (POST PathAgentNotificationAction). ActionID is the agent-generated
+// idempotency key (UUID).
+type NotificationActionInput struct {
+	ActionID string `json:"action_id"`
+	Action   string `json:"action"`
+}
+
+// NotificationAction is a recorded user action (idempotent by ActionID).
+type NotificationAction struct {
+	ActionID       string    `json:"action_id"`
+	NotificationID string    `json:"notification_id"`
+	DeviceID       string    `json:"device_id"`
+	AgentID        string    `json:"agent_id"`
+	Platform       Platform  `json:"platform"`
+	Action         string    `json:"action"`
+	Mode           string    `json:"mode"` // "simulation"
+	ReceivedAt     time.Time `json:"received_at"`
+}
+
+// NotificationActionFilter selects actions (ReceivedAt descending).
+type NotificationActionFilter struct {
+	DeviceID       string `json:"device_id,omitempty"`
+	NotificationID string `json:"notification_id,omitempty"`
+	Page           Page   `json:"page"`
+}
+
+// ---------------------------------------------------------------------------
+// Generic persisted settings and daily metric series
+
+// Setting keys (Store.GetSetting / PutSetting). Values are the JSON of the
+// indicated type.
+const (
+	SettingSoftwareRules        = "posture.software_rules"   // []SoftwareRule
+	SettingTrackedPatches       = "posture.tracked_patches"  // []TrackedPatch
+	SettingDashboards           = "posture.dashboards"       // []Dashboard
+	SettingAgentPolicy          = "agent.policy"             // AgentPolicy
+	SettingAgentDeployment      = "agent.deployment"         // AgentDeploymentSettings
+	SettingNotificationSettings = "notifications.appearance" // NotificationSettings
+)
+
+// Metric series names (Store.PutMetricPoint). Query series are
+// MetricSeriesQueryPrefix + hex SHA-256 of the whitespace-normalized query;
+// plan series are MetricSeriesPlanPrefix + plan ID.
+const (
+	MetricSeriesPosture     = "posture"
+	MetricSeriesQueryPrefix = "query:"
+	MetricSeriesPlanPrefix  = "plan:"
+)
+
+// MetricPoint is one day of a series. Value is series-specific JSON
+// (PostureHistoryPoint, {"count":n}, PlanHistoryPoint).
+type MetricPoint struct {
+	Series string          `json:"series"`
+	Date   string          `json:"date"` // YYYY-MM-DD
+	Value  json.RawMessage `json:"value"`
+}

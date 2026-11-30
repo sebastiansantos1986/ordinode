@@ -32,6 +32,19 @@ const (
 	PathAPIPrefix = "/api/v1/" // REST JSON API; everything below requires a bearer token
 	PathUIPrefix  = "/ui/"     // embedded web UI
 	PathHealth    = "/healthz" // GET -> 200 "ok" (registered by cmd/ordinode)
+
+	// Ordinode Agent API (internal/agentapi). JSON over HTTPS. Every path
+	// except PathAgentEnroll requires the agent client certificate (mTLS,
+	// or the proxy client-cert header in client_cert_mode "header").
+	PathAgentPrefix             = "/agent/v1/"
+	PathAgentEnroll             = "/agent/v1/enroll"                     // POST AgentEnrollRequest -> 201 AgentEnrollResult (no client cert)
+	PathAgentRenew              = "/agent/v1/renew"                      // POST AgentRenewRequest -> 200 AgentEnrollResult
+	PathAgentHeartbeat          = "/agent/v1/heartbeat"                  // POST AgentHeartbeat -> 200 AgentHeartbeatResult
+	PathAgentInventory          = "/agent/v1/inventory"                  // POST AgentInventory -> 200 AgentInventoryResult
+	PathAgentPolicy             = "/agent/v1/policy"                     // GET -> 200 AgentPolicy
+	PathAgentNotifications      = "/agent/v1/notifications"              // GET -> 200 {"items":[AgentNotification]}
+	PathAgentNotificationAck    = "/agent/v1/notifications/{id}/ack"     // POST -> 204
+	PathAgentNotificationAction = "/agent/v1/notifications/{id}/actions" // POST NotificationActionInput -> 201 (200 duplicate) NotificationAction
 )
 
 // JoinURL joins the external base URL (e.g. "https://mdm.example.com" or

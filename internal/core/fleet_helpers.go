@@ -1,0 +1,231 @@
+package core
+
+import (
+	"strconv"
+	"strings"
+)
+
+// Small pure helpers shared by the PatchOps-derived modules (posture,
+// patching, agentapi, connectors, store). They are part of the architect's
+// contract and are IMPLEMENTED here (not stubs) because several modules
+// depend on them in parallel. Ported from PatchOps
+// services/control-plane/src/patch-engine.mjs and posture-engine.mjs.
+
+// CompareVersions compares two software version strings the way PatchOps'
+// compareVersions does: both strings are lower-cased and split into runs of
+// digits and runs of letters ("10.0.26100.7171" -> 10,0,26100,7171;
+// "1.2b3" -> 1,2,b,3). Missing parts count as "0". Two numeric parts compare
+// numerically; otherwise the parts compare as strings. Returns -1, 0 or +1.
+//
+//	CompareVersions("142.0.7444.59", "142.0.7444.162") == -1
+//	CompareVersions("26.1", "26.1.0") == 0
+//	CompareVersions("2.0", "10.0") == -1
+func CompareVersions(a, b string) int {
+	ta, tb := versionTokens(a), versionTokens(b)
+	n := len(ta)
+	if len(tb) > n {
+		n = len(tb)
+	}
+	for i := 0; i < n; i++ {
+		l, r := "0", "0"
+		if i < len(ta) {
+			l = ta[i]
+		}
+		if i < len(tb) {
+			r = tb[i]
+		}
+		ln, lok := numericToken(l)
+		rn, rok := numericToken(r)
+		if lok && rok {
+			if c := compareDigits(ln, rn); c != 0 {
+				return c
+			}
+			continue
+		}
+		if c := strings.Compare(l, r); c != 0 {
+			return c
+		}
+	}
+	return 0
+}
+
+func versionTokens(s string) []string {
+	s = strings.ToLower(strings.TrimSpace(s))
+	var out []string
+	start, kind := -1, 0 // kind 1 = digits, 2 = letters
+	flush := func(end int) {
+		if start >= 0 {
+			out = append(out, s[start:end])
+		}
+		start, kind = -1, 0
+	}
+	for i, r := range s {
+		k := 0
+		switch {
+		case r >= '0' && r <= '9':
+			k = 1
+		case r >= 'a' && r <= 'z':
+			k = 2
+		}
+		if k == 0 {
+			flush(i)
+			continue
+		}
+		if k != kind {
+			flush(i)
+			start, kind = i, k
+		}
+	}
+	flush(len(s))
+	return out
+}
+
+func numericToken(t string) (string, bool) {
+	if t == "" {
+		return "", false
+	}
+	for _, r := range t {
+		if r < '0' || r > '9' {
+			return "", false
+		}
+	}
+	t = strings.TrimLeft(t, "0")
+	return t, true
+}
+
+// compareDigits compares two non-negative decimal strings without leading
+// zeros (arbitrary length, so very long build numbers cannot overflow).
+func compareDigits(a, b string) int {
+	if len(a) != len(b) {
+		if len(a) < len(b) {
+			return -1
+		}
+		return 1
+	}
+	return strings.Compare(a, b)
+}
+
+// placeholderSerials are firmware defaults that must never be used to
+// correlate two records (PatchOps PLACEHOLDER_SERIALS).
+var placeholderSerials = map[string]bool{
+	"": true, "0": true, "NA": true, "NONE": true, "UNKNOWN": true,
+	"DEFAULTSTRING": true, "TOBEFILLEDBYOEM": true, "SYSTEMSERIALNUMBER": true,
+	"NOTAVAILABLE": true, "0123456789": true, "CHASSISSERIALNUMBER": true,
+}
+
+// NormalizeSerial returns the correlation form of a hardware serial number:
+// upper-case ASCII letters and digits only. It returns "" for placeholder
+// serials ("To Be Filled By O.E.M.", "N/A", "0", ...) and for anything
+// shorter than 5 characters, which therefore never match anything.
+//
+// Device/agent/external-source correlation (posture merge, agent enrollment
+// linking, Store.ListDevicesBySerial) uses exactly this function.
+func NormalizeSerial(s string) string {
+	var b strings.Builder
+	for _, r := range strings.ToUpper(s) {
+		if (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') {
+			b.WriteRune(r)
+		}
+	}
+	out := b.String()
+	if placeholderSerials[out] || len(out) < 5 {
+		return ""
+	}
+	return out
+}
+
+// SoftwareIdentity is the stable catalog key of an application
+// (PatchOps softwareIdentity): "<platform>:<identifier>" lower-cased, where
+// identifier is the bundle identifier on macOS (falling back to the name)
+// and the product code / bundle identifier / name on Windows (first
+// non-empty). platform is lower-cased as given.
+func SoftwareIdentity(platform, name, bundleID, productCode string) string {
+	p := strings.ToLower(strings.TrimSpace(platform))
+	var id string
+	if p == string(PlatformMacOS) {
+		id = firstNonEmpty(bundleID, name)
+	} else {
+		id = firstNonEmpty(productCode, bundleID, name)
+	}
+	return p + ":" + strings.ToLower(strings.TrimSpace(id))
+}
+
+func firstNonEmpty(v ...string) string {
+	for _, s := range v {
+		if s = strings.TrimSpace(s); s != "" {
+			return s
+		}
+	}
+	return ""
+}
+
+// Severity levels used by posture issues, catalog entries, rules, CVEs.
+const (
+	SeverityCritical = "critical"
+	SeverityHigh     = "high"
+	SeverityMedium   = "medium"
+	SeverityLow      = "low"
+	SeverityInfo     = "info"
+)
+
+// SeverityWeight is the risk-score weight of a severity (PatchOps
+// SEVERITY_WEIGHT): critical 40, high 20, medium 8, low 3, anything else 0.
+// A device's risk score is the capped (100) sum over its issues; the fleet
+// posture score is the average of 100 - risk.
+func SeverityWeight(s string) int {
+	switch s {
+	case SeverityCritical:
+		return 40
+	case SeverityHigh:
+		return 20
+	case SeverityMedium:
+		return 8
+	case SeverityLow:
+		return 3
+	}
+	return 0
+}
+
+// ValidSeverity reports whether s is critical, high, medium or low.
+func ValidSeverity(s string) bool {
+	return s == SeverityCritical || s == SeverityHigh || s == SeverityMedium || s == SeverityLow
+}
+
+// NormalizeKB returns "KB" + digits for inputs like "kb5032190", "5032190"
+// or "KB5032190", or "" when the result is not KB followed by 4-8 digits.
+func NormalizeKB(s string) string {
+	s = strings.ToUpper(strings.TrimSpace(s))
+	s = strings.TrimPrefix(s, "KB")
+	if len(s) < 4 || len(s) > 8 {
+		return ""
+	}
+	for _, r := range s {
+		if r < '0' || r > '9' {
+			return ""
+		}
+	}
+	return "KB" + s
+}
+
+// WindowsBuildParts splits a Windows version "10.0.<build>.<ubr>" into the
+// feature build and the update build revision (0 when absent/invalid).
+func WindowsBuildParts(version string) (build, ubr int) {
+	parts := strings.Split(strings.TrimSpace(version), ".")
+	if len(parts) > 2 {
+		build, _ = strconv.Atoi(parts[2])
+	}
+	if len(parts) > 3 {
+		ubr, _ = strconv.Atoi(parts[3])
+	}
+	return build, ubr
+}
+
+// MacReleaseIndex orders macOS major versions across the 15 -> 26 jump
+// (macOS 26 "Tahoe" follows macOS 15 "Sequoia"): majors >= 26 map to
+// 15 + (major - 25); others are returned unchanged.
+func MacReleaseIndex(major int) int {
+	if major >= 26 {
+		return 15 + (major - 25)
+	}
+	return major
+}

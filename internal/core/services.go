@@ -23,6 +23,17 @@ type Services struct {
 	// Users manages console users and their sign-in sessions. May be nil
 	// in hand-built Services (then username/password sign-in is off).
 	Users UserService
+
+	// Features ported from PatchOps (services_fleet.go). NewServices leaves
+	// them nil; internal/server sets them after constructing the module
+	// services. nil = feature off (admin API answers 501 for its routes).
+	Agents        AgentService
+	Notifications NotificationService
+	AgentDeploy   AgentDeployer
+	Sources       SourceService
+	Feeds         FeedService
+	Posture       PostureService
+	Patching      PatchService
 }
 
 // Deps are the dependencies of NewServices.
@@ -61,6 +72,10 @@ type Deps struct {
 	// was not used for that long (0 -> DefaultSessionIdleTimeout).
 	SessionLifetime    time.Duration
 	SessionIdleTimeout time.Duration
+
+	// EnrollmentHooks are called after a device becomes enrolled (see
+	// EnrollmentHook in services_fleet.go), e.g. the agent auto-installer.
+	EnrollmentHooks []EnrollmentHook
 }
 
 // Console session and lockout policy defaults.
@@ -248,6 +263,16 @@ type EnrollmentService interface {
 	// InstallProfile for existing assignments.
 	WindowsEnroll(ctx context.Context, e WindowsEnrollment) (*Device, error)
 
+	// Adoption of agent-only devices (Ordinode Agent merge): when
+	// AppleAuthenticate / WindowsEnroll would CREATE a device and a Device
+	// with Status DeviceStatusUnmanaged, the same platform and the same
+	// NormalizeSerial(serial) exists (FleetStore.ListDevicesBySerial, when
+	// the Store also implements FleetStore), that Device is adopted instead:
+	// same Device.ID, Identifier replaced by the MDM identifier, then the
+	// normal flow (status pending/enrolled, certificate binding, token use,
+	// enrollment record). Audited "device.adopted" with details
+	// {"from":"agent"}. Without a FleetStore this step is skipped.
+	//
 	// RenewCertificate binds newCert (whose Certificate row pki already
 	// created) to the enrolled device currently bound to oldFingerprint on
 	// the given platform, carrying over the device's EnrollmentTokenID, and

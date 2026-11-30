@@ -54,7 +54,8 @@ const (
 // Valid reports whether s is a known device status.
 func (s DeviceStatus) Valid() bool {
 	switch s {
-	case DeviceStatusPending, DeviceStatusEnrolled, DeviceStatusUnenrolling, DeviceStatusUnenrolled:
+	case DeviceStatusPending, DeviceStatusEnrolled, DeviceStatusUnenrolling, DeviceStatusUnenrolled,
+		DeviceStatusUnmanaged: // agent-only device (types_agent.go)
 		return true
 	}
 	return false
@@ -443,6 +444,11 @@ type CommandRequest struct {
 	ManagedOnly bool `json:"managed_only,omitempty"`
 	// WindowsRaw: the operations to send verbatim.
 	WindowsOps []WindowsOp `json:"windows_ops,omitempty"`
+	// InstallAgent / InstallAgentConfig (types_agent.go). Not accepted from
+	// the admin API body (the API rejects it: use
+	// POST /devices/{id}/actions/install-agent, which goes through
+	// AgentDeployer.Deploy).
+	AgentInstall *AgentInstallRequest `json:"agent_install,omitempty"`
 }
 
 // CommandResult is reported by a protocol front-end when a device answers.
@@ -603,6 +609,10 @@ type InstalledApp struct {
 	Version      string `json:"version,omitempty"`
 	ShortVersion string `json:"short_version,omitempty"`
 	SizeBytes    int64  `json:"size_bytes,omitempty"` // BundleSize
+	// Publisher / InstallSource are filled by agent inventory only
+	// (InventorySourceAgent); MDM parsers leave them empty.
+	Publisher     string `json:"publisher,omitempty"`
+	InstallSource string `json:"install_source,omitempty"`
 }
 
 // InstalledProfile is one entry of ProfileList.

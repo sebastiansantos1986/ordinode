@@ -228,7 +228,17 @@ func TestColumnsMatchSchema(t *testing.T) {
 	check("api_tokens", apiTokenCols)
 	check("users", userCols)
 	check("sessions", sessionCols)
-	if len(schema) != 13 { // the 12 above + schema_migrations
+	// PatchOps merge (migrations/0004): the store module adds a check(...)
+	// per table below once internal/store/postgres/fleet.go is implemented.
+	fleetTables := []string{"agent_tokens", "agents", "source_records", "source_states", "feed_states",
+		"catalog_entries", "remediations", "update_plans", "agent_notifications", "notification_actions",
+		"settings", "metric_points"}
+	for _, table := range fleetTables {
+		if len(schema[table]) == 0 {
+			t.Errorf("migrations do not create %s", table)
+		}
+	}
+	if len(schema) != 13+len(fleetTables) { // the 12 above + schema_migrations + fleet tables
 		t.Errorf("schema has %d tables: %v", len(schema), schema)
 	}
 }

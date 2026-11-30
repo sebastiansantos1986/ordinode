@@ -126,6 +126,18 @@ func (ca *LocalCA) IssueFromCSR(ctx context.Context, csr *x509.CertificateReques
 		tmpl.KeyUsage = x509.KeyUsageDigitalSignature | x509.KeyUsageKeyEncipherment
 		tmpl.ExtKeyUsage = []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}
 		validity = ca.cfg.DeviceValidity
+	case core.CertTemplateAgentIdentity:
+		// Ordinode Agent client certificate: server-chosen subject
+		// CN=core.AgentCertCommonName(agentID) (opts.CommonName, required),
+		// no SANs, clientAuth only (added by the architect for the PatchOps
+		// merge; see docs/merge-patchops.md).
+		if opts.CommonName == "" {
+			return nil, invalid("agent-identity certificates require IssueOptions.CommonName")
+		}
+		tmpl.Subject = pkix.Name{CommonName: opts.CommonName}
+		tmpl.KeyUsage = x509.KeyUsageDigitalSignature | x509.KeyUsageKeyEncipherment
+		tmpl.ExtKeyUsage = []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}
+		validity = core.AgentCertValidity
 	case core.CertTemplateTLSServer:
 		tmpl.KeyUsage = x509.KeyUsageDigitalSignature
 		if _, ok := csr.PublicKey.(*rsa.PublicKey); ok {
