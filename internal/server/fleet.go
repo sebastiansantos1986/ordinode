@@ -78,6 +78,19 @@ func (l *lateHook) DeviceEnrolled(ctx context.Context, d *core.Device) error {
 	return h.DeviceEnrolled(ctx, d)
 }
 
+// RenderCommandForDelivery implements core.CommandDeliveryRenderer
+// (delivery-time agent install tickets) when the agent service does.
+func (l *lateHook) RenderCommandForDelivery(ctx context.Context, c *core.Command) (*core.CommandRequest, error) {
+	l.mu.RLock()
+	h := l.h
+	l.mu.RUnlock()
+	r, ok := h.(core.CommandDeliveryRenderer)
+	if !ok {
+		return nil, nil
+	}
+	return r.RenderCommandForDelivery(ctx, c)
+}
+
 // notReady reports whether err is a not-yet-implemented module (logged,
 // feature left off) as opposed to a real error.
 func notReady(log *slog.Logger, what string, err error) bool {

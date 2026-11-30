@@ -1,14 +1,19 @@
 import Foundation
 
-// Enrolls once and uploads one inventory (development check). Needs ORDINODE_SERVER_URL and
-// ORDINODE_ENROLLMENT_TOKEN in the environment.
+// Enrolls once and uploads one inventory (development check). Run as root (sync-probe.sh uses sudo)
+// on a Mac without the agent daemon. Needs ORDINODE_SERVER_URL in the environment and asks for the
+// enrollment token on stdin (never pass it in the environment or argv: other users can see those).
 @main
 struct SyncProbe {
     static func main() async throws {
         let environment = ProcessInfo.processInfo.environment
         var settings = AgentSettings()
         settings.serverURL = environment["ORDINODE_SERVER_URL"] ?? ""
-        settings.enrollmentToken = environment["ORDINODE_ENROLLMENT_TOKEN"] ?? ""
+        try AgentPaths.prepareStateDirectory()
+        if !AgentIdentity.isEnrolled {
+            print("Enrollment token: ", terminator: "")
+            settings.enrollmentToken = readLine(strippingNewline: true) ?? ""
+        }
 
         let snapshot = InventoryCollector().collect()
         let client = APIClient()

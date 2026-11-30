@@ -154,34 +154,49 @@ func (s *Service) Inventory(ctx context.Context, agentID string, inv core.AgentI
 		return nil, err
 	}
 
-	// Device fields: agent-only devices take what the agent reports; MDM
-	// devices only get empty fields filled (MDM stays authoritative).
-	changed := false
-	set := func(dst *string, v string, overwrite bool) {
-		if v != "" && *dst != v && (overwrite || *dst == "") {
-			*dst = v
-			changed = true
+	s.pruneSnapshots(ctx, d.ID)
+
+	// Device fields: only an agent-only device takes what its agent
+	// reports (the agent is its only source). An agent never sets or
+	// changes a field of an MDM device (MDM stays the only writer; posture
+	// shows the agent's values next to MDM's), and never the serial number
+	// of any device (set once when the agent-only device is created).
+	if d.Status == core.DeviceStatusUnmanaged {
+		changed := false
+		set := func(dst *string, v string) {
+			if v != "" && *dst != v {
+				*dst = v
+				changed = true
+			}
 		}
-	}
-	unmanaged := d.Status == core.DeviceStatusUnmanaged
-	set(&d.DeviceName, a.Hostname, unmanaged)
-	if pending == nil {
-		set(&d.SerialNumber, a.SerialNumber, unmanaged)
-	}
-	set(&d.Model, a.Health.Model, unmanaged)
-	if inv.OS != nil {
-		set(&d.OSVersion, inv.OS.Version, unmanaged)
-	}
-	if changed {
-		d.UpdatedAt = now
-		if err := s.cfg.Store.UpdateDevice(ctx, d); err != nil && !errors.Is(err, core.ErrConflict) {
-			return nil, err
+		set(&d.DeviceName, a.Hostname)
+		set(&d.Model, a.Health.Model)
+		if inv.OS != nil {
+			set(&d.OSVersion, inv.OS.Version)
+		}
+		if changed {
+			d.UpdatedAt = now
+			if err := s.cfg.Store.UpdateDevice(ctx, d); err != nil && !errors.Is(err, core.ErrConflict) {
+				return nil, err
+			}
 		}
 	}
 	if err := s.cfg.Store.TouchAgent(ctx, a.ID, now); err != nil {
 		s.cfg.Log.Warn("agentapi: touch agent", "agent", a.ID, "err", err)
 	}
 	return &core.AgentInventoryResult{Accepted: true, SoftwareCount: len(snap.InstalledApps)}, nil
+}
+
+// pruneSnapshots keeps the newest core.AgentSnapshotsRetained agent
+// snapshots of a device (best effort).
+func (s *Service) pruneSnapshots(ctx context.Context, deviceID string) {
+	pr, ok := s.cfg.Store.(core.InventorySnapshotPruner)
+	if !ok {
+		return
+	}
+	if _, err := pr.PruneInventorySnapshots(ctx, deviceID, core.InventorySourceAgent, core.AgentSnapshotsRetained); err != nil {
+		s.cfg.Log.Warn("agentapi: prune agent inventory snapshots", "device", deviceID, "err", err)
+	}
 }
 
 // Get implements core.AgentService.
@@ -228,6 +243,12 @@ func (s *Service) Delete(ctx context.Context, id string) error {
 	if err != nil {
 		return err
 	}
+	return s.deleteLocked(ctx, a)
+}
+
+// deleteLocked revokes and deletes a, then its orphaned agent-only device.
+// Caller holds s.mu.
+func (s *Service) deleteLocked(ctx context.Context, a *core.Agent) error {
 	if err := s.revokeAgent(ctx, a); err != nil {
 		return err
 	}

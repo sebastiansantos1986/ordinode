@@ -10,8 +10,9 @@
     3. the CertEnroll COM classes the agent uses can be created;
     4. DPAPI (LocalMachine) protects and unprotects a value;
     5. the inventory collection returns a serial number, an OS version "10.0.<build>.<ubr>" and apps;
-    6. if the agent is installed: settings, scheduled task, and the client certificate in
-       Cert:\LocalMachine\My with a private key that is NOT exportable.
+    6. if the agent is installed: settings, scheduled task, data folder owner/ACL (SYSTEM, no
+       inheritance, not a reparse point), the server CA pin (rejects a certificate without serverAuth),
+       and the client certificate in Cert:\LocalMachine\My with a private key that is NOT exportable.
   -KeyTest additionally creates a throwaway non-exportable key + CSR in the machine key store with the
   agent's own New-AgentCsr, checks the CSR, and deletes the pending request and its key again.
   Nothing is sent to Ordinode.
@@ -88,6 +89,21 @@ if (Test-Path $SettingsPath) {
     $acl = Get-Acl $DataDirectory
     $others = $acl.Access | Where-Object { $_.IdentityReference.Translate([Security.Principal.SecurityIdentifier]).Value -notin @('S-1-5-18', 'S-1-5-32-544') }
     if ($others) { throw (($others | ForEach-Object { $_.IdentityReference }) -join ', ') }
+    if (-not (Get-Acl $DataDirectory).AreAccessRulesProtected) { throw 'inherits permissions from C:\ProgramData' }
+  }
+  Check 'data folder owned by SYSTEM, not a reparse point' {
+    if (Test-ReparsePoint $DataDirectory) { throw 'reparse point' }
+    $owner = (Get-Acl $DataDirectory).GetOwner([Security.Principal.SecurityIdentifier]).Value
+    if ($owner -ne 'S-1-5-18') { throw "owner $owner" }
+  }
+  if ($script:Settings.pin_server_ca) {
+    Check 'server CA pin rejects a certificate without serverAuth' {
+      Enable-ServerCAPinning
+      $client = Get-AgentCertificate
+      if (-not $client) { return 'skipped: no client certificate yet' }
+      if ([OrdinodeTrust]::IsPinnedServerCertificate($client)) { throw 'the agent client certificate was accepted as a server certificate' }
+      'client certificate rejected'
+    }
   }
   if ($script:Settings.cert_thumbprint) {
     Check 'client certificate with private key' {

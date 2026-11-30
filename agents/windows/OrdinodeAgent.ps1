@@ -20,7 +20,15 @@
   Secrets:   C:\ProgramData\Ordinode\secrets.bin  (enrollment token until first enrollment, DPAPI-encrypted)
   Key/cert:  Cert:\LocalMachine\My, subject CN=ordinode-agent:<agent id>, private key not exportable
   Log:       C:\ProgramData\Ordinode\agent.log
-  The folder is readable only by SYSTEM and Administrators.
+  Server CA: C:\ProgramData\Ordinode\server-ca.cer (optional pin, written ONLY by the installer)
+  The folder is owned by SYSTEM, does not inherit permissions, and only SYSTEM and Administrators
+  have access (Install-OrdinodeAgent.ps1 recreates it if anyone else owns it). The agent refuses to
+  run if the folder is a reparse point or owned by anyone else.
+
+  Server trust: by default the Windows certificate store validates the server. With the optional CA
+  pin (installer -ServerCACertificate) the server certificate must chain to that CA, carry the
+  serverAuth EKU and match the host of the configured server URL; the pin is never taken from the
+  network and changing it requires reinstalling.
 
   STATUS: written for Windows PowerShell 5.1 (Windows 10 22H2 / Windows 11) but NOT yet run on a
   real Windows machine. Run Test-OrdinodeAgent.ps1 on a test PC before release.
@@ -43,12 +51,44 @@ $LogPath = Join-Path $DataDirectory 'agent.log'
 $CaPath = Join-Path $DataDirectory 'server-ca.cer'
 $AgentApi = '/agent/v1'
 
+$TrustedOwnerSids = @('S-1-5-18', 'S-1-5-32-544')   # SYSTEM, BUILTIN\Administrators
+
+# True when $Path is a reparse point (junction, symbolic link, mount point). Reads the attributes of
+# the link itself, never of its target.
+function Test-ReparsePoint([string]$Path) {
+  try { return ([int]([IO.File]::GetAttributes($Path) -band [IO.FileAttributes]::ReparsePoint)) -ne 0 } catch { return $false }
+}
+
+# Deletes a reparse point itself (never its target, never recursively).
+function Remove-ReparsePoint([string]$Path) {
+  if (([int]([IO.File]::GetAttributes($Path) -band [IO.FileAttributes]::Directory)) -ne 0) { [IO.Directory]::Delete($Path, $false) }
+  else { [IO.File]::Delete($Path) }
+}
+
+# Log rotation and writes never follow a junction or symbolic link planted in place of agent.log
+# or agent.log.old: such a link is deleted (the link only) before the file is touched.
 function Write-AgentLog([string]$Message) {
   try {
-    if ((Test-Path $LogPath) -and (Get-Item $LogPath).Length -gt 1MB) { Move-Item $LogPath "$LogPath.old" -Force }
-    Add-Content -Path $LogPath -Value ("{0}  {1}" -f (Get-Date).ToString('s'), $Message)
+    if (Test-ReparsePoint $DataDirectory) { throw 'data folder is a reparse point' }
+    $old = "$LogPath.old"
+    foreach ($path in $LogPath, $old) { if (Test-ReparsePoint $path) { Remove-ReparsePoint $path } }
+    if ([IO.File]::Exists($LogPath) -and (New-Object IO.FileInfo $LogPath).Length -gt 1MB) {
+      if ([IO.File]::Exists($old)) { [IO.File]::Delete($old) }
+      [IO.File]::Move($LogPath, $old)
+    }
+    [IO.File]::AppendAllText($LogPath, ("{0}  {1}`r`n" -f (Get-Date).ToString('s'), $Message), (New-Object Text.UTF8Encoding $false))
   } catch { }
   Write-Verbose $Message
+}
+
+# Throws unless the data folder is a real directory (not a reparse point) owned by SYSTEM or
+# Administrators. Install-OrdinodeAgent.ps1 creates it that way; a folder pre-created by a standard
+# user is never trusted.
+function Assert-AgentDataDirectory {
+  if (-not [IO.Directory]::Exists($DataDirectory)) { throw "Ordinode Agent is not installed: $DataDirectory is missing. Run Install-OrdinodeAgent.ps1." }
+  if (Test-ReparsePoint $DataDirectory) { throw "$DataDirectory is a reparse point. Reinstall the agent." }
+  $owner = (Get-Acl -LiteralPath $DataDirectory).GetOwner([Security.Principal.SecurityIdentifier]).Value
+  if ($owner -notin $TrustedOwnerSids) { throw "$DataDirectory is owned by $owner, not SYSTEM or Administrators. Reinstall the agent." }
 }
 
 # ---------- settings and secrets ----------
@@ -152,39 +192,93 @@ function Get-AgentCertificate {
   return Get-ChildItem Cert:\LocalMachine\My | Where-Object { $_.Thumbprint -eq $thumb -and $_.HasPrivateKey } | Select-Object -First 1
 }
 
-# Optional: trust a server certificate issued by Ordinode's own CA (tls_auto) without adding that CA
-# to the machine's root store. The CA file comes from Install-OrdinodeAgent.ps1 -ServerCACertificate
-# (or from the enrollment response, when settings.pin_server_ca is true). A static C# callback is used
-# because PowerShell script blocks cannot run on the .NET I/O threads that validate certificates.
-function Enable-ServerCAPinning([string]$CaPath) {
-  if (-not $CaPath -or -not (Test-Path $CaPath)) { return }
+# Optional CA pin for a server certificate issued by Ordinode's own CA (MDM_TLS_AUTO), without adding
+# that CA to the machine's root store. The CA file is written ONLY by Install-OrdinodeAgent.ps1
+# (-ServerCACertificate, which also sets settings.pin_server_ca); it is never taken from a network
+# response, and changing it requires reinstalling. When the pin is configured, a connection to the
+# configured server is accepted only if:
+#   - .NET reports no name mismatch (the certificate matches the host of the configured URL), and the
+#     request really goes to that host (redirects to another host are not pinned and get the default
+#     Windows validation);
+#   - the leaf carries the serverAuth EKU (Ordinode device and agent certificates never do);
+#   - the chain, built with the serverAuth application policy, ends at exactly the pinned CA.
+# This applies even when Windows itself trusts the certificate (strict pin). A static C# callback is
+# used because PowerShell script blocks cannot run on the .NET I/O threads that validate certificates.
+function Enable-ServerCAPinning {
+  if (-not $script:Settings.pin_server_ca) {
+    if (Test-Path -LiteralPath $CaPath) { Write-AgentLog 'Ignoring server-ca.cer: CA pinning was not configured at install time' }
+    return
+  }
+  if (-not (Test-Path -LiteralPath $CaPath) -or (Test-ReparsePoint $CaPath)) {
+    throw 'Server CA pinning is configured but server-ca.cer is missing. Reinstall the agent with -ServerCACertificate.'
+  }
   if (-not ('OrdinodeTrust' -as [type])) {
     Add-Type -TypeDefinition @'
+using System;
 using System.Net;
 using System.Net.Security;
+using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 public static class OrdinodeTrust {
+  const string ServerAuthOid = "1.3.6.1.5.5.7.3.1";
   static X509Certificate2 ca;
-  public static void Pin(string path) {
-    ca = new X509Certificate2(path);
+  static string host;
+
+  public static void Pin(string caPath, string serverHost) {
+    if (String.IsNullOrEmpty(serverHost)) throw new ArgumentException("serverHost");
+    ca = new X509Certificate2(caPath);
+    host = serverHost;
     ServicePointManager.ServerCertificateValidationCallback = Validate;
   }
-  static bool Validate(object sender, X509Certificate cert, X509Chain chain, SslPolicyErrors errors) {
-    if (errors == SslPolicyErrors.None) return true;
-    // Name mismatch or no certificate: never accepted.
-    if ((errors & ~SslPolicyErrors.RemoteCertificateChainErrors) != 0 || cert == null) return false;
+
+  public static bool Validate(object sender, X509Certificate cert, X509Chain chain, SslPolicyErrors errors) {
+    HttpWebRequest request = sender as HttpWebRequest;
+    bool pinnedHost = request != null && request.Address != null &&
+      String.Equals(request.Address.Host, host, StringComparison.OrdinalIgnoreCase);
+    // Anything else than the configured server: default Windows validation.
+    if (!pinnedHost) return errors == SslPolicyErrors.None;
+    if (cert == null) return false;
+    // The host name check is .NET's own (SAN dNSName / IP, against request.Address.Host).
+    if ((errors & (SslPolicyErrors.RemoteCertificateNameMismatch | SslPolicyErrors.RemoteCertificateNotAvailable)) != 0) return false;
+    return IsPinnedServerCertificate(new X509Certificate2(cert));
+  }
+
+  // serverAuth EKU + chain to exactly the pinned CA. Public for Test-OrdinodeAgent.ps1.
+  public static bool IsPinnedServerCertificate(X509Certificate2 leaf) {
+    if (ca == null || leaf == null || !HasServerAuth(leaf)) return false;
     X509Chain c = new X509Chain();
     c.ChainPolicy.RevocationMode = X509RevocationMode.NoCheck;
     c.ChainPolicy.VerificationFlags = X509VerificationFlags.AllowUnknownCertificateAuthority;
+    c.ChainPolicy.ApplicationPolicy.Add(new Oid(ServerAuthOid));
     c.ChainPolicy.ExtraStore.Add(ca);
-    if (!c.Build(new X509Certificate2(cert))) return false;
+    if (!c.Build(leaf)) return false;
+    if (c.ChainElements.Count < 2) return false;
     X509Certificate2 root = c.ChainElements[c.ChainElements.Count - 1].Certificate;
-    return root.Thumbprint == ca.Thumbprint;
+    return SameBytes(root.RawData, ca.RawData);
+  }
+
+  static bool HasServerAuth(X509Certificate2 leaf) {
+    foreach (X509Extension ext in leaf.Extensions) {
+      X509EnhancedKeyUsageExtension eku = ext as X509EnhancedKeyUsageExtension;
+      if (eku == null) continue;
+      foreach (Oid oid in eku.EnhancedKeyUsages) {
+        if (oid.Value == ServerAuthOid) return true;
+      }
+      return false;
+    }
+    // No EKU extension at all: not an Ordinode server certificate.
+    return false;
+  }
+
+  static bool SameBytes(byte[] a, byte[] b) {
+    if (a == null || b == null || a.Length != b.Length) return false;
+    for (int i = 0; i < a.Length; i++) { if (a[i] != b[i]) return false; }
+    return true;
   }
 }
 '@
   }
-  [OrdinodeTrust]::Pin($CaPath)
+  [OrdinodeTrust]::Pin($CaPath, ([Uri]$script:Settings.server_url).Host)
 }
 
 # ---------- inventory (read-only) ----------
@@ -331,9 +425,7 @@ function Register-OrdinodeAgent($Snapshot, $Secrets) {
   $script:Settings.cert_thumbprint = Install-AgentCertificate $response.certificate $identity
   $script:Settings.agent_id = $response.agent.id
   $script:Settings.device_id = $response.device_id
-  if ($script:Settings.pin_server_ca -and $response.ca_certificates) {
-    [IO.File]::WriteAllBytes($CaPath, [Convert]::FromBase64String(@($response.ca_certificates)[0]))
-  }
+  # $response.ca_certificates is deliberately ignored: the pinned CA is set only at install time.
   Save-AgentSettings $script:Settings
   if ($old -and $old -ne $script:Settings.cert_thumbprint) { Remove-AgentCertificate $old }
   # Enrollment tokens and tickets are single-use and short-lived: forget it once it worked.
@@ -384,6 +476,7 @@ function Send-OrdinodeReport($Snapshot) {
 
 function Invoke-OrdinodeCycle {
   [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+  Assert-AgentDataDirectory
   $script:Settings = Read-AgentSettings
   foreach ($name in 'agent_id', 'device_id', 'cert_thumbprint', 'unauthorized_at', 'force_enroll', 'pin_server_ca', 'allow_http') {
     if (-not ($script:Settings.PSObject.Properties.Name -contains $name)) { $script:Settings | Add-Member -NotePropertyName $name -NotePropertyValue $null }
@@ -391,7 +484,7 @@ function Invoke-OrdinodeCycle {
   if ($script:Settings.server_url -notmatch '^https://' -and $script:Settings.server_url -notmatch '^http://(localhost|127\.0\.0\.1)(:|/|$)' -and -not $script:Settings.allow_http) {
     throw 'The server URL must use https.'
   }
-  Enable-ServerCAPinning $CaPath
+  Enable-ServerCAPinning
   $secrets = Read-AgentSecrets
   # After a 401 without a token to enroll again with, back off for an hour (never loop).
   if ($script:Settings.unauthorized_at -and -not $secrets.enrollment_token) {

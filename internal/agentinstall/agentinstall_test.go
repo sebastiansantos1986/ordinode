@@ -166,13 +166,30 @@ func TestApplePayloadInstallAgentConfig(t *testing.T) {
 	for name, r := range map[string]core.AgentInstallRequest{
 		"no server":    {ServerURL: "", EnrollmentSecret: testSecret},
 		"http server":  {ServerURL: "http://mdm.example.com", EnrollmentSecret: testSecret},
-		"no secret":    {ServerURL: testServer},
 		"bad secret":   {ServerURL: testServer, EnrollmentSecret: `abcdefghijklmnop" X=<&>`},
 		"short secret": {ServerURL: testServer, EnrollmentSecret: "abc"},
 	} {
 		if _, err := ApplePayload("C", core.CommandInstallAgentConfig, r); !errors.Is(err, core.ErrInvalid) {
 			t.Errorf("%s: %v", name, err)
 		}
+	}
+	// Without a secret: the scrubbed profile (same identifier, replaces the
+	// installed one) keeps the server URL and drops EnrollmentToken.
+	sb, err := ApplePayload("CMD-3", core.CommandInstallAgentConfig, core.AgentInstallRequest{ServerURL: testServer})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, scmd := decode(t, sb)
+	var stop map[string]any
+	if err := plist.Unmarshal(scmd["Payload"].([]byte), &stop); err != nil {
+		t.Fatal(err)
+	}
+	sset := stop["PayloadContent"].([]any)[0].(map[string]any)["PayloadContent"].(map[string]any)[AgentPreferenceDomain].(map[string]any)["Forced"].([]any)[0].(map[string]any)["mcx_preference_settings"].(map[string]any)
+	if _, has := sset["EnrollmentToken"]; has || sset["ServerURL"] != testServer || stop["PayloadIdentifier"] != top["PayloadIdentifier"] {
+		t.Fatalf("scrubbed profile = %v / %v", stop, sset)
+	}
+	if strings.Contains(string(scmd["Payload"].([]byte)), "ticket:") {
+		t.Fatal("scrubbed profile carries a ticket")
 	}
 }
 

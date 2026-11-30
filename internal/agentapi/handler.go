@@ -47,13 +47,28 @@ const (
 	EnrollPerTokenPerMinute = 10
 )
 
+// Per-agent rate limits of the authenticated calls: AgentCallsPerMinute
+// over all of them (fixed one-minute window), and for POST inventory a
+// token bucket of InventoryBurst uploads refilled with InventoryPerMinute
+// (the policy's shortest inventory interval is MinInventoryIntervalSeconds;
+// the burst covers the upload at agent start and a retry). Excess calls
+// answer 429 with Retry-After.
+const (
+	AgentCallsPerMinute = 60
+	InventoryPerMinute  = 1
+	InventoryBurst      = 3
+)
+
 // Handler serves the agent API.
 type Handler struct {
 	cfg      HandlerConfig
 	verifier templateVerifier
 	ipLimit  *limiter
 	tokLimit *limiter
-	now      func() time.Time
+	// callLimit / invLimit: per agent ID.
+	callLimit *limiter
+	invLimit  *bucket
+	now       func() time.Time
 }
 
 var _ http.Handler = (*Handler)(nil)
@@ -75,7 +90,8 @@ func NewHandler(cfg HandlerConfig) (*Handler, error) {
 		cfg.Log = slog.Default()
 	}
 	return &Handler{cfg: cfg, verifier: tv, ipLimit: newLimiter(EnrollPerIPPerMinute, time.Minute),
-		tokLimit: newLimiter(EnrollPerTokenPerMinute, time.Minute), now: time.Now}, nil
+		tokLimit: newLimiter(EnrollPerTokenPerMinute, time.Minute), callLimit: newLimiter(AgentCallsPerMinute, time.Minute),
+		invLimit: newBucket(InventoryBurst, time.Minute/InventoryPerMinute), now: time.Now}, nil
 }
 
 // Register mounts the handler on core.PathAgentPrefix (method-less
@@ -108,6 +124,12 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	agent, ok := h.authenticate(w, r)
 	if !ok {
+		return
+	}
+	if !h.callLimit.allow(agent.ID, h.now()) || (path == core.PathAgentInventory &&
+		!h.invLimit.allow(agent.ID, h.now())) {
+		w.Header().Set("Retry-After", "60")
+		writeError(w, http.StatusTooManyRequests, "rate_limited", "too many requests")
 		return
 	}
 	ctx := core.WithActor(r.Context(), agentActor(agent.ID))
@@ -447,6 +469,11 @@ func readJSON(w http.ResponseWriter, r *http.Request, v any) error {
 	if len(raw) == 0 || raw[0] != '{' {
 		return fmt.Errorf("%w: expected a JSON object", errMalformed)
 	}
+	// Bound what decoding may allocate before decoding: element counts
+	// and string lengths (an 8 MiB body of "{}," is 2.8 million elements).
+	if err := checkJSONBounds(raw, core.MaxAgentRequestArrayItems, core.MaxAgentJSONStringBytes); err != nil {
+		return err
+	}
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	if err := dec.Decode(v); err != nil {
 		var te *json.UnmarshalTypeError
@@ -460,6 +487,77 @@ func readJSON(w http.ResponseWriter, r *http.Request, v any) error {
 	}
 	if _, err := dec.Token(); err != io.EOF {
 		return errTrailingData
+	}
+	return nil
+}
+
+// maxJSONDepth bounds the nesting of an agent request body.
+const maxJSONDepth = 32
+
+// checkJSONBounds scans a JSON text without allocating and refuses it
+// (errTooLarge) when an array has more than maxItems elements or a string
+// is longer than maxString bytes (raw), and (errMalformed) when it nests
+// deeper than maxJSONDepth. Syntax errors are left to the decoder.
+func checkJSONBounds(raw []byte, maxItems, maxString int) error {
+	type level struct {
+		array bool
+		n     int
+		value bool // the current array element has started
+	}
+	var stack [maxJSONDepth + 1]level
+	depth := 0
+	startValue := func() error {
+		if depth == 0 {
+			return nil
+		}
+		l := &stack[depth-1]
+		if l.array && !l.value {
+			l.value = true
+			l.n++
+			if l.n > maxItems {
+				return fmt.Errorf("%w: more than %d elements in an array", errTooLarge, maxItems)
+			}
+		}
+		return nil
+	}
+	for i := 0; i < len(raw); i++ {
+		switch c := raw[i]; c {
+		case ' ', '\t', '\r', '\n', ':':
+		case ',':
+			if depth > 0 {
+				stack[depth-1].value = false
+			}
+		case '[', '{':
+			if err := startValue(); err != nil {
+				return err
+			}
+			if depth == maxJSONDepth {
+				return fmt.Errorf("%w: nested too deeply", errMalformed)
+			}
+			stack[depth] = level{array: c == '['}
+			depth++
+		case ']', '}':
+			if depth > 0 {
+				depth--
+			}
+		case '"':
+			if err := startValue(); err != nil {
+				return err
+			}
+			start := i
+			for i++; i < len(raw) && raw[i] != '"'; i++ {
+				if raw[i] == '\\' {
+					i++
+				}
+			}
+			if i-start-1 > maxString {
+				return fmt.Errorf("%w: a string is longer than %d bytes", errTooLarge, maxString)
+			}
+		default:
+			if err := startValue(); err != nil {
+				return err
+			}
+		}
 	}
 	return nil
 }
@@ -535,5 +633,50 @@ func (l *limiter) allow(key string, now time.Time) bool {
 		return false
 	}
 	w.n++
+	return true
+}
+
+// bucket is a per-key token bucket: capacity tokens, one more every refill.
+type bucket struct {
+	mu       sync.Mutex
+	capacity float64
+	refill   time.Duration
+	keys     map[string]*tokens
+	swept    time.Time
+}
+
+type tokens struct {
+	n    float64
+	last time.Time
+}
+
+func newBucket(capacity int, refill time.Duration) *bucket {
+	return &bucket{capacity: float64(capacity), refill: refill, keys: map[string]*tokens{}}
+}
+
+func (b *bucket) allow(key string, now time.Time) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	full := time.Duration(b.capacity) * b.refill
+	if now.Sub(b.swept) > full {
+		for k, t := range b.keys {
+			if now.Sub(t.last) >= full {
+				delete(b.keys, k) // refilled completely: same as absent
+			}
+		}
+		b.swept = now
+	}
+	t := b.keys[key]
+	if t == nil {
+		t = &tokens{n: b.capacity, last: now}
+		b.keys[key] = t
+	} else if el := now.Sub(t.last); el > 0 {
+		t.n = min(b.capacity, t.n+float64(el)/float64(b.refill))
+		t.last = now
+	}
+	if t.n < 1 {
+		return false
+	}
+	t.n--
 	return true
 }

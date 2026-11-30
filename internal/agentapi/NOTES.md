@@ -63,30 +63,34 @@ certificates.
    for `SetDeploymentSettings` is duplicated in `deploy.go`
    (`validatePackage`); the builders validate again at Enqueue.
 
-## Token redaction: install tickets
+## Token redaction: install tickets (security review fixes)
 
-Command payloads are stored verbatim and the admin API shows
-`apple_payload` / `windows_ops` to viewers, and the agent needs *some*
-credential delivered through MDM. The choice is "a separate exchange keyed by
-a nonce", done inside the enroll call:
-
-- The payload carries a ticket. The store keeps only its SHA-256.
-- Enroll accepts a ticket only after the device ACKNOWLEDGED the
-  `InstallAgent` command through MDM (else 409 retry). So reading the
-  payload is not enough while the package has not been installed.
-- On redemption, the server creates a device-bound, single-use, 15-minute
-  token, consumes it at once, and links the agent to that device.
-- Tickets are single-use. A second presentation means the ticket leaked.
-  The server cannot tell the genuine agent from the copy, so it burns the
-  ticket, revokes the token and the agent enrolled with it, and audits
-  `agent.enroll_failed` (`reason=install_ticket_replayed`). The admin
-  redeploys. A redeploy supersedes the device's unredeemed tickets; a
-  failed or canceled install command invalidates its ticket.
-- Residual risk: a viewer who copies the ticket can race the real agent in
-  the short window between the device's acknowledgement and the agent's
-  first enroll. That race is always detected (one of the two redemptions is
-  a replay) and undone. Hiding payloads from viewers entirely is still
-  listed as *later* in `docs/merge-patchops.md`.
+- Stored install commands carry only `core.AgentInstallSecretPlaceholder`.
+  The ticket is rendered at delivery (`RenderCommandForDelivery`, a
+  `core.CommandDeliveryRenderer` that core calls from `NextForDevice` /
+  `PendingForDevice` outside the device lock; wired through
+  `server.lateHook`). Every delivery gets a fresh ticket; the store keeps
+  only hashes (`installTicket.Hashes`, max 8). GET /commands, the deploy
+  response and the audit log never show a ticket (the API also redacts
+  legacy commands; core redacts `ticket:` values in audit details).
+- Possession of a ticket therefore proves receipt over the device's MDM
+  channel. Binding the agent CSR key to a device-attested key is not
+  feasible (MDM identity key is not reachable by the agent; neither MDM
+  protocol attests arbitrary keys).
+- Enroll still requires the ACK of the install command (409 before).
+- Replay burns the ticket and purges the first agent: certificate revoked,
+  its inventory snapshots deleted, its row deleted. The agent it replaced
+  is not restored (its certificate is already revoked); redeploy.
+- After a macOS ticket enrollment, the config profile is queued again
+  without `EnrollmentToken` (`agent.config_scrub_queued`).
+- Agents never write MDM device fields; agent-only devices take hostname,
+  model and OS version, never a serial change.
+- Bodies: `checkJSONBounds` refuses arrays > 20000 elements, strings >
+  64 KiB and nesting > 32 before decoding (413). Per agent: 60 calls/min,
+  inventory token bucket (burst 3, 1/min). Agent snapshots: newest 10 per
+  device (`core.InventorySnapshotPruner`, memory + postgres stores).
+- Notification actions: one per notification and agent (repeats answer
+  the recorded one, 200). `RejectLink` runs under `s.mu`.
 
 ## Other behaviour choices
 

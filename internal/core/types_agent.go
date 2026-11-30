@@ -1,13 +1,18 @@
 package core
 
-import "time"
+import (
+	"context"
+	"regexp"
+	"strings"
+	"time"
+)
 
 // ---------------------------------------------------------------------------
 // Ordinode Agent (ported from PatchOps' agent loop; see docs/merge-patchops.md)
 //
 // The agent is a second, optional management channel next to MDM. It runs
 // on the device (agents/windows: PowerShell + scheduled task as SYSTEM;
-// agents/macos: SwiftUI LaunchAgent), enrolls ONCE with a short-lived
+// agents/macos: root LaunchDaemon ordinode-agentd), enrolls ONCE with a short-lived
 // AgentEnrollmentToken plus a PKCS#10 CSR, receives a client certificate
 // issued by Ordinode's CA (template CertTemplateAgentIdentity), and then
 // authenticates every call under PathAgentPrefix with that certificate
@@ -203,6 +208,15 @@ const (
 	MaxAgentVersionLen   = 80  // app versions
 	MaxAgentShortLen     = 40  // OS version/build, timestamps, agent version
 	MaxAgentRequestBytes = 8 << 20
+	// MaxAgentRequestArrayItems bounds every JSON array of an agent request
+	// body before it is decoded (an 8 MiB body of "{}," would otherwise
+	// decode to millions of elements); MaxAgentSoftwareItems is the bound
+	// of AgentInventory.Software. Longer requests are refused (413).
+	MaxAgentRequestArrayItems = 20000
+	MaxAgentSoftwareItems     = 20000
+	// MaxAgentJSONStringBytes bounds every JSON string of an agent request
+	// (raw, before unescaping; a CSR is about 22 KB of base64).
+	MaxAgentJSONStringBytes = 64 << 10
 )
 
 // AgentEnrollRequest is the body of POST PathAgentEnroll. It is the only
@@ -382,11 +396,59 @@ const (
 )
 
 // AgentInstallRequest is CommandRequest.AgentInstall for the two command
-// types above. EnrollmentSecret is a device-bound, single-use
-// AgentEnrollmentToken secret created by AgentDeployer.Deploy (it ends up in
-// the stored command payload; see the risk note in docs/merge-patchops.md).
+// types above. EnrollmentSecret is what the agent sends as its enrollment
+// token. AgentDeployer.Deploy stores the commands with
+// AgentInstallSecretPlaceholder only; the real, per-delivery install ticket
+// is put in by a CommandDeliveryRenderer when the command is handed to the
+// device, so it never appears in a stored command, the admin API or the
+// audit log.
 type AgentInstallRequest struct {
 	Package          AgentPackage `json:"package"`
 	ServerURL        string       `json:"server_url"`
 	EnrollmentSecret string       `json:"enrollment_secret"`
+}
+
+// AgentInstallSecretPlaceholder is the EnrollmentSecret of stored agent
+// install commands. It is a syntactically valid ticket that is never
+// accepted by the agent service.
+const AgentInstallSecretPlaceholder = "ticket:issued-at-delivery"
+
+// CommandDeliveryRenderer fills in secrets that must not be stored in a
+// command. CommandService.NextForDevice / PendingForDevice call it (without
+// holding any lock) for every command they hand to a device; when it
+// returns a request, the command is rebuilt with it by the platform's
+// PlatformCommands.BuildCommand for this one delivery. The rebuilt payload
+// is never stored. nil, nil: deliver the command as stored. An
+// EnrollmentHook that also implements this interface is used as renderer.
+type CommandDeliveryRenderer interface {
+	RenderCommandForDelivery(ctx context.Context, cmd *Command) (*CommandRequest, error)
+}
+
+// InventorySnapshotPruner is implemented by stores that can delete
+// inventory snapshots (agent snapshot retention, purge of the data of a
+// replayed install ticket). Optional: callers type-assert the Store.
+type InventorySnapshotPruner interface {
+	// DeleteInventorySnapshots deletes the listed snapshots of deviceID;
+	// unknown IDs are ignored.
+	DeleteInventorySnapshots(ctx context.Context, deviceID string, ids []string) error
+	// PruneInventorySnapshots keeps the keep newest (CollectedAt, then ID
+	// as ListInventorySnapshots orders) snapshots of deviceID with the given
+	// source and deletes the others. Returns the number deleted.
+	PruneInventorySnapshots(ctx context.Context, deviceID string, source CommandType, keep int) (int, error)
+}
+
+// AgentSnapshotsRetained is the number of agent inventory snapshots kept
+// per device (InventorySnapshotPruner).
+const AgentSnapshotsRetained = 10
+
+var installTicketRe = regexp.MustCompile(`ticket:[A-Za-z0-9_\-.]+`)
+
+// RedactInstallTickets replaces every install ticket ("ticket:<secret>") in
+// s with "ticket:REDACTED". Used on audit details and command payloads
+// shown by the admin API.
+func RedactInstallTickets(s string) string {
+	if !strings.Contains(s, "ticket:") {
+		return s
+	}
+	return installTicketRe.ReplaceAllString(s, "ticket:REDACTED")
 }

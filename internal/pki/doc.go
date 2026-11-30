@@ -13,7 +13,18 @@
 //	CertTemplateWindowsDevice:  subject CN = IssueOptions.CommonName (required; no CSR subject/SANs);
 //	                            KeyUsage DigitalSignature|KeyEncipherment; ExtKeyUsage ClientAuth;
 //	                            validity Config.DeviceValidity
-//	CertTemplateTLSServer:      CN = hosts[0], SANs = hosts (IP or DNS); ExtKeyUsage ServerAuth; 825 days max
+//	CertTemplateTLSServer:      CN = hosts[0], SANs = hosts (IP or DNS); ExtKeyUsage ServerAuth; 825 days max.
+//	                            Issued ONLY by IssueTLSServer (MDM_TLS_AUTO); IssueFromCSR refuses it.
+//	CertTemplateAgentIdentity:  subject CN = IssueOptions.CommonName ("ordinode-agent:<id>", required);
+//	                            ExtKeyUsage ClientAuth; validity core.AgentCertValidity
+//
+// Server-certificate guard: only CertTemplateTLSServer may carry serverAuth
+// (or anyExtendedKeyUsage) or DNS/IP SANs (checked in sign for every
+// certificate). Client identity templates (apple-identity, windows-device,
+// agent-identity) also refuse a CN with a dot, a wildcard or an IP address,
+// so no device or agent certificate can pass for a host name with clients
+// that fall back to the subject CN.
+//
 //	CertTemplateProfileSigning: KeyUsage DigitalSignature; ExtKeyUsage CodeSigning|EmailProtection;
 //	                            used only if the server signs .mobileconfig files with a dedicated cert
 //

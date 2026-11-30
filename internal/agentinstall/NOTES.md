@@ -21,6 +21,9 @@
 - macOS `InstallAgent`: `InstallEnterpriseApplication` with an inline
   `Manifest`; the whole package is one SHA-256 chunk (`sha256-size` = file
   size, `sha256s` = [digest]). It never carries the secret.
+- macOS `InstallAgentConfig` without `EnrollmentSecret` builds the same
+  profile without `EnrollmentToken`; agentapi queues it after the agent
+  enrolled so the Mac stops carrying the ticket.
 - macOS `InstallAgentConfig`: `InstallProfile` of an unsigned, device-scope
   profile (`PayloadScope System`) with one
   `com.apple.ManagedClient.preferences` payload forcing `ServerURL` and

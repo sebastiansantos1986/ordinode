@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"strings"
 	"testing"
 
@@ -280,7 +281,9 @@ func TestAgentTokenCreatedCommands(t *testing.T) {
 	if !strings.Contains(got.WindowsCommand, "-ServerUrl '"+serverURL+"'") || !strings.Contains(got.WindowsCommand, "-EnrollmentToken 's3cr''et'") {
 		t.Fatalf("windows command %q", got.WindowsCommand)
 	}
-	if !strings.Contains(got.MacOSCommand, "ORDINODE_SERVER_URL='"+serverURL+"'") || !strings.Contains(got.MacOSCommand, `ORDINODE_ENROLLMENT_TOKEN='s3cr'\''et'`) {
+	// Mac: root LaunchDaemon installer with sudo; the token is typed at its
+	// prompt, never on the command line (shell history, ps).
+	if got.MacOSCommand != "sudo ORDINODE_SERVER_URL='"+serverURL+"' sh install-on-mac.sh" || strings.Contains(got.MacOSCommand, "s3cr") {
 		t.Fatalf("mac command %q", got.MacOSCommand)
 	}
 	wantError(t, h.do("POST", "/api/v1/agent-tokens", `{"platform":"linux"}`), 400, "bad_request")
@@ -473,4 +476,19 @@ func TestPendingAgentLinks(t *testing.T) {
 	vt := h.login("viewer1", userPassword)
 	wantError(t, h.do("GET", "/api/v1/agents/pending-links", nil, noAuth(), browser(vt)), 403, "forbidden")
 	wantError(t, h.do("DELETE", "/api/v1/agents/a1/pending-link", nil, noAuth(), browser(vt)), 403, "forbidden")
+}
+
+// Review F2-1: over-long posture queries are rejected with 400 before they
+// reach the service (the parser was quadratic in whitespace).
+func TestPostureQueryLengthLimit(t *testing.T) {
+	h := newHarness(t)
+	f := withFleet(h)
+	long := url.QueryEscape("e/ Device f/ Name = a" + strings.Repeat(" ", 4000))
+	wantError(t, h.do("GET", "/api/v1/posture/query?q="+long, nil), 400, "bad_request")
+	wantError(t, h.do("GET", "/api/v1/posture/query/parse?q="+long, nil), 400, "bad_request")
+	if len(f.posture.calls) != 0 {
+		t.Fatalf("service called: %v", f.posture.calls)
+	}
+	ok := url.QueryEscape("e/ Device f/ Name = " + strings.Repeat("é", 3980))
+	wantStatus(t, h.do("GET", "/api/v1/posture/query/parse?q="+ok, nil), 200)
 }

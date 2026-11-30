@@ -401,6 +401,10 @@ type FleetDevice struct {
 	ReportedKBs          []string                       `json:"reported_kbs,omitempty"`
 	ReportedKBsAt        *time.Time                     `json:"reported_kbs_at,omitempty"`
 	Raw                  map[SourceKind]json.RawMessage `json:"raw,omitempty"` // redacted; only in GET /posture/devices/{id}
+	// Conflicts lists fields where the Ordinode Agent reports something
+	// else than the device's other sources. On an MDM-managed device the
+	// agent never overrides MDM's OS and app data; its value is shown here.
+	Conflicts []SourceConflict `json:"conflicts,omitempty"`
 
 	// Evaluation.
 	OSStatus       string         `json:"os_status"` // current | update_available | older_release | below_minimum | unsupported | unknown
@@ -412,6 +416,15 @@ type FleetDevice struct {
 	VulnSummary    *VulnSummary   `json:"vuln_summary,omitempty"`
 	RiskScore      int            `json:"risk_score"`
 	RiskLevel      string         `json:"risk_level"` // critical | high | medium | low | healthy
+}
+
+// SourceConflict is one field whose value differs between sources of a
+// FleetDevice. Values maps each disagreeing source to its value; Used is
+// the source whose value the device shows.
+type SourceConflict struct {
+	Field  string                `json:"field"` // "os_version" | "encrypted" | "apps" | "hostname" | "serial_number"
+	Used   SourceKind            `json:"used"`
+	Values map[SourceKind]string `json:"values"`
 }
 
 // FleetDeviceSummary is the list form of FleetDevice (PatchOps

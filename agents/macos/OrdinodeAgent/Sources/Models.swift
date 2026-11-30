@@ -150,10 +150,11 @@ struct RemoteAgentPolicy: Codable {
 }
 
 /// Agent settings. serverURL is the Ordinode base URL (the agent appends /agent/v1). On MDM-managed Macs
-/// it comes from the com.ordinode.agent managed preferences (ServerURL, EnrollmentToken) installed by
-/// the InstallAgentConfig command; otherwise from install-on-mac.sh. The enrollment token lives in the
-/// Keychain until the first enrollment and is deleted afterwards; there is no agent token any more
-/// (the client certificate is the credential).
+/// it comes from the device-level com.ordinode.agent managed preferences (ServerURL, EnrollmentToken)
+/// installed by the InstallAgentConfig command; otherwise from install-on-mac.sh. The enrollment token
+/// lives in a root-only file (/Library/Application Support/Ordinode/enrollment-token) or the managed
+/// preferences until the first enrollment and is removed from both afterwards; it is never written to
+/// settings.json. There is no agent token any more (the client certificate is the credential).
 struct AgentSettings: Codable {
     var serverURL = ""
     var enrollmentToken = ""

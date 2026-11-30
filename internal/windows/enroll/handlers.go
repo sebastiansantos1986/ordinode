@@ -6,6 +6,7 @@ import (
 	"crypto/x509"
 	"encoding/base64"
 	"errors"
+	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
@@ -336,6 +337,13 @@ func (s *Server) enroll(r *http.Request, env *envelope) (string, *soapFault) {
 	if deviceID == "" {
 		return "", newFault(faultMessageFormat, "AdditionalContext DeviceID missing.", errMessageFormat)
 	}
+	// The DeviceID becomes the certificate subject CN=<DeviceID> (and the
+	// SSLCLIENTCERTSEARCHCRITERIA): only the formats Windows sends are
+	// accepted, so a client can never ask for CN=mdm.example.com.
+	if !validDeviceID(deviceID) {
+		return "", newFault(faultMessageFormat, "AdditionalContext DeviceID is malformed.",
+			fmt.Errorf("device id %q: %w", truncateForLog(deviceID), errMessageFormat))
+	}
 	e := core.WindowsEnrollment{
 		TokenSecret:    strings.TrimSpace(ut.Password),
 		Username:       strings.TrimSpace(ut.Username),
@@ -394,4 +402,61 @@ func (s *Server) enroll(r *http.Request, env *envelope) (string, *soapFault) {
 		"cert_serial", core.SerialString(cert.SerialNumber))
 
 	return rstrcBody(doc), nil
+}
+
+// Bounds for a WSTEP DeviceID (see validDeviceID).
+const (
+	minDeviceIDHex = 16
+	maxDeviceIDHex = 64
+)
+
+// validDeviceID accepts the DeviceID formats Windows sends in the WSTEP
+// AdditionalContext: a GUID as 32 hex digits without separators (what
+// Windows 10/11 sends, e.g. "2B3C4D5E6F708192A3B4C5D6E7F80910"), or a GUID
+// in 8-4-4-4-12 form, optionally in braces. Bare hex of 16 to 64 digits is
+// also accepted for other DMClient builds. Anything else (dots, spaces,
+// colons, '=' or ',', which would change the certificate subject or the
+// SSLCLIENTCERTSEARCHCRITERIA, or a host name) is rejected.
+func validDeviceID(id string) bool {
+	if isHex(id) {
+		return len(id) >= minDeviceIDHex && len(id) <= maxDeviceIDHex
+	}
+	g := id
+	if strings.HasPrefix(g, "{") && strings.HasSuffix(g, "}") {
+		g = g[1 : len(g)-1]
+	}
+	if len(g) != 36 {
+		return false
+	}
+	parts := strings.Split(g, "-")
+	if len(parts) != 5 {
+		return false
+	}
+	for i, n := range [5]int{8, 4, 4, 4, 12} {
+		if len(parts[i]) != n || !isHex(parts[i]) {
+			return false
+		}
+	}
+	return true
+}
+
+func isHex(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !('0' <= c && c <= '9' || 'a' <= c && c <= 'f' || 'A' <= c && c <= 'F') {
+			return false
+		}
+	}
+	return true
+}
+
+// truncateForLog bounds attacker-controlled values in error messages.
+func truncateForLog(s string) string {
+	if len(s) > 80 {
+		return s[:80] + "..."
+	}
+	return s
 }

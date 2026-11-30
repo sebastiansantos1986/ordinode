@@ -19,5 +19,11 @@ Get-ChildItem Cert:\LocalMachine\REQUEST -ErrorAction SilentlyContinue | Where-O
 Get-ChildItem Cert:\LocalMachine\My -ErrorAction SilentlyContinue | Where-Object { $_.Subject -like 'CN=ordinode-agent:*' } | Remove-Item -DeleteKey -ErrorAction SilentlyContinue
 Unregister-ScheduledTask -TaskName 'Ordinode Agent' -Confirm:$false -ErrorAction SilentlyContinue
 Remove-Item (Join-Path $env:ProgramFiles 'Ordinode') -Recurse -Force -ErrorAction SilentlyContinue
-Remove-Item (Join-Path $env:ProgramData 'Ordinode') -Recurse -Force -ErrorAction SilentlyContinue
+# rmdir /s does not follow junctions or symbolic links; a data folder that is itself a reparse point
+# is removed as a link only (never its target).
+$dataDirectory = Join-Path $env:ProgramData 'Ordinode'
+if (Test-Path -LiteralPath $dataDirectory) {
+  if (([int]([IO.File]::GetAttributes($dataDirectory) -band [IO.FileAttributes]::ReparsePoint)) -ne 0) { [IO.Directory]::Delete($dataDirectory, $false) }
+  else { & { $ErrorActionPreference = 'Continue'; & cmd.exe /d /c rmdir /s /q $dataDirectory 2>$null } }
+}
 Write-Host 'Ordinode agent removed.' -ForegroundColor Green

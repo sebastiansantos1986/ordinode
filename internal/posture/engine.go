@@ -251,6 +251,10 @@ func AgentRecords(agents []core.Agent, inventory map[string]*core.InventorySnaps
 			continue
 		}
 		snap := inventory[a.DeviceID]
+		if snap != nil && snap.Extra["agent_id"] != "" && snap.Extra["agent_id"] != a.ID {
+			snap = nil // written by another (earlier) agent of the device
+		}
+		hasInv := snap != nil
 		if snap == nil {
 			snap = &core.InventorySnapshot{}
 		}
@@ -273,9 +277,9 @@ func AgentRecords(agents []core.Agent, inventory map[string]*core.InventorySnaps
 			Compliance:   "unknown",
 		}
 		if a.PendingLink != nil {
-			// Unconfirmed serial claim (serial-spoofing protection): the
-			// agent must not correlate with the device that owns the serial
-			// until an admin approves the link.
+			// Unconfirmed serial claim (serial-spoofing protection). Merge
+			// never correlates agents by serial or hostname anyway; the
+			// claimed serial is not shown as the device's either.
 			r.SerialNumber = ""
 		}
 		switch {
@@ -292,7 +296,7 @@ func AgentRecords(agents []core.Agent, inventory map[string]*core.InventorySnaps
 				r.ReportedKBsAt = copyTime(a.LastSeenAt)
 			}
 		}
-		if inventory[a.DeviceID] != nil {
+		if hasInv {
 			r.AppsCollected = true
 			r.Apps = convertApps(snap.InstalledApps)
 		}
@@ -310,7 +314,17 @@ func AgentRecords(agents []core.Agent, inventory map[string]*core.InventorySnaps
 var reHostSuffix = regexp.MustCompile(`\.local$|\..*$`)
 
 // DeviceKey is the correlation key of a record ("sn:", "host:", "src:").
+//
+// Ordinode Agent records never correlate by what the agent reports (serial
+// number, hostname): anyone holding an unbound agent token can claim
+// those. Their key is their own ("src:agent:<id>"); Merge attaches an
+// agent to another record only through the Ordinode Device it is linked
+// to (deviceIDs), i.e. a device-bound token, an approved link or an MDM
+// adoption.
 func DeviceKey(r core.SourceRecord) string {
+	if r.Source == core.SourceAgent {
+		return "src:" + string(r.Source) + ":" + r.SourceID
+	}
 	if s := core.NormalizeSerial(r.SerialNumber); s != "" {
 		return "sn:" + s
 	}
@@ -407,16 +421,23 @@ func timeOrZero(t *time.Time) int64 {
 // Merge groups records into FleetDevices (unevaluated: Issues nil).
 // deviceIDs maps "<source>:<source_id>" of mdm/agent records to the
 // Ordinode Device.ID so those groups get it as FleetDevice.ID.
+//
+// External and MDM records correlate by serial / hostname (DeviceKey). An
+// agent record joins only the group of the MDM record of the Ordinode
+// Device it is linked to (its deviceIDs entry); an agent of an agent-only
+// device, a pending-link placeholder or without a device stays alone (key
+// "dev:<device ID>" or "src:agent:<id>"), whatever serial or hostname it
+// reports.
 func Merge(records []core.SourceRecord, deviceIDs map[string]string) []core.FleetDevice {
 	keys := make([]string, len(records))
 	devOf := make([]string, len(records))
-	best := map[string]string{} // Ordinode Device.ID -> best key among its records
+	best := map[string]string{} // Ordinode Device.ID -> best key among its MDM records
 	for i, r := range records {
 		keys[i] = DeviceKey(r)
 		if r.Source == core.SourceMDM || r.Source == core.SourceAgent {
 			devOf[i] = deviceIDs[string(r.Source)+":"+r.SourceID]
 		}
-		if id := devOf[i]; id != "" {
+		if id := devOf[i]; id != "" && r.Source == core.SourceMDM {
 			if b, ok := best[id]; !ok || keyRank(keys[i]) < keyRank(b) {
 				best[id] = keys[i]
 			}
@@ -427,7 +448,11 @@ func Merge(records []core.SourceRecord, deviceIDs map[string]string) []core.Flee
 	for i := range records {
 		k := keys[i]
 		if id := devOf[i]; id != "" {
-			k = best[id]
+			if b, ok := best[id]; ok {
+				k = b
+			} else {
+				k = "dev:" + id // agent-only device: its agent(s) alone
+			}
 		}
 		if _, ok := groups[k]; !ok {
 			order = append(order, k)
@@ -510,7 +535,21 @@ func mergeGroup(key string, group []*core.SourceRecord) core.FleetDevice {
 		}
 		return nil
 	}
+	mdm := bySource(core.SourceMDM)
 	candidates := append([]*core.SourceRecord{freshest}, ordered...)
+	if mdm != nil {
+		// On an MDM device the agent's OS never overrides another source:
+		// it is only the fallback (conflicts are listed below).
+		var other, agent []*core.SourceRecord
+		for _, r := range candidates {
+			if r.Source == core.SourceAgent {
+				agent = append(agent, r)
+			} else {
+				other = append(other, r)
+			}
+		}
+		candidates = append(other, agent...)
+	}
 	osSource := ordered[0]
 	found := false
 	for _, r := range candidates {
@@ -595,6 +634,10 @@ func mergeGroup(key string, group []*core.SourceRecord) core.FleetDevice {
 	if !ok {
 		apps = append([]core.SourceKind{core.SourceAgent}, priority...)
 	}
+	if mdm != nil {
+		// MDM's app inventory wins over the agent's on an MDM device.
+		apps = agentAfterMDM(apps)
+	}
 	for _, k := range apps {
 		for _, r := range group {
 			if r.Source == k && r.AppsCollected {
@@ -620,7 +663,97 @@ func mergeGroup(key string, group []*core.SourceRecord) core.FleetDevice {
 			break
 		}
 	}
+	if agent := bySource(core.SourceAgent); agent != nil && len(group) > 1 {
+		d.Conflicts = agentConflicts(&d, agent, osSource, ordered)
+	}
 	return d
+}
+
+// agentAfterMDM returns list with SourceAgent moved right after SourceMDM.
+func agentAfterMDM(list []core.SourceKind) []core.SourceKind {
+	out := make([]core.SourceKind, 0, len(list)+1)
+	for _, k := range list {
+		if k == core.SourceAgent {
+			continue
+		}
+		out = append(out, k)
+		if k == core.SourceMDM {
+			out = append(out, core.SourceAgent)
+		}
+	}
+	if sourceIndex(out, core.SourceAgent) < 0 {
+		out = append(out, core.SourceAgent)
+	}
+	return out
+}
+
+// agentConflicts lists the fields where the agent record disagrees with
+// what d shows from another source.
+func agentConflicts(d *core.FleetDevice, agent, osSource *core.SourceRecord, ordered []*core.SourceRecord) []core.SourceConflict {
+	var out []core.SourceConflict
+	add := func(field string, used core.SourceKind, usedVal, agentVal string) {
+		out = append(out, core.SourceConflict{Field: field, Used: used,
+			Values: map[core.SourceKind]string{used: usedVal, core.SourceAgent: agentVal}})
+	}
+	firstOther := func(pick func(r *core.SourceRecord) string) (*core.SourceRecord, string) {
+		for _, r := range ordered {
+			if r.Source == core.SourceAgent {
+				continue
+			}
+			if v := pick(r); v != "" {
+				return r, v
+			}
+		}
+		return nil, ""
+	}
+	if osSource.Source != core.SourceAgent && osSource.OS.Version != "" && agent.OS.Version != "" &&
+		core.CompareVersions(osSource.OS.Version, agent.OS.Version) != 0 {
+		add("os_version", osSource.Source, osSource.OS.Version, agent.OS.Version)
+	}
+	if r, v := firstOther(func(r *core.SourceRecord) string { return r.Hostname }); r != nil && agent.Hostname != "" &&
+		!strings.EqualFold(DeviceKey(core.SourceRecord{Hostname: v}), DeviceKey(core.SourceRecord{Hostname: agent.Hostname})) {
+		add("hostname", r.Source, v, agent.Hostname)
+	}
+	if r, v := firstOther(func(r *core.SourceRecord) string { return r.SerialNumber }); r != nil && agent.SerialNumber != "" &&
+		core.NormalizeSerial(agent.SerialNumber) != "" && core.NormalizeSerial(v) != core.NormalizeSerial(agent.SerialNumber) {
+		add("serial_number", r.Source, v, agent.SerialNumber)
+	}
+	if agent.Encrypted != nil {
+		for _, r := range ordered {
+			if r.Source != core.SourceAgent && r.Encrypted != nil {
+				if *r.Encrypted != *agent.Encrypted {
+					add("encrypted", r.Source, strconv.FormatBool(*r.Encrypted), strconv.FormatBool(*agent.Encrypted))
+				}
+				break
+			}
+		}
+	}
+	if agent.AppsCollected && d.AppsSource != "" && d.AppsSource != core.SourceAgent && !sameApps(d.Apps, agent.Apps) {
+		add("apps", d.AppsSource, strconv.Itoa(len(d.Apps))+" apps", strconv.Itoa(len(agent.Apps))+" apps")
+	}
+	return out
+}
+
+// sameApps reports whether two app lists have the same apps (AppKey) and
+// versions.
+func sameApps(a, b []core.SourceApp) bool {
+	set := func(list []core.SourceApp) map[string]string {
+		m := make(map[string]string, len(list))
+		for _, x := range list {
+			m[AppKey(x.Name)+"\x00"+x.Version] = ""
+		}
+		return m
+	}
+	ma, mb := set(a), set(b)
+	if len(ma) != len(mb) {
+		return false
+	}
+	for k := range ma {
+		if _, ok := mb[k]; !ok {
+			return false
+		}
+	}
+	return true
 }
 
 // ---------------------------------------------------------------------------

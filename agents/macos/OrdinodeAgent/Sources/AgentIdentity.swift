@@ -3,20 +3,26 @@ import Security
 
 /// The agent's key pair and client certificate (module M4; see README "Identity").
 ///
+/// - Only the root LaunchDaemon (`ordinode-agentd`) creates and uses the identity.
 /// - The key is an ECDSA P-256 key created with `SecKeyCreateRandomKey` as a permanent, non-extractable
-///   item in the user's login keychain, tagged `com.ordinode.agent.key.<uuid>`. A new key is created
-///   for every CSR (enrollment and renewal); the previous key is deleted once the new certificate is in.
+///   item in the System keychain (`/Library/Keychains/System.keychain`, usable only by root), tagged
+///   `com.ordinode.agent.key.<uuid>`, with an access list that trusts only the daemon executable. A
+///   new key is created for every CSR (enrollment and renewal); the previous key is deleted once the
+///   new certificate is in. Logged-in users cannot use the key, so they cannot report as this Mac.
 /// - The CSR is a DER PKCS#10 `CertificationRequest` built here by hand (Security.framework has no CSR
 ///   API): CN=ordinode-agent-request (ignored by the server), the key's SubjectPublicKeyInfo, no
 ///   attributes, signed with `SecKeyCreateSignature(.ecdsaSignatureMessageX962SHA256)`.
 /// - The issued certificate is added to the keychain; `SecIdentityCreateWithCertificate` joins it with the
 ///   key into the `SecIdentity` that answers the TLS client-certificate challenge.
-/// - `identity.json` (Application Support, mode 0600) records the key tag, the certificate and the
-///   Ordinode CA certificates (pinned TLS anchors). It holds no secret.
+/// - `identity.json` (/Library/Application Support/Ordinode, root, mode 0600) records the key tag, the
+///   certificate and the Ordinode CA certificates (pinned TLS anchors). It holds no secret.
 ///
 /// Not compiled or run in the Ordinode repository's CI (no macOS there). The Secure Enclave
 /// (`kSecAttrTokenIDSecureEnclave`) needs a Developer ID-signed app with a keychain access group, so the
 /// ad-hoc-signed test build uses a regular keychain key; switch once the agent is properly signed.
+/// The System keychain APIs used here (SecKeychainOpen, SecAccessCreate, SecTrustedApplication) are
+/// deprecated but are still the only way for a daemon to choose the System keychain and an access list;
+/// expect deprecation warnings.
 enum AgentIdentity {
     private static let tagPrefix = "com.ordinode.agent.key."
     private static let label = "Ordinode Agent"
@@ -51,11 +57,16 @@ enum AgentIdentity {
     /// Creates a new key in the keychain and returns a DER PKCS#10 request for it.
     static func createKeyAndCSR() throws -> Data {
         lock.lock(); defer { lock.unlock() }
+        guard geteuid() == 0 else { throw IdentityError.key("the agent identity is created only by the root daemon") }
         if let stale = pendingTag { deleteKey(tag: stale) }
         let tag = tagPrefix + UUID().uuidString
+        let keychain = try systemKeychain()
+        let access = try daemonOnlyAccess()
         let attributes: [String: Any] = [
             kSecAttrKeyType as String: kSecAttrKeyTypeECSECPrimeRandom,
             kSecAttrKeySizeInBits as String: 256,
+            kSecUseKeychain as String: keychain,
+            kSecAttrAccess as String: access,
             kSecPrivateKeyAttrs as String: [
                 kSecAttrIsPermanent as String: true,
                 kSecAttrIsExtractable as String: false,
@@ -94,15 +105,17 @@ enum AgentIdentity {
               certPublic == ourPublic else {
             throw IdentityError.certificate("the issued certificate does not match the agent key")
         }
+        let keychain = try systemKeychain()
         let add: [String: Any] = [
             kSecClass as String: kSecClassCertificate,
             kSecValueRef as String: certificate,
-            kSecAttrLabel as String: label
+            kSecAttrLabel as String: label,
+            kSecUseKeychain as String: keychain
         ]
         let status = SecItemAdd(add as CFDictionary, nil)
         guard status == errSecSuccess || status == errSecDuplicateItem else { throw IdentityError.keychain("add certificate", status) }
         var identity: SecIdentity?
-        let idStatus = SecIdentityCreateWithCertificate(nil, certificate, &identity)
+        let idStatus = SecIdentityCreateWithCertificate(keychain, certificate, &identity)
         guard idStatus == errSecSuccess, identity != nil else { throw IdentityError.keychain("find identity", idStatus) }
 
         let previous = loadState()
@@ -117,9 +130,10 @@ enum AgentIdentity {
     /// The current client identity (key + certificate), or nil when not enrolled.
     static func identity() -> SecIdentity? {
         lock.lock(); defer { lock.unlock() }
-        guard let state = loadState(), let certificate = SecCertificateCreateWithData(nil, state.certificate as CFData) else { return nil }
+        guard let state = loadState(), let certificate = SecCertificateCreateWithData(nil, state.certificate as CFData),
+              let keychain = try? systemKeychain() else { return nil }
         var identity: SecIdentity?
-        guard SecIdentityCreateWithCertificate(nil, certificate, &identity) == errSecSuccess else { return nil }
+        guard SecIdentityCreateWithCertificate(keychain, certificate, &identity) == errSecSuccess else { return nil }
         return identity
     }
 
@@ -171,38 +185,62 @@ enum AgentIdentity {
 
     // MARK: - Keychain helpers
 
+    /// The System keychain. Only root can use the keys in it.
+    private static func systemKeychain() throws -> SecKeychain {
+        var keychain: SecKeychain?
+        let status = SecKeychainOpen(AgentPaths.systemKeychain, &keychain)
+        guard status == errSecSuccess, let keychain else { throw IdentityError.keychain("open the System keychain", status) }
+        return keychain
+    }
+
+    /// Access list for the private key: only this executable (the daemon) may use it without an
+    /// administrator's authorization (an empty list would prompt; nil would allow any application).
+    private static func daemonOnlyAccess() throws -> SecAccess {
+        var daemon: SecTrustedApplication?
+        var status = SecTrustedApplicationCreateFromPath(nil, &daemon)
+        guard status == errSecSuccess, let daemon else { throw IdentityError.keychain("trusted application", status) }
+        var access: SecAccess?
+        status = SecAccessCreate(label as CFString, [daemon] as CFArray, &access)
+        guard status == errSecSuccess, let access else { throw IdentityError.keychain("access list", status) }
+        return access
+    }
+
+    /// Restricts a keychain query to the System keychain.
+    private static func inSystemKeychain(_ query: [String: Any]) -> [String: Any] {
+        guard let keychain = try? systemKeychain() else { return query }
+        var scoped = query
+        scoped[kSecMatchSearchList as String] = [keychain] as CFArray
+        return scoped
+    }
+
     private static func loadKey(tag: String) -> SecKey? {
-        let query: [String: Any] = [
+        let query = inSystemKeychain([
             kSecClass as String: kSecClassKey,
             kSecAttrApplicationTag as String: Data(tag.utf8),
             kSecAttrKeyClass as String: kSecAttrKeyClassPrivate,
             kSecReturnRef as String: true,
             kSecMatchLimit as String: kSecMatchLimitOne
-        ]
+        ])
         var item: CFTypeRef?
         guard SecItemCopyMatching(query as CFDictionary, &item) == errSecSuccess, let item else { return nil }
         return (item as! SecKey) // swiftlint:disable:this force_cast (kSecClassKey always returns SecKey)
     }
 
     private static func deleteKey(tag: String) {
-        let query: [String: Any] = [kSecClass as String: kSecClassKey, kSecAttrApplicationTag as String: Data(tag.utf8)]
+        let query = inSystemKeychain([kSecClass as String: kSecClassKey, kSecAttrApplicationTag as String: Data(tag.utf8)])
         SecItemDelete(query as CFDictionary)
     }
 
     private static func deleteCertificate(_ der: Data) {
         guard let certificate = SecCertificateCreateWithData(nil, der as CFData) else { return }
-        let query: [String: Any] = [kSecClass as String: kSecClassCertificate, kSecValueRef as String: certificate]
+        let query = inSystemKeychain([kSecClass as String: kSecClassCertificate, kSecValueRef as String: certificate])
         SecItemDelete(query as CFDictionary)
     }
 
     // MARK: - State file
 
-    private static var stateURL: URL {
-        let directory = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("OrdinodeAgent", isDirectory: true)
-        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-        return directory.appendingPathComponent("identity.json")
-    }
+    /// Root-only state directory, created and checked by AgentPaths.prepareStateDirectory().
+    private static var stateURL: URL { AgentPaths.identity }
 
     private static func loadState() -> State? {
         guard let data = try? Data(contentsOf: stateURL) else { return nil }

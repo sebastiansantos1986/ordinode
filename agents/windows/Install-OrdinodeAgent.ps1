@@ -14,8 +14,13 @@
 .DESCRIPTION
   - Copies OrdinodeAgent.ps1 to C:\Program Files\Ordinode (only administrators can change it).
   - Stores the server URL in C:\ProgramData\Ordinode\agent.json and the enrollment token encrypted
-    for this computer (DPAPI) in secrets.bin until the first enrollment. That folder is readable only by
-    SYSTEM and Administrators. The agent's client certificate lives in Cert:\LocalMachine\My.
+    for this computer (DPAPI) in secrets.bin until the first enrollment. That folder is owned by SYSTEM,
+    does not inherit permissions and grants access only to SYSTEM and Administrators. If the folder
+    already exists but is a reparse point, is owned by someone else, or lets anyone else write to it
+    (e.g. a standard user created it first), it is moved aside and recreated.
+    The agent's client certificate lives in Cert:\LocalMachine\My.
+  - -ServerCACertificate pins Ordinode's CA for the server's TLS certificate. The pin is set only here;
+    the agent never changes it. Reinstalling without -ServerCACertificate removes the pin.
   - Registers the "Ordinode Agent" scheduled task: runs as SYSTEM at startup and every IntervalMinutes.
   - Runs the agent once so the device shows up in Ordinode right away.
   Re-running it updates the agent and settings in place. Remove it with Uninstall-OrdinodeAgent.ps1.
@@ -26,7 +31,9 @@ param(
   [Parameter(Mandatory = $true)][string]$EnrollmentToken,
   [ValidateRange(15, 1440)][int]$IntervalMinutes = 60,
   # Optional: Ordinode's CA certificate (.cer, DER or PEM) when the server uses a TLS certificate
-  # issued by Ordinode itself (tls_auto) and that CA is not trusted by this computer.
+  # issued by Ordinode itself (MDM_TLS_AUTO). The agent then accepts only a server certificate that
+  # chains to this CA, has the serverAuth EKU and matches the ServerUrl host. Get the file from the
+  # server administrator over a trusted channel, never from the server's own TLS connection.
   [string]$ServerCACertificate,
   [switch]$AllowHttp
 )
@@ -48,27 +55,84 @@ $programDirectory = Join-Path $env:ProgramFiles 'Ordinode'
 $dataDirectory = Join-Path $env:ProgramData 'Ordinode'
 $agentPath = Join-Path $programDirectory 'OrdinodeAgent.ps1'
 
-New-Item -ItemType Directory -Force -Path $programDirectory, $dataDirectory | Out-Null
+New-Item -ItemType Directory -Force -Path $programDirectory | Out-Null
 Copy-Item $source $agentPath -Force
 Unblock-File $agentPath -ErrorAction SilentlyContinue
 
-# Lock the data folder down to SYSTEM and Administrators (it holds the device token).
-& icacls.exe $dataDirectory /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' | Out-Null
-
-# Reuse the agent's own functions for settings and DPAPI-protected secrets.
+# Reuse the agent's own functions (settings, DPAPI-protected secrets, reparse point helpers).
 . $agentPath -NoRun
+
+# The data folder holds the enrollment token and the CA pin. A standard user can create folders in
+# C:\ProgramData, so an existing folder is trusted only if it is a real directory, owned by SYSTEM or
+# Administrators, and nobody else may write to it. Otherwise it is moved aside (renaming needs only
+# rights on C:\ProgramData, not on the folder) and recreated.
+function Test-TrustedDataDirectory([string]$Path) {
+  if (Test-ReparsePoint $Path) { return $false }
+  # A folder whose ACL we cannot even read (owner removed our access) is not trusted.
+  try { $acl = Get-Acl -LiteralPath $Path } catch { return $false }
+  if ($acl.GetOwner([Security.Principal.SecurityIdentifier]).Value -notin $TrustedOwnerSids) { return $false }
+  $write = [Security.AccessControl.FileSystemRights]'WriteData, AppendData, WriteExtendedAttributes, WriteAttributes, Delete, DeleteSubdirectoriesAndFiles, ChangePermissions, TakeOwnership'
+  foreach ($rule in $acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])) {
+    if ($rule.AccessControlType -ne 'Allow' -or $rule.IdentityReference.Value -in $TrustedOwnerSids) { continue }
+    if (([int]($rule.FileSystemRights -band $write)) -ne 0) { return $false }
+  }
+  return $true
+}
+
+function Initialize-OrdinodeDataDirectory([string]$Path) {
+  if ((Test-Path -LiteralPath $Path) -and -not ([IO.Directory]::Exists($Path) -and (Test-TrustedDataDirectory $Path))) {
+    $aside = '{0}.untrusted-{1}' -f $Path, (Get-Date).ToString('yyyyMMddHHmmss')
+    Write-Warning "$Path is not owned and locked down by SYSTEM or Administrators; moving it to $aside and recreating it."
+    if (Test-ReparsePoint $Path) {
+      Remove-ReparsePoint $Path   # the junction or link only, never its target
+    } else {
+      [IO.Directory]::Move($Path, $aside)
+      # rmdir /s does not follow junctions or symbolic links inside the folder.
+      & { $ErrorActionPreference = 'Continue'; & cmd.exe /d /c rmdir /s /q $aside 2>$null }
+      if (Test-Path -LiteralPath $aside) { Write-Warning "Could not delete $aside; delete it manually." }
+    }
+  }
+  # Created with its final DACL (protected: no inheritance from C:\ProgramData).
+  $security = New-Object Security.AccessControl.DirectorySecurity
+  $security.SetAccessRuleProtection($true, $false)
+  foreach ($sid in $TrustedOwnerSids) {
+    $identity = New-Object Security.Principal.SecurityIdentifier $sid
+    $rule = New-Object Security.AccessControl.FileSystemAccessRule($identity, 'FullControl', 'ContainerInherit, ObjectInherit', 'None', 'Allow')
+    $security.AddAccessRule($rule)
+  }
+  [void][IO.Directory]::CreateDirectory($Path, $security)
+  # CreateDirectory does nothing if someone re-created the folder in between: set the owner and the
+  # DACL explicitly and check the result.
+  & icacls.exe $Path /setowner '*S-1-5-18' /L /Q | Out-Null
+  if ($LASTEXITCODE -ne 0) { throw "Could not make SYSTEM the owner of $Path." }
+  [IO.Directory]::SetAccessControl($Path, $security)
+  if (-not (Test-TrustedDataDirectory $Path)) { throw "$Path could not be locked down to SYSTEM and Administrators." }
+  $owner = (Get-Acl -LiteralPath $Path).GetOwner([Security.Principal.SecurityIdentifier]).Value
+  if ($owner -ne 'S-1-5-18') { throw "$Path is owned by $owner, not SYSTEM." }
+}
+
+Initialize-OrdinodeDataDirectory $dataDirectory
+
 $existing = $null
 if (Test-Path $SettingsPath) { $existing = Get-Content $SettingsPath -Raw | ConvertFrom-Json }
 # A reinstall always enrolls again with the new token (the server replaces the previous agent of
 # this device); the old certificate is removed after the new one is installed.
 $oldThumbprint = $null
 if ($existing -and $existing.cert_thumbprint) { $oldThumbprint = $existing.cert_thumbprint }
+# The CA pin is set here and only here (the agent never writes server-ca.cer). A reinstall without
+# -ServerCACertificate removes a previous pin.
 $pin = $false
+if (Test-ReparsePoint $CaPath) { Remove-ReparsePoint $CaPath }
 if ($ServerCACertificate) {
-  if (-not (Test-Path $ServerCACertificate)) { throw "CA certificate not found: $ServerCACertificate" }
-  $ca = New-Object Security.Cryptography.X509Certificates.X509Certificate2((Resolve-Path $ServerCACertificate).Path)
+  if (-not (Test-Path -LiteralPath $ServerCACertificate)) { throw "CA certificate not found: $ServerCACertificate" }
+  $ca = New-Object Security.Cryptography.X509Certificates.X509Certificate2((Resolve-Path -LiteralPath $ServerCACertificate).Path)
+  $constraints = $ca.Extensions | Where-Object { $_ -is [Security.Cryptography.X509Certificates.X509BasicConstraintsExtension] } | Select-Object -First 1
+  if (-not $constraints -or -not $constraints.CertificateAuthority) { throw "$ServerCACertificate is not a CA certificate (pass Ordinode's CA, not the server certificate)." }
   [IO.File]::WriteAllBytes($CaPath, $ca.RawData)
   $pin = $true
+  Write-Host ("Pinned server CA: {0} (SHA-1 {1})" -f $ca.Subject, $ca.Thumbprint)
+} elseif (Test-Path -LiteralPath $CaPath) {
+  Remove-Item -LiteralPath $CaPath -Force
 }
 Save-AgentSettings ([pscustomobject]@{ server_url = $ServerUrl; agent_id = $null; device_id = $null; cert_thumbprint = $oldThumbprint; unauthorized_at = $null; interval_minutes = $IntervalMinutes; installed_at = (Get-Date).ToUniversalTime().ToString('o'); force_enroll = $true; pin_server_ca = $pin; allow_http = [bool]$AllowHttp })
 Save-AgentSecrets ([pscustomobject]@{ enrollment_token = $EnrollmentToken })

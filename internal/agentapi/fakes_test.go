@@ -3,6 +3,7 @@ package agentapi
 import (
 	"context"
 	"encoding/json"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -203,6 +204,67 @@ func (s *fakeStore) snapshots(deviceID string) []core.InventorySnapshot {
 		}
 	}
 	return out
+}
+
+// ListInventorySnapshots returns newest first (insertion order reversed).
+func (s *fakeStore) ListInventorySnapshots(_ context.Context, deviceID string, p core.Page) ([]core.InventorySnapshot, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var out []core.InventorySnapshot
+	for i := len(s.snaps) - 1; i >= 0; i-- {
+		if s.snaps[i].DeviceID == deviceID {
+			out = append(out, s.snaps[i])
+		}
+	}
+	if p.Offset >= len(out) {
+		return nil, nil
+	}
+	out = out[p.Offset:]
+	if p.Limit > 0 && len(out) > p.Limit {
+		out = out[:p.Limit]
+	}
+	return out, nil
+}
+
+func (s *fakeStore) DeleteInventorySnapshots(_ context.Context, deviceID string, ids []string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	keep := s.snaps[:0]
+	for _, sn := range s.snaps {
+		if sn.DeviceID == deviceID && slices.Contains(ids, sn.ID) {
+			continue
+		}
+		keep = append(keep, sn)
+	}
+	s.snaps = keep
+	return nil
+}
+
+func (s *fakeStore) PruneInventorySnapshots(_ context.Context, deviceID string, source core.CommandType, keepN int) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	// s.snaps is in insertion order (= CollectedAt order here): keep the last keepN.
+	var idx []int
+	for i, sn := range s.snaps {
+		if sn.DeviceID == deviceID && sn.Source == source {
+			idx = append(idx, i)
+		}
+	}
+	if len(idx) <= keepN {
+		return 0, nil
+	}
+	drop := map[int]bool{}
+	for _, i := range idx[:len(idx)-keepN] {
+		drop[i] = true
+	}
+	keep := s.snaps[:0]
+	for i, sn := range s.snaps {
+		if !drop[i] {
+			keep = append(keep, sn)
+		}
+	}
+	s.snaps = keep
+	return len(drop), nil
 }
 
 // --- agent tokens ---
@@ -621,6 +683,34 @@ func (c *fakeCommands) Cancel(_ context.Context, id string) error {
 	}
 	cmd.Status = core.CommandCanceled
 	return nil
+}
+
+// deliver hands command id to the device as core does: the stored command
+// rebuilt with the request the service renders for this delivery.
+func (c *fakeCommands) deliver(t *testing.T, svc *Service, id string) core.Command {
+	t.Helper()
+	stored, err := c.Get(context.Background(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req, err := svc.RenderCommandForDelivery(context.Background(), stored)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := *stored
+	if req == nil {
+		return out
+	}
+	switch out.Platform {
+	case core.PlatformMacOS:
+		out.ApplePayload, err = agentinstall.ApplePayload(out.ID, out.Type, *req.AgentInstall)
+	case core.PlatformWindows:
+		out.WindowsOps, err = agentinstall.WindowsOps(*req.AgentInstall)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out
 }
 
 func (c *fakeCommands) setStatus(t *testing.T, id string, st core.CommandStatus) {

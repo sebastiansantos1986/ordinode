@@ -40,9 +40,9 @@ It never installs, removes or changes anything. It runs as the "Ordinode Agent" 
 3. The installer runs a first check-in and prints the result. The PC appears in Ordinode within a minute,
    listed as seen by **Ordinode Agent** (merged with its Intune / CrowdStrike record by serial number).
 
-Options: `-IntervalMinutes 30` (default 60), `-ServerCACertificate .\ordinode-ca.cer` when the server
-uses a TLS certificate issued by Ordinode itself (`tls_auto`) and that CA is not trusted by the PC, and
-`-AllowHttp` for a lab server without HTTPS.
+Options: `-IntervalMinutes 30` (default 60), `-ServerCACertificate .\ordinode-ca.cer` to pin Ordinode's
+CA when the server uses a TLS certificate issued by Ordinode itself (`MDM_TLS_AUTO`, see "Trust model"),
+and `-AllowHttp` for a lab server without HTTPS.
 
 On MDM-enrolled PCs Ordinode can install the agent itself (signed MSI via
 EnterpriseDesktopAppManagement; the MSI is not built yet). The MSI command line then carries
@@ -50,6 +50,46 @@ EnterpriseDesktopAppManagement; the MSI is not built yet). The MSI command line 
 token: Ordinode accepts it only after the PC has confirmed the MDM install, only once, and it links
 the agent to that PC. Until the PC has confirmed the install, enrollment answers 409 and the agent
 retries every 30 seconds for 10 minutes, then at its next scheduled run.
+
+## Trust model
+
+**Server certificate.** Without `-ServerCACertificate` the agent uses the normal Windows validation
+(machine trust store, host name). With it, the CA is **pinned**:
+
+- The CA file is copied to `C:\ProgramData\Ordinode\server-ca.cer` by the installer only, and only
+  from its argument (it must be a CA certificate). The agent never writes or replaces it from a network
+  response (the `ca_certificates` of the enrollment response are ignored). Changing the pin means
+  reinstalling; reinstalling without `-ServerCACertificate` removes it. Get the CA file from the server
+  administrator over a trusted channel.
+- For connections to the host of the configured server URL, a certificate is accepted only if .NET
+  reports no host name mismatch, the leaf has the **serverAuth** EKU, and the chain (built with the
+  serverAuth application policy) ends at **exactly the pinned CA**, even if Windows trusts the
+  certificate through another root. Other hosts (e.g. a redirect) get the default Windows validation.
+- Ordinode's CA also signs device and agent client certificates. Those never carry serverAuth, never
+  carry DNS/IP names and never have a host-like CN (enforced in `internal/pki`), and the Windows MDM
+  enrollment accepts only real Windows DeviceIDs (hex or GUID) as certificate CN. So a device or agent
+  certificate cannot be presented as the server's, even though it chains to the pinned CA. Only the
+  server's own `MDM_TLS_AUTO` certificate has serverAuth.
+
+Compatibility: the pin is now strict. An agent installed with `-ServerCACertificate` that talks to a
+server (or reverse proxy) presenting a publicly trusted certificate instead of the `MDM_TLS_AUTO` one is
+now rejected; reinstall it without `-ServerCACertificate`. Existing agents keep their old script until
+they are reinstalled with this kit.
+
+**Data folder.** A standard user can create folders in `C:\ProgramData`. The installer trusts an
+existing `C:\ProgramData\Ordinode` only if it is a real directory (not a junction or symbolic link),
+owned by SYSTEM or Administrators, and nobody else has write-type rights on it; otherwise it moves the
+folder aside (`Ordinode.untrusted-<timestamp>`, then deletes it with `rmdir /s`, which does not follow
+junctions) and recreates it. The folder is then owned by SYSTEM, does not inherit permissions, and only
+SYSTEM and Administrators have access. The agent refuses to run if the folder is a reparse point or owned
+by anyone else. Log rotation (`agent.log` → `agent.log.old`) deletes a junction or symbolic link planted
+in place of either file (the link only) instead of following it.
+
+**Status of these changes:** written without Windows and without `pwsh`; not parsed or run. Run
+`Test-OrdinodeAgent.ps1` (it now also checks the folder owner and protection, and that the CA pin rejects
+the agent's own client certificate) and test: install with a pre-created user-owned folder, a junction
+in place of the folder and of `agent.log.old`, and with `-ServerCACertificate` against an `MDM_TLS_AUTO`
+server (accept) and against a server presenting an Ordinode device certificate (reject).
 
 ## Check a test PC
 
@@ -79,10 +119,11 @@ powershell -ExecutionPolicy Bypass -File "C:\Program Files\Ordinode\OrdinodeAgen
 | Settings (server URL, agent ID, certificate thumbprint) | `C:\ProgramData\Ordinode\agent.json` |
 | Enrollment token (until the first enrollment) | `C:\ProgramData\Ordinode\secrets.bin`, encrypted for this computer (DPAPI) |
 | Client certificate and key (not exportable) | `Cert:\LocalMachine\My`, subject `CN=ordinode-agent:<agent id>` |
-| Ordinode CA for TLS (only with `-ServerCACertificate`) | `C:\ProgramData\Ordinode\server-ca.cer` |
+| Pinned Ordinode CA for TLS (only with `-ServerCACertificate`; written only by the installer) | `C:\ProgramData\Ordinode\server-ca.cer` |
 | Log | `C:\ProgramData\Ordinode\agent.log` |
 
-`C:\ProgramData\Ordinode` is readable only by SYSTEM and Administrators.
+`C:\ProgramData\Ordinode` is owned by SYSTEM, does not inherit permissions and is accessible only to
+SYSTEM and Administrators (see "Trust model").
 
 ## Remove
 

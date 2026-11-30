@@ -5,6 +5,8 @@ import (
 	"errors"
 	"net/url"
 	"regexp"
+	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -15,31 +17,43 @@ import (
 //
 // An MDM-driven install has to hand the device a credential through the MDM
 // command (the MSI command line on Windows, the managed-preferences profile
-// on macOS). Ordinode stores every command payload verbatim and the admin
-// API shows it to viewers, so a token secret placed there could be read and
-// used by anyone with console read access.
+// on macOS). Ordinode stores every command payload and the admin API shows
+// it to viewers, so a secret placed in a stored command could be read and
+// raced by anyone with console read access.
 //
-// Deploy therefore never puts an enrollment token in a command. It puts an
-// install TICKET ("ticket:" + 256-bit random) there instead; only its
-// SHA-256 is stored (SettingInstallTickets). The agent sends the ticket in
-// AgentEnrollRequest.Token exactly like a token, and Enroll exchanges it
-// server-side for a fresh, device-bound, single-use AgentEnrollmentToken
-// whose secret never leaves the server:
+// Deploy therefore stores the install commands with the placeholder
+// core.AgentInstallSecretPlaceholder only. The real install TICKET
+// ("ticket:" + 256-bit random) is created when core hands the command to
+// the device (RenderCommandForDelivery, a core.CommandDeliveryRenderer):
+// every delivery gets a fresh ticket, only its SHA-256 is stored
+// (SettingInstallTickets), and the rendered payload exists only in the
+// response to the device's authenticated MDM request. Knowing a ticket is
+// therefore a proof that the caller received the command over that
+// device's MDM channel (the device's MDM identity), not that it can read
+// the console. The agent sends the ticket in AgentEnrollRequest.Token
+// exactly like a token, and Enroll exchanges it server-side for a fresh,
+// device-bound, single-use AgentEnrollmentToken whose secret never leaves
+// the server:
 //
 //   - The ticket is only accepted after the device has ACKNOWLEDGED the
-//     InstallAgent command through its MDM channel (before that: 409, the
-//     agent retries). Reading the payload is not enough before the device
-//     itself has installed the package.
-//   - It is single-use and expires with DeployAgentTokenTTL.
+//     command through its MDM channel (before that: 409, the agent retries).
+//   - It is single-use (all the tickets of one deployment together) and
+//     expires with DeployAgentTokenTTL.
 //   - A second presentation of a redeemed ticket means it leaked: the server
 //     cannot tell which caller is genuine, so it burns the ticket, revokes
-//     the token and any agent enrolled with it, and audits
-//     "agent.enroll_failed" (reason install_ticket_replayed). An admin then
-//     redeploys. A copied ticket can at worst race the genuine agent in the
-//     window after the device acknowledged the install, and such a race is
-//     always detected and undone.
+//     the token and PURGES the agent enrolled with it (certificate revoked,
+//     the inventory snapshots it wrote deleted, the agent row deleted), and
+//     audits "agent.enroll_failed" (reason install_ticket_replayed). An
+//     admin then redeploys. Agents never write MDM device fields, so there
+//     is nothing else to undo.
 //   - The token it yields is bound to the device, so the agent links to that
 //     device (links.go rule 1) and to no other.
+//
+// Not done: binding the agent's CSR key to a key the device attested. The
+// MDM identity key lives in the device keychain / TPM, out of reach of the
+// agent, and neither MDM protocol lets the server have the device attest an
+// arbitrary agent key, so possession of the delivery-time ticket is the
+// device proof.
 
 // TicketPrefix starts every install ticket (':' never occurs in a
 // core.RandomSecret, so tickets and tokens cannot be confused).
@@ -55,19 +69,30 @@ const ticketTokenTTL = 15 * time.Minute
 // IsInstallTicket reports whether an enrollment secret is an install ticket.
 func IsInstallTicket(secret string) bool { return strings.HasPrefix(secret, TicketPrefix) }
 
+// maxTicketDeliveries bounds installTicket.Hashes (newest kept).
+const maxTicketDeliveries = 8
+
 type installTicket struct {
-	ID            string        `json:"id"`
-	Hash          string        `json:"hash"`
-	DeviceID      string        `json:"device_id"`
-	Platform      core.Platform `json:"platform"`
-	GateCommandID string        `json:"gate_command_id"`
-	CommandIDs    []string      `json:"command_ids"`
-	ExpiresAt     time.Time     `json:"expires_at"`
-	CreatedAt     time.Time     `json:"created_at"`
-	TokenID       string        `json:"token_id,omitempty"`
-	RedeemedAt    *time.Time    `json:"redeemed_at,omitempty"`
-	AgentID       string        `json:"agent_id,omitempty"`
-	Burned        bool          `json:"burned,omitempty"`
+	ID string `json:"id"`
+	// Hash is the ticket of a pre-delivery-rendering deployment (its secret
+	// is in the stored command); "" for newer tickets.
+	Hash string `json:"hash,omitempty"`
+	// Hashes are the tickets rendered at delivery (one per delivery).
+	Hashes []string `json:"hashes,omitempty"`
+	// Install is what the commands are rebuilt with at delivery (without
+	// the secret).
+	Install       *core.AgentInstallRequest `json:"install,omitempty"`
+	DeliveredAt   *time.Time                `json:"delivered_at,omitempty"`
+	DeviceID      string                    `json:"device_id"`
+	Platform      core.Platform             `json:"platform"`
+	GateCommandID string                    `json:"gate_command_id"`
+	CommandIDs    []string                  `json:"command_ids"`
+	ExpiresAt     time.Time                 `json:"expires_at"`
+	CreatedAt     time.Time                 `json:"created_at"`
+	TokenID       string                    `json:"token_id,omitempty"`
+	RedeemedAt    *time.Time                `json:"redeemed_at,omitempty"`
+	AgentID       string                    `json:"agent_id,omitempty"`
+	Burned        bool                      `json:"burned,omitempty"`
 }
 
 func (s *Service) loadTicketsLocked(ctx context.Context) ([]installTicket, error) {
@@ -100,7 +125,7 @@ func (s *Service) ticketTokenLocked(ctx context.Context, secret string, platform
 	h := core.HashSecret(secret)
 	idx := -1
 	for i := range ts {
-		if ts[i].Hash == h {
+		if ts[i].matches(h) {
 			idx = i
 			break
 		}
@@ -168,7 +193,21 @@ func (s *Service) ticketTokenLocked(ctx context.Context, secret string, platform
 	return &cp, tok, nil
 }
 
-// burnTicketLocked handles a replayed ticket (see "Install tickets").
+// matches reports whether the ticket hash h belongs to t.
+func (t *installTicket) matches(h string) bool {
+	if t.Hash != "" && t.Hash == h {
+		return true
+	}
+	for _, x := range t.Hashes {
+		if x == h {
+			return true
+		}
+	}
+	return false
+}
+
+// burnTicketLocked handles a replayed ticket (see "Install tickets"): the
+// agent enrolled with it is purged.
 func (s *Service) burnTicketLocked(ctx context.Context, t *installTicket) {
 	t.Burned = true
 	now := s.now()
@@ -177,13 +216,117 @@ func (s *Service) burnTicketLocked(ctx context.Context, t *installTicket) {
 	}
 	if t.AgentID != "" {
 		if a, err := s.cfg.Store.GetAgent(ctx, t.AgentID); err == nil {
-			if err := s.revokeAgent(ctx, a); err == nil {
-				s.audit(ctx, "agent.revoked", "agent", a.ID, map[string]string{"device_id": a.DeviceID, "reason": "install_ticket_replayed"})
+			if n, err := s.purgeAgentLocked(ctx, a); err != nil {
+				s.cfg.Log.Warn("agentapi: purge agent of a replayed ticket", "agent", a.ID, "err", err)
+			} else {
+				s.audit(ctx, "agent.deleted", "agent", a.ID, map[string]string{"device_id": a.DeviceID,
+					"reason": "install_ticket_replayed", "snapshots_deleted": strconv.Itoa(n)})
 			}
 		}
 	}
 	s.audit(ctx, "agent.enroll_failed", "device", t.DeviceID, map[string]string{
 		"reason": "install_ticket_replayed", "install_ticket_id": t.ID, "agent_id": t.AgentID})
+}
+
+// purgeAgentLocked revokes a (and its certificate), deletes the inventory
+// snapshots it wrote and its row, and the agent-only device left without
+// agents. Returns the number of snapshots deleted.
+func (s *Service) purgeAgentLocked(ctx context.Context, a *core.Agent) (int, error) {
+	if err := s.revokeAgent(ctx, a); err != nil {
+		return 0, err
+	}
+	n := 0
+	if pr, ok := s.cfg.Store.(core.InventorySnapshotPruner); ok {
+		snaps, err := s.cfg.Store.ListInventorySnapshots(ctx, a.DeviceID, core.Page{Limit: core.MaxPageLimit})
+		if err != nil {
+			return 0, err
+		}
+		var ids []string
+		for _, sn := range snaps {
+			if sn.Source == core.InventorySourceAgent && sn.Extra["agent_id"] == a.ID {
+				ids = append(ids, sn.ID)
+			}
+		}
+		if len(ids) > 0 {
+			if err := pr.DeleteInventorySnapshots(ctx, a.DeviceID, ids); err != nil {
+				return 0, err
+			}
+			n = len(ids)
+		}
+	} else {
+		s.cfg.Log.Warn("agentapi: the store cannot delete inventory snapshots; the purged agent's inventory stays", "agent", a.ID)
+	}
+	if err := s.cfg.Store.DeleteAgent(ctx, a.ID); err != nil && !errors.Is(err, core.ErrNotFound) {
+		return n, err
+	}
+	s.deleteOrphanPlaceholder(ctx, a.DeviceID)
+	return n, nil
+}
+
+// scrubConfigProfile stops a Mac from keeping the install ticket in its
+// managed preferences once the agent redeemed it: it queues the agent
+// configuration profile again, without EnrollmentToken (same identifier,
+// so it replaces the installed one). The command belongs to no ticket, so
+// it is delivered as stored. Best effort (logged): the ticket is spent and
+// burns on any reuse anyway.
+func (s *Service) scrubConfigProfile(ctx context.Context, t *installTicket, deviceID string) {
+	if t.Platform != core.PlatformMacOS || t.Install == nil {
+		return
+	}
+	ai := *t.Install
+	ai.EnrollmentSecret = ""
+	c, err := s.cfg.Commands.Enqueue(ctx, deviceID, core.CommandRequest{Type: core.CommandInstallAgentConfig, AgentInstall: &ai})
+	if err != nil {
+		s.cfg.Log.Warn("agentapi: queue the agent configuration profile without the ticket", "device", deviceID, "err", err)
+		return
+	}
+	s.audit(ctx, "agent.config_scrub_queued", "device", deviceID, map[string]string{"install_ticket_id": t.ID, "command_id": c.ID})
+}
+
+// RenderCommandForDelivery implements core.CommandDeliveryRenderer: the
+// agent install command that carries the enrollment secret (macOS
+// InstallAgentConfig, Windows InstallAgent) gets a fresh install ticket for
+// this delivery. Commands of no live ticket are delivered as stored (with
+// the placeholder, which never enrolls).
+func (s *Service) RenderCommandForDelivery(ctx context.Context, c *core.Command) (*core.CommandRequest, error) {
+	if c == nil {
+		return nil, nil
+	}
+	switch {
+	case c.Type == core.CommandInstallAgentConfig && c.Platform == core.PlatformMacOS:
+	case c.Type == core.CommandInstallAgent && c.Platform == core.PlatformWindows:
+	default:
+		return nil, nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	ts, err := s.loadTicketsLocked(ctx)
+	if err != nil {
+		return nil, err
+	}
+	now := s.now()
+	for i := range ts {
+		t := &ts[i]
+		if t.DeviceID != c.DeviceID || !slices.Contains(t.CommandIDs, c.ID) {
+			continue
+		}
+		if t.Install == nil || t.Burned || t.RedeemedAt != nil || !now.Before(t.ExpiresAt) {
+			return nil, nil
+		}
+		secret := TicketPrefix + core.RandomSecret()
+		t.Hashes = append(t.Hashes, core.HashSecret(secret))
+		if len(t.Hashes) > maxTicketDeliveries {
+			t.Hashes = append([]string(nil), t.Hashes[len(t.Hashes)-maxTicketDeliveries:]...)
+		}
+		t.DeliveredAt = &now
+		if err := s.saveTicketsLocked(ctx, ts); err != nil {
+			return nil, err
+		}
+		ai := *t.Install
+		ai.EnrollmentSecret = secret
+		return &core.CommandRequest{Type: c.Type, AgentInstall: &ai}, nil
+	}
+	return nil, nil
 }
 
 func (s *Service) markTicketRedeemedLocked(ctx context.Context, ticketID, agentID string) error {
@@ -295,8 +438,10 @@ func (s *Service) Deploy(ctx context.Context, deviceID string) ([]core.Command, 
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	now := s.now()
-	secret := TicketPrefix + core.RandomSecret()
-	ai := &core.AgentInstallRequest{Package: *pkg, ServerURL: strings.TrimRight(s.cfg.ServerURL, "/"), EnrollmentSecret: secret}
+	// The stored commands carry only the placeholder; the ticket is rendered
+	// per delivery (RenderCommandForDelivery).
+	ai := &core.AgentInstallRequest{Package: *pkg, ServerURL: strings.TrimRight(s.cfg.ServerURL, "/"),
+		EnrollmentSecret: core.AgentInstallSecretPlaceholder}
 	cmds := make([]core.Command, 0, len(types))
 	for _, typ := range types {
 		c, err := s.cfg.Commands.Enqueue(ctx, d.ID, core.CommandRequest{Type: typ, AgentInstall: ai})
@@ -308,9 +453,11 @@ func (s *Service) Deploy(ctx context.Context, deviceID string) ([]core.Command, 
 		}
 		cmds = append(cmds, *c)
 	}
+	install := *ai
+	install.EnrollmentSecret = ""
 	t := installTicket{
 		ID:            s.cfg.IDs.NewID(),
-		Hash:          core.HashSecret(secret),
+		Install:       &install,
 		DeviceID:      d.ID,
 		Platform:      d.Platform,
 		GateCommandID: cmds[len(cmds)-1].ID,
@@ -320,12 +467,15 @@ func (s *Service) Deploy(ctx context.Context, deviceID string) ([]core.Command, 
 	for _, c := range cmds {
 		t.CommandIDs = append(t.CommandIDs, c.ID)
 	}
+	var superseded []string
 	ts, err := s.loadTicketsLocked(ctx)
 	if err == nil {
-		// A redeploy supersedes the device's unredeemed tickets.
+		// A redeploy supersedes the device's unredeemed tickets (their
+		// commands still queued are canceled below).
 		keep := ts[:0]
 		for _, old := range ts {
 			if old.DeviceID == d.ID && old.RedeemedAt == nil && !old.Burned {
+				superseded = append(superseded, old.CommandIDs...)
 				continue
 			}
 			keep = append(keep, old)
@@ -337,6 +487,11 @@ func (s *Service) Deploy(ctx context.Context, deviceID string) ([]core.Command, 
 			_ = s.cfg.Commands.Cancel(context.WithoutCancel(ctx), c.ID)
 		}
 		return nil, err
+	}
+	for _, id := range superseded {
+		if c, err := s.cfg.Commands.Get(ctx, id); err == nil && !c.Status.Terminal() {
+			_ = s.cfg.Commands.Cancel(ctx, id)
+		}
 	}
 	ids := strings.Join(t.CommandIDs, ",")
 	s.audit(ctx, "agent.deploy_queued", "device", d.ID, map[string]string{

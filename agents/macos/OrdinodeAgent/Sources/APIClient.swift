@@ -3,9 +3,9 @@ import Security
 
 // Ordinode Agent API client (ported from the PatchOps agent; see docs/merge-patchops.md, module M4).
 //
-// Identity: no shared secret and no bearer token. On first start the agent creates a P-256 key in the
-// login keychain (AgentIdentity.swift), sends a PKCS#10 CSR with the short-lived enrollment token (or the
-// MDM install ticket "ticket:...") to POST /agent/v1/enroll and stores the returned client certificate
+// Identity: no shared secret and no bearer token. On first start the root daemon creates a P-256 key in
+// the System keychain (AgentIdentity.swift), sends a PKCS#10 CSR with the short-lived enrollment token (or
+// the MDM install ticket "ticket:...") to POST /agent/v1/enroll and stores the returned client certificate
 // next to the key. Every other call is
 // authenticated with that certificate (mutual TLS: the URLSession delegate answers the server's client
 // certificate challenge with the agent identity).

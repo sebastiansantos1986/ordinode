@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"reflect"
 	"sort"
 	"strings"
@@ -565,5 +566,109 @@ func TestLegacyStoredRules(t *testing.T) {
 	}
 	if len(snap.Rules) != 1 || snap.Rules[0].Tally["windows"]["installed"] != 1 {
 		t.Fatalf("rules = %+v", snap.Rules)
+	}
+}
+
+// Review F2-2: a viewer's ad-hoc query naming 25 groups pushed the "Finance"
+// group of a configured dashboard past Intune's 25-condition limit (the
+// combined list was sorted alphabetically), recomputed on every GET and
+// wrote metric history.
+func TestAdhocGroupsCannotCrowdOutConfigured(t *testing.T) {
+	e := newEnv(t, win("WINGRPB001", "10.0.26100.7171", func(r *core.SourceRecord) { r.User.Email = "ana@x.com" }))
+	e.sources.groups = core.UserGroups{"ana@x.com": {"Finance"}}
+	e.sources.statuses = []core.SourceStatus{{Source: core.SourceIntune, Configured: true, Capabilities: []core.SourceCapability{{Name: "groups", State: "ok"}}}}
+	admin := `e/ Device r/ ( e/ User r/ ( e/ Group f/ Name = "Finance" ) )`
+	if _, err := e.svc.SaveDashboard(e.ctx, core.Dashboard{Name: "Fin", Widgets: []core.Widget{{Title: "F", Type: "number",
+		Series: []core.WidgetSeries{{Label: "F", Query: admin}}}}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.svc.Snapshot(e.ctx, false); err != nil {
+		t.Fatal(err)
+	}
+	list := ""
+	for i := 0; i < 25; i++ {
+		if i > 0 {
+			list += ","
+		}
+		list += fmt.Sprintf("A%02d", i)
+	}
+	viewer := `e/ Device r/ ( e/ User r/ ( e/ Group f/ Name in (` + list + `) ) )`
+	e.sources.records = append(e.sources.records, win("WINGRPB002", "10.0.26100.7171", nil)) // a fresh compute would write new points
+	puts := e.store.puts
+	asked := len(e.sources.asked)
+	res, err := e.svc.Query(e.ctx, core.QueryRequest{Query: viewer})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(e.sources.asked) != asked+1 {
+		t.Fatalf("ad-hoc groups not resolved: %d calls", len(e.sources.asked)-asked)
+	}
+	last := e.sources.asked[len(e.sources.asked)-1]
+	if len(last) > 25 || len(last) == 0 || last[0].Value != "Finance" {
+		t.Fatalf("configured group must come first within the 25-condition budget: %+v", last)
+	}
+	if !strings.Contains(res.Warning, "couldn't be resolved") {
+		t.Fatalf("warning = %q (one ad-hoc group is over budget)", res.Warning)
+	}
+	if e.store.puts != puts {
+		t.Fatalf("ad-hoc recompute wrote %d metric points", e.store.puts-puts)
+	}
+	// Fresh recomputes from GETs are rate-limited.
+	if _, err := e.svc.Query(e.ctx, core.QueryRequest{Query: `e/ Device r/ ( e/ User r/ ( e/ Group f/ Name = "B01" ) )`}); err != nil {
+		t.Fatal(err)
+	}
+	if len(e.sources.asked) != asked+1 {
+		t.Fatal("second fresh recompute within the window")
+	}
+	e.clock.Advance(adhocFreshEvery)
+	if _, err := e.svc.Query(e.ctx, core.QueryRequest{Query: `e/ Device r/ ( e/ User r/ ( e/ Group f/ Name = "B02" ) )`}); err != nil {
+		t.Fatal(err)
+	}
+	if len(e.sources.asked) != asked+2 || e.sources.asked[asked+1][0].Value != "Finance" {
+		t.Fatalf("asked = %+v", e.sources.asked[asked+1:])
+	}
+	// The configured group is still known and answered from the cache.
+	res, err = e.svc.Query(e.ctx, core.QueryRequest{Query: admin})
+	if err != nil || res.Count != 1 || res.Warning != "" {
+		t.Fatalf("admin query = %+v %v", res, err)
+	}
+}
+
+// Review F2-6: Jamf extension-attribute values sit under name/value(s), so
+// key-name redaction left a "LAPS Password" attribute's value readable.
+func TestDeviceRedactsSecretExtensionAttributes(t *testing.T) {
+	m := mac("MACEA00001", "26.1", nil, func(r *core.SourceRecord) {
+		r.Raw = json.RawMessage(`{"general":{"name":"MACEA00001"},"extensionAttributes":[
+			{"definitionId":"1","name":"LAPS Password","values":["hunter2"]},
+			{"definitionId":"2","name":"FileVault Recovery Key","value":"ABCD-EFGH"},
+			{"definitionId":"3","name":"Department","values":["Finance"]},
+			{"name":"Admin PIN","value":"1234"}]}`)
+		r.ExtensionAttributes = []core.ExtensionAttribute{{Name: "LAPS Password", Value: "hunter2"}, {Name: "Department", Value: "Finance"}}
+	})
+	e := newEnv(t, m)
+	snap, err := e.svc.Snapshot(e.ctx, false)
+	if err != nil || len(snap.Devices) != 1 {
+		t.Fatal(err)
+	}
+	d, err := e.svc.Device(e.ctx, snap.Devices[0].ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw := string(d.Raw[core.SourceJamf])
+	for _, secret := range []string{"hunter2", "ABCD-EFGH", "1234"} {
+		if strings.Contains(raw, secret) {
+			t.Fatalf("secret %q in raw record: %s", secret, raw)
+		}
+	}
+	if !strings.Contains(raw, "Finance") || !strings.Contains(raw, "LAPS Password") {
+		t.Fatalf("non-secret data removed: %s", raw)
+	}
+	for _, a := range d.ExtensionAttributes {
+		if a.Value == "hunter2" {
+			t.Fatal("secret extension attribute value returned")
+		}
+	}
+	if snap.Devices[0].ExtensionAttributes[0].Value != "hunter2" && snap.Devices[0].ExtensionAttributes[1].Value != "hunter2" {
+		t.Fatal("redaction must not modify the cached snapshot")
 	}
 }

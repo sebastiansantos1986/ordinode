@@ -35,6 +35,11 @@ func NewServices(deps Deps) (*Services, error) {
 
 		hooks: append([]EnrollmentHook(nil), deps.EnrollmentHooks...),
 	}
+	for _, h := range b.hooks {
+		if r, ok := h.(CommandDeliveryRenderer); ok && r != nil {
+			b.renderers = append(b.renderers, r)
+		}
+	}
 	if b.sessionLifetime <= 0 {
 		b.sessionLifetime = DefaultSessionLifetime
 	}
@@ -105,6 +110,9 @@ type base struct {
 
 	// hooks are Deps.EnrollmentHooks (service_fleet.go).
 	hooks []EnrollmentHook
+	// renderers are the hooks that also implement CommandDeliveryRenderer
+	// (service_command.go, delivery-time secrets).
+	renderers []CommandDeliveryRenderer
 }
 
 // now returns the current UTC time truncated to microseconds (the precision
@@ -130,7 +138,7 @@ func (b *base) audit(ctx context.Context, action, targetType, targetID string, d
 		e.Details = make(map[string]string, len(details))
 		for k, v := range details {
 			if v != "" {
-				e.Details[k] = v
+				e.Details[k] = RedactInstallTickets(v)
 			}
 		}
 		if len(e.Details) == 0 {

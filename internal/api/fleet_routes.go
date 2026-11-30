@@ -117,5 +117,5 @@ type AgentTokenCreated struct {
 	// Ready-to-copy installer invocations with the server URL and secret
 	// (values shell / PowerShell quoted).
 	WindowsCommand string `json:"windows_command"` // powershell -ExecutionPolicy Bypass -File .\Install-OrdinodeAgent.ps1 -ServerUrl '<url>' -EnrollmentToken '<secret>'
-	MacOSCommand   string `json:"macos_command"`   // ORDINODE_SERVER_URL='<url>' ORDINODE_ENROLLMENT_TOKEN='<secret>' sh install-on-mac.sh
+	MacOSCommand   string `json:"macos_command"`   // sudo ORDINODE_SERVER_URL='<url>' sh install-on-mac.sh (prompts for Secret)
 }

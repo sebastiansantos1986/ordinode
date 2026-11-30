@@ -20,8 +20,10 @@
 //     never stored in the database, never logged, never returned by the API,
 //     never in SourceState.ConnectorState, never in error messages.
 //     Raw samples are redacted (Redact: keys matching
-//     secret|password|token|recovery_?key|private -> "[redacted]", arrays
-//     cut at 15 items).
+//     secret|password|token|recovery_?key|private -> "[redacted]"; the
+//     value/values of a {name, value(s)} attribute whose name matches
+//     SecretAttributeName, e.g. Jamf "LAPS Password" -> "[redacted]"; arrays
+//     cut at 15 items). Field examples come from the redacted record.
 //   - Sync scheduling (Service.Start): each configured source syncs when
 //     due (Config.Interval, default 30m, min 5m; after a failure retry
 //     after 5m), concurrently, one sync per source at a time. A failed

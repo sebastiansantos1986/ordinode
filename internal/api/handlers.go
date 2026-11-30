@@ -316,7 +316,7 @@ func (a *API) commandList(w http.ResponseWriter, r *http.Request, deviceID strin
 		a.fail(w, r, err)
 		return
 	}
-	a.writeJSON(w, http.StatusOK, listResponse(items, page))
+	a.writeJSON(w, http.StatusOK, listResponse(redactCommands(items), page))
 }
 
 func (a *API) getCommand(w http.ResponseWriter, r *http.Request) {
@@ -325,7 +325,41 @@ func (a *API) getCommand(w http.ResponseWriter, r *http.Request) {
 		a.fail(w, r, err)
 		return
 	}
-	a.writeJSON(w, http.StatusOK, c)
+	a.writeJSON(w, http.StatusOK, redactCommand(*c))
+}
+
+// redactCommand removes agent enrollment secrets from a command shown by
+// the API, for every caller. Stored agent install commands carry only
+// core.AgentInstallSecretPlaceholder (the ticket is rendered at delivery),
+// but commands queued by older versions hold a live ticket: the Windows
+// MSI command line is redacted, the macOS agent configuration profile
+// (the ticket is base64 inside the plist) is not shown at all.
+func redactCommand(c core.Command) core.Command {
+	switch c.Type {
+	case core.CommandInstallAgentConfig:
+		c.ApplePayload = nil
+	case core.CommandInstallAgent:
+		if len(c.WindowsOps) > 0 {
+			ops := make([]core.WindowsOp, len(c.WindowsOps))
+			for i, op := range c.WindowsOps {
+				op.Data = core.RedactInstallTickets(op.Data)
+				ops[i] = op
+			}
+			c.WindowsOps = ops
+		}
+	}
+	return c
+}
+
+func redactCommands(items []core.Command) []core.Command {
+	if items == nil {
+		return nil
+	}
+	out := make([]core.Command, len(items))
+	for i := range items {
+		out[i] = redactCommand(items[i])
+	}
+	return out
 }
 
 func (a *API) cancelCommand(w http.ResponseWriter, r *http.Request) {

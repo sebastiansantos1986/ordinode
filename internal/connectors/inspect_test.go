@@ -124,3 +124,32 @@ func TestCapabilityStatsSamplesAndRestore(t *testing.T) {
 		t.Fatal("restore after run must be ignored")
 	}
 }
+
+// Review F2-6: extension attributes carry their secret in name/value(s).
+func TestRedactSecretExtensionAttributes(t *testing.T) {
+	raw := `{"id":"1","extensionAttributes":[
+		{"definitionId":"1","name":"LAPS Password","values":["hunter2"]},
+		{"definitionId":"2","name":"FileVault Recovery Key","value":"ABCD-EFGH"},
+		{"name":"api token","values":["tk-999"]},
+		{"name":"Device PIN","value":"1234"},
+		{"name":"Department","values":["Finance"]},
+		{"name":"Shipping zone","value":"EU"}],
+		"extension_attributes":[{"id":5,"name":"Client Secret","type":"String","value":"cs"}]}`
+	out := string(RedactJSON(json.RawMessage(raw)))
+	for _, secret := range []string{"hunter2", "ABCD-EFGH", "tk-999", "1234", `"cs"`} {
+		if strings.Contains(out, secret) {
+			t.Fatalf("secret %s kept: %s", secret, out)
+		}
+	}
+	for _, keep := range []string{"Finance", "EU", "LAPS Password"} {
+		if !strings.Contains(out, keep) {
+			t.Fatalf("%s removed: %s", keep, out)
+		}
+	}
+	c := NewCapability("inventory", "Inventory", "x")
+	c.Observe(json.RawMessage(raw))
+	b, _ := json.Marshal(c.Snapshot())
+	if strings.Contains(string(b), "hunter2") || strings.Contains(string(b), "ABCD-EFGH") {
+		t.Fatalf("secret in capability status: %s", b)
+	}
+}

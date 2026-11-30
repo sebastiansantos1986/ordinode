@@ -49,13 +49,18 @@ var (
 	appFilter = regexp.MustCompile(`f/\s*\w+`)
 )
 
-// day returns s when it is YYYY-MM-DD, else "" (PatchOps day()).
-func day(s string) string {
+// day returns s when it is YYYY-MM-DD, else "" (PatchOps day()). A value
+// in that form that is not a real calendar date ("2026-02-31") is an error
+// rather than silently dropped.
+func day(s string) (string, bool) {
 	s = strings.TrimSpace(s)
 	if !dayRe.MatchString(s) {
-		return ""
+		return "", true
 	}
-	return s
+	if _, err := time.Parse("2006-01-02", s); err != nil {
+		return s, false
+	}
+	return s, true
 }
 
 // newPlanID returns "plan_" + 12 random hex characters.
@@ -122,7 +127,15 @@ func SanitizeUpdatePlan(in core.UpdatePlan) (core.UpdatePlan, error) {
 		if name == "" {
 			name = "Ring " + strconv.Itoa(i+1)
 		}
-		out.Rings = append(out.Rings, core.PlanRing{Name: name, Devices: devices, Start: day(r.Start), Deadline: day(r.Deadline)})
+		start, ok := day(r.Start)
+		if !ok {
+			return core.UpdatePlan{}, invalidf("Ring %q: start %q is not a valid date", name, start)
+		}
+		deadline, ok := day(r.Deadline)
+		if !ok {
+			return core.UpdatePlan{}, invalidf("Ring %q: deadline %q is not a valid date", name, deadline)
+		}
+		out.Rings = append(out.Rings, core.PlanRing{Name: name, Devices: devices, Start: start, Deadline: deadline})
 	}
 	if len(out.Rings) == 0 {
 		return core.UpdatePlan{}, invalidf("Add at least one ring")
@@ -343,12 +356,12 @@ func evaluate(p core.UpdatePlan, devices []core.FleetDevice, m *planMatchers, no
 		switch {
 		case r.Total == 0:
 			r.State = RingEmpty
+		case r.Start != "" && today < r.Start:
+			r.State = RingUpcoming // not started yet, even if already updated
 		case r.Counts.Pending == 0:
 			r.State = RingDone
 		case r.DaysLeft != nil && *r.DaysLeft < 0:
 			r.State = RingOverdue
-		case r.Start != "" && today < r.Start:
-			r.State = RingUpcoming
 		default:
 			r.State = RingInProgress
 		}

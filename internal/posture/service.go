@@ -63,6 +63,12 @@ const (
 	inventoryPerDev  = 100
 	listPageSize     = core.MaxPageLimit
 	maxAdhocGroupSrc = 20
+	// maxGroupConds mirrors the Intune connector's 25-condition limit:
+	// conditions from rules and dashboards always take the first slots,
+	// ad-hoc queries only get what is left.
+	maxGroupConds = 25
+	// adhocFreshEvery rate-limits recomputes forced by ad-hoc GET queries.
+	adhocFreshEvery = 30 * time.Second
 )
 
 // Service implements core.PostureService.
@@ -78,6 +84,7 @@ type Service struct {
 	generation  int // bumped by Invalidate and every save
 	connected   map[core.SourceKind]bool
 	adhocGroups []string
+	adhocFresh  time.Time // last recompute forced by an ad-hoc query
 	knownGroups map[string]bool
 }
 
@@ -251,6 +258,12 @@ func newestSeen(list []*time.Time) string {
 
 // Snapshot implements core.PostureService.
 func (s *Service) Snapshot(ctx context.Context, fresh bool) (*core.PostureSnapshot, error) {
+	return s.snapshot(ctx, fresh, true)
+}
+
+// snapshot computes (or returns the cached) snapshot; history=false skips
+// the metric history writes (recomputes forced by ad-hoc queries).
+func (s *Service) snapshot(ctx context.Context, fresh, history bool) (*core.PostureSnapshot, error) {
 	s.computeMu.Lock()
 	defer s.computeMu.Unlock()
 
@@ -360,7 +373,7 @@ func (s *Service) Snapshot(ctx context.Context, fresh bool) (*core.PostureSnapsh
 		for _, r := range cfg.rules {
 			sources = append(sources, r.Scope)
 		}
-		wanted := query.ReferencedGroups(append(sources, adhoc...))
+		wanted := query.PrioritizedGroups(sources, adhoc, maxGroupConds)
 		if len(wanted) > 0 {
 			groups, err := s.cfg.Sources.UserGroups(ctx, wanted)
 			if err != nil {
@@ -370,7 +383,7 @@ func (s *Service) Snapshot(ctx context.Context, fresh bool) (*core.PostureSnapsh
 		}
 		s.mu.Lock()
 		s.knownGroups = map[string]bool{}
-		for _, w := range wanted {
+		for _, w := range wanted[:min(len(wanted), maxGroupConds)] {
 			s.knownGroups[w.Op+"|"+strings.ToLower(w.Value)] = true
 		}
 		s.mu.Unlock()
@@ -391,8 +404,10 @@ func (s *Service) Snapshot(ctx context.Context, fresh bool) (*core.PostureSnapsh
 	if err != nil {
 		return nil, err
 	}
-	s.recordHistory(ctx, snap)
-	s.recordQueryHistory(ctx, snap, cfg)
+	if history {
+		s.recordHistory(ctx, snap)
+		s.recordQueryHistory(ctx, snap, cfg)
+	}
 
 	s.mu.Lock()
 	s.snap, s.snapAt, s.fingerprint, s.connected = snap, now, fp, in.Connected
@@ -543,6 +558,16 @@ func (s *Service) Device(ctx context.Context, id string) (*core.FleetDevice, err
 		if d.ID != id && (d.DeviceID == "" || d.DeviceID != id) {
 			continue
 		}
+		if len(d.ExtensionAttributes) > 0 {
+			attrs := make([]core.ExtensionAttribute, len(d.ExtensionAttributes))
+			for i, a := range d.ExtensionAttributes {
+				if reSecretAttr.MatchString(a.Name) && a.Value != "" {
+					a.Value = "[redacted]"
+				}
+				attrs[i] = a
+			}
+			d.ExtensionAttributes = attrs
+		}
 		if d.Raw != nil {
 			raw := make(map[core.SourceKind]json.RawMessage, len(d.Raw))
 			for k, v := range d.Raw {
@@ -556,6 +581,25 @@ func (s *Service) Device(ctx context.Context, id string) (*core.FleetDevice, err
 }
 
 var reSecretKey = regexp.MustCompile(`(?i)secret|password|token|recovery_?key|private`)
+
+// reSecretAttr matches extension-attribute names whose value is a secret
+// (same pattern as connectors.SecretAttributeName).
+var reSecretAttr = regexp.MustCompile(`(?i)passw|passcode|secret|token|key|laps|recovery|pin(\b|_)`)
+
+// secretAttribute reports whether m is a {name, value|values} attribute
+// (Jamf extension attributes) whose name looks secret.
+func secretAttribute(m map[string]any) bool {
+	name, _ := m["name"].(string)
+	if name == "" {
+		name, _ = m["displayName"].(string)
+	}
+	if name == "" || !reSecretAttr.MatchString(name) {
+		return false
+	}
+	_, v := m["value"]
+	_, vs := m["values"]
+	return v || vs
+}
 
 func redact(v any) any {
 	switch x := v.(type) {
@@ -574,8 +618,9 @@ func redact(v any) any {
 		return out
 	case map[string]any:
 		out := make(map[string]any, len(x))
+		secretAttr := secretAttribute(x)
 		for k, child := range x {
-			if reSecretKey.MatchString(k) {
+			if reSecretKey.MatchString(k) || secretAttr && (k == "value" || k == "values") {
 				out[k] = "[redacted]"
 			} else {
 				out[k] = redact(child)
@@ -735,7 +780,7 @@ func (s *Service) groupWarning(ctx context.Context, wanted []core.GroupCondition
 
 // Query implements core.PostureService.
 func (s *Service) Query(ctx context.Context, req core.QueryRequest) (*core.QueryResult, error) {
-	q, err := query.Parse(req.Query)
+	q, err := query.ParseContext(ctx, req.Query)
 	if err != nil {
 		return nil, err
 	}
@@ -748,20 +793,27 @@ func (s *Service) Query(ctx context.Context, req core.QueryRequest) (*core.Query
 	fresh := false
 	if len(wanted) > 0 && s.cfg.Sources != nil {
 		s.mu.Lock()
-		for _, w := range wanted {
-			if !s.knownGroups[w.Op+"|"+strings.ToLower(w.Value)] {
-				fresh = true
+		if s.unknownGroups(wanted) {
+			// Remember the query (resolved at the next recompute, within
+			// what configured groups leave of the budget) and force a
+			// recompute at most once per adhocFreshEvery.
+			list := []string{}
+			for _, src := range s.adhocGroups {
+				if src != req.Query {
+					list = append(list, src)
+				}
 			}
-		}
-		if fresh {
-			s.adhocGroups = append(s.adhocGroups, req.Query)
+			s.adhocGroups = append(list, req.Query)
 			if len(s.adhocGroups) > maxAdhocGroupSrc {
 				s.adhocGroups = s.adhocGroups[len(s.adhocGroups)-maxAdhocGroupSrc:]
+			}
+			if now := s.now(); s.adhocFresh.IsZero() || now.Sub(s.adhocFresh) >= adhocFreshEvery {
+				s.adhocFresh, fresh = now, true
 			}
 		}
 		s.mu.Unlock()
 	}
-	snap, err := s.Snapshot(ctx, fresh)
+	snap, err := s.snapshot(ctx, fresh, !fresh)
 	if err != nil {
 		return nil, err
 	}
@@ -770,12 +822,25 @@ func (s *Service) Query(ctx context.Context, req core.QueryRequest) (*core.Query
 		limit = defaultLimit
 	}
 	limit = min(limit, maxQueryLimit)
+	idx, err := query.RunContext(ctx, q, snap.Devices, snap.GeneratedAt)
+	if err != nil {
+		return nil, err
+	}
 	var matches []*core.FleetDevice
-	for _, i := range query.Run(q, snap.Devices, snap.GeneratedAt) {
+	for _, i := range idx {
 		matches = append(matches, &snap.Devices[i])
 	}
+	warning := s.groupWarning(ctx, wanted)
+	if warning == "" && len(wanted) > 0 && s.cfg.Sources != nil {
+		s.mu.Lock()
+		pending := s.unknownGroups(wanted)
+		s.mu.Unlock()
+		if pending {
+			warning = fmt.Sprintf("Some group conditions couldn't be resolved yet: group membership is looked up for at most %d conditions (rules and dashboards first) and ad-hoc lookups refresh at most every %d seconds. Try again shortly.", maxGroupConds, int(adhocFreshEvery/time.Second))
+		}
+	}
 	res := &core.QueryResult{Count: len(matches), Total: len(snap.Devices), Devices: []core.FleetDeviceSummary{},
-		Description: query.Describe(q), Warning: s.groupWarning(ctx, wanted)}
+		Description: query.Describe(q), Warning: warning}
 	for _, d := range matches[:min(limit, len(matches))] {
 		res.Devices = append(res.Devices, Summarize(d))
 	}
@@ -787,9 +852,22 @@ func (s *Service) Query(ctx context.Context, req core.QueryRequest) (*core.Query
 	return res, nil
 }
 
+// unknownGroups reports whether any condition is not resolved (s.mu held).
+func (s *Service) unknownGroups(wanted []core.GroupCondition) bool {
+	for _, w := range wanted {
+		if !s.knownGroups[w.Op+"|"+strings.ToLower(w.Value)] {
+			return true
+		}
+	}
+	return false
+}
+
 // Parse implements core.PostureService.
 func (s *Service) Parse(ctx context.Context, src string) (*core.QueryParse, error) {
-	q, err := query.Parse(src)
+	q, err := query.ParseContext(ctx, src)
+	if ctx.Err() != nil && errors.Is(err, ctx.Err()) {
+		return nil, err
+	}
 	if err != nil {
 		var qe *query.Error
 		out := &core.QueryParse{OK: false, Error: err.Error()}

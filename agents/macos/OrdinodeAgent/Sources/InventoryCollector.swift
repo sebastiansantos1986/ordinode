@@ -27,7 +27,11 @@ struct InventoryCollector {
     }
 
     private func applications() -> [SoftwareItem] {
-        let roots = [URL(fileURLWithPath: "/Applications"), URL(fileURLWithPath: "/System/Applications"), FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Applications")]
+        // The daemon runs as root (home /var/root): per-user apps are read from every user's
+        // ~/Applications folder instead. Read-only; nothing in a user folder is executed.
+        var roots = [URL(fileURLWithPath: "/Applications"), URL(fileURLWithPath: "/System/Applications")]
+        let users = (try? FileManager.default.contentsOfDirectory(at: URL(fileURLWithPath: "/Users"), includingPropertiesForKeys: nil, options: [.skipsHiddenFiles])) ?? []
+        roots += users.filter { $0.lastPathComponent != "Shared" }.map { $0.appendingPathComponent("Applications") }
         var seen = Set<String>()
         var items: [SoftwareItem] = []
 

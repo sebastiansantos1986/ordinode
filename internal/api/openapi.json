@@ -4448,7 +4448,7 @@
         "tags": [
           "agents"
         ],
-        "description": "Backed by core.Services.Agents (501 not_implemented when that service is not configured). Admin only (viewers: 403). The response embeds the secret in windows_command and macos_command; show it once and do not store it.",
+        "description": "Backed by core.Services.Agents (501 not_implemented when that service is not configured). Admin only (viewers: 403). The response embeds the secret in windows_command (macos_command runs the installer with sudo and prompts for the secret); show it once and do not store it.",
         "responses": {
           "201": {
             "description": "Create an agent enrollment token (secret and install commands shown once)",

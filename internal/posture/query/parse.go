@@ -1,9 +1,16 @@
 package query
 
 import (
+	"context"
+	"strconv"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 )
+
+// MaxQueryLength is the longest query (in characters) Parse accepts. Longer
+// input is rejected before any scanning.
+const MaxQueryLength = 4000
 
 // Operators, longest / most specific first (PatchOps OPERATORS order).
 var operators = []string{"not_contains", "contains_any", "contains_all", "not_in", "starts_with", "ends_with", "not_exists",
@@ -103,6 +110,8 @@ func valueStop(in []rune, from int) int {
 		if !isSpace(in[i]) {
 			continue
 		}
+		// Every position of a whitespace run sees the same j, so test the
+		// run once (at its first space) and then skip it: linear time.
 		j := spaces(in, i)
 		switch {
 		case termStartAt(in, j), joinAt(in, j) >= 0:
@@ -122,13 +131,28 @@ func valueStop(in []rune, from int) int {
 				return i
 			}
 		}
+		i = j - 1
 	}
 	return -1
 }
 
 type parser struct {
-	in  []rune
-	pos int
+	ctx   context.Context
+	in    []rune
+	pos   int
+	steps int
+}
+
+// checkCtx reports cancellation of the request context every few terms.
+func (p *parser) checkCtx() error {
+	if p.ctx == nil {
+		return nil
+	}
+	p.steps++
+	if p.steps%32 != 0 {
+		return nil
+	}
+	return p.ctx.Err()
 }
 
 func (p *parser) skip() {
@@ -281,6 +305,9 @@ func (p *parser) parseFilter(e *entityDef) (*Node, error) {
 }
 
 func (p *parser) parseTerm(e *entityDef) (*Node, error) {
+	if err := p.checkCtx(); err != nil {
+		return nil, err
+	}
 	if p.peekLit("f/") {
 		return p.parseFilter(e)
 	}
@@ -426,8 +453,32 @@ func (p *parser) parseClause() (*Clause, error) {
 //	expr    := andExpr ("OR" andExpr)*
 //	andExpr := term term*
 //	term    := "f/" Field op value | ["!" | "not"] "r/" "(" clause ")" | "(" expr ")"
-func Parse(src string) (Query, error) {
-	p := &parser{in: []rune(src)}
+//
+// Queries longer than MaxQueryLength characters are rejected.
+func Parse(src string) (Query, error) { return ParseContext(context.Background(), src) }
+
+// ParseContext is Parse that stops when ctx is done (returning ctx.Err()).
+func ParseContext(ctx context.Context, src string) (Query, error) {
+	if err := checkLength(src); err != nil {
+		return nil, err
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return parse(ctx, src)
+}
+
+// checkLength rejects src longer than MaxQueryLength characters without
+// scanning more than a bounded prefix of it.
+func checkLength(src string) error {
+	if len(src) > utf8.UTFMax*MaxQueryLength || utf8.RuneCountInString(src) > MaxQueryLength {
+		return &Error{Msg: "Query is too long (max " + strconv.Itoa(MaxQueryLength) + " characters)", Position: -1}
+	}
+	return nil
+}
+
+func parse(ctx context.Context, src string) (Query, error) {
+	p := &parser{ctx: ctx, in: []rune(src)}
 	first, err := p.parseClause()
 	if err != nil {
 		return nil, err
@@ -466,7 +517,10 @@ func Parse(src string) (Query, error) {
 // detection "e/ Software f/ Name contains Forcepoint"); entity "" accepts
 // any related entity, otherwise the clause must be on that entity.
 func ParseEntityClause(src, entity string) (*Clause, error) {
-	q, err := Parse("e/ Device r/ ( " + src + " )")
+	if err := checkLength(src); err != nil {
+		return nil, err
+	}
+	q, err := parse(context.Background(), "e/ Device r/ ( "+src+" )")
 	if err != nil {
 		return nil, err
 	}

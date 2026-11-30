@@ -1,66 +1,106 @@
 #!/bin/sh
-# Ordinode Agent for Mac: installer for test Macs.
-# Run it as the Mac's normal user (not with sudo), in the folder that also contains Ordinode-Agent-macOS.zip:
+# Ordinode Agent for Mac: installer for test Macs. Installs the agent as a root LaunchDaemon.
+# Run it with sudo, in the folder that also contains ordinode-agentd:
 #
-#   ORDINODE_SERVER_URL=https://mdm.example.com sh install-on-mac.sh
+#   sudo ORDINODE_SERVER_URL=https://mdm.example.com sh install-on-mac.sh
 #
-# It asks for the enrollment token (input hidden) unless ORDINODE_ENROLLMENT_TOKEN is set. Create the
-# token in the Ordinode console (Computers > Agents > Enrollment tokens); it is short-lived and used once.
-# The agent is read-only: it reports hardware, macOS version and apps every 15 minutes, runs as a
-# hidden per-user background agent, and needs no administrator rights.
+# It asks for the enrollment token (input hidden). Create the token in the Ordinode console
+# (Computers > Agents > Enrollment tokens); it is short-lived and used once.
+#
+# Trust model: the daemon runs as root; its settings, the enrollment token (until the first
+# enrollment) and its state live in /Library/Application Support/Ordinode (root, 0700); its key and
+# certificate in the System keychain. Users of this Mac can neither read the token nor use the
+# identity, so they cannot report as this Mac. The agent is read-only: it reports hardware, macOS
+# version and apps. Notifications are not shown yet (README "Notifications (TODO)").
+#
+# The previous per-user agent (LaunchAgent in ~/Library/LaunchAgents) of the user running sudo is
+# removed. Its identity in that user's login keychain is deleted too; the device re-enrolls with the
+# new token.
 set -eu
+umask 077
 SCRIPT_DIRECTORY="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
-ARCHIVE="$SCRIPT_DIRECTORY/Ordinode-Agent-macOS.zip"
-INSTALL_DIRECTORY="$HOME/Applications"
-INSTALLED_APP="$INSTALL_DIRECTORY/Ordinode Agent.app"
-LAUNCH_AGENT="$HOME/Library/LaunchAgents/com.ordinode.agent.plist"
-SUPPORT_DIRECTORY="$HOME/Library/Application Support/OrdinodeAgent"
-SETTINGS_FILE="$SUPPORT_DIRECTORY/settings.json"
+BINARY="${ORDINODE_AGENT_BINARY:-$SCRIPT_DIRECTORY/ordinode-agentd}"
+LABEL="com.ordinode.agent"
+PROGRAM_DIRECTORY="/Library/Ordinode"
+PROGRAM="$PROGRAM_DIRECTORY/ordinode-agentd"
+STATE_DIRECTORY="/Library/Application Support/Ordinode"
+LOG_DIRECTORY="/Library/Logs/Ordinode"
+DAEMON_PLIST="/Library/LaunchDaemons/$LABEL.plist"
 
-[ "$(id -u)" != "0" ] || { echo "Run this as the Mac's user, not with sudo." >&2; exit 1; }
-[ -f "$ARCHIVE" ] || { echo "Keep this installer next to Ordinode-Agent-macOS.zip." >&2; exit 1; }
+[ "$(id -u)" = "0" ] || { echo "Run this with sudo: the agent is a root LaunchDaemon." >&2; exit 1; }
+[ -f "$BINARY" ] || { echo "Keep this installer next to ordinode-agentd ($BINARY not found)." >&2; exit 1; }
 
 SERVER_URL="${ORDINODE_SERVER_URL:-}"
-if [ -z "$SERVER_URL" ]; then printf "Ordinode server URL (https://…): "; IFS= read -r SERVER_URL; fi
+if [ -z "$SERVER_URL" ]; then printf "Ordinode server URL (https://...): "; IFS= read -r SERVER_URL; fi
 SERVER_URL="${SERVER_URL%/}"
 case "$SERVER_URL" in https://*|http://127.0.0.1*|http://localhost*) ;; *) echo "Use an https:// server URL." >&2; exit 1 ;; esac
+case "$SERVER_URL" in *\"*|*\\*|*"<"*|*">"*|*"&"*) echo "The server URL contains invalid characters." >&2; exit 1 ;; esac
 
+# Prefer typing the token at the prompt: "sudo ORDINODE_ENROLLMENT_TOKEN=... sh ..." puts it in sudo's
+# argument list, which other users of this Mac can see with ps while sudo runs. The variable is still
+# accepted for the command the Ordinode console shows.
 ENROLLMENT_TOKEN="${ORDINODE_ENROLLMENT_TOKEN:-}"
+unset ORDINODE_ENROLLMENT_TOKEN
 if [ -z "$ENROLLMENT_TOKEN" ]; then
   printf "Ordinode enrollment token: "; stty -echo; IFS= read -r ENROLLMENT_TOKEN; stty echo; printf "\n"
 fi
 [ -n "$ENROLLMENT_TOKEN" ] || { echo "An enrollment token is required." >&2; exit 1; }
 
-launchctl bootout "gui/$(id -u)/com.ordinode.agent" 2>/dev/null || true
-mkdir -p "$INSTALL_DIRECTORY"
-rm -rf "$INSTALLED_APP"
-ditto -x -k "$ARCHIVE" "$INSTALL_DIRECTORY"
-# This build has a local (ad-hoc) signature, not an Apple Developer ID. A copied or downloaded zip is
-# quarantined and macOS would refuse to start it; for these test Macs we clear the flag on this one app.
-xattr -dr com.apple.quarantine "$INSTALLED_APP" 2>/dev/null || true
-codesign --verify --deep --strict "$INSTALLED_APP"
+# Stop the daemon and the previous per-user agent of the invoking user.
+launchctl bootout "system/$LABEL" 2>/dev/null || true
+if [ -n "${SUDO_USER:-}" ] && [ "$SUDO_USER" != "root" ]; then
+  USER_ID="$(id -u "$SUDO_USER")"
+  USER_HOME="$(dscl . -read "/Users/$SUDO_USER" NFSHomeDirectory | awk '{print $2}')"
+  launchctl bootout "gui/$USER_ID/$LABEL" 2>/dev/null || true
+  rm -f "$USER_HOME/Library/LaunchAgents/$LABEL.plist"
+  rm -rf "$USER_HOME/Applications/Ordinode Agent.app" "$USER_HOME/Library/Application Support/OrdinodeAgent"
+  sudo -u "$SUDO_USER" security delete-generic-password -s "$LABEL" -a enrollment-token >/dev/null 2>&1 || true
+  for _ in 1 2 3 4 5; do sudo -u "$SUDO_USER" security delete-identity -c "ordinode-agent:" >/dev/null 2>&1 || break; done
+fi
 
-mkdir -p "$SUPPORT_DIRECTORY"
-cat > "$SETTINGS_FILE" <<JSON
-{"serverURL":"$SERVER_URL","enrollmentToken":"","agentID":null,"deviceID":null}
-JSON
-# The enrollment token lives in the user's Keychain (never in the settings file) until the agent has
-# exchanged it, with a CSR, for its client certificate; the agent deletes it afterwards.
-security add-generic-password -U -s com.ordinode.agent -a enrollment-token -w "$ENROLLMENT_TOKEN" -T "$INSTALLED_APP/Contents/MacOS/OrdinodeAgent" >/dev/null
+# Program: root:wheel, not writable by anyone else.
+mkdir -p "$PROGRAM_DIRECTORY"
+chown root:wheel "$PROGRAM_DIRECTORY"; chmod 755 "$PROGRAM_DIRECTORY"
+rm -f "$PROGRAM"
+cp "$BINARY" "$PROGRAM"
+chown root:wheel "$PROGRAM"; chmod 755 "$PROGRAM"
+# Ad-hoc signed test build: a copied or downloaded file is quarantined; clear the flag on this file only.
+xattr -d com.apple.quarantine "$PROGRAM" 2>/dev/null || true
+codesign --verify --strict "$PROGRAM"
 
-mkdir -p "$(dirname "$LAUNCH_AGENT")"
-cat > "$LAUNCH_AGENT" <<PLIST
+# State: root only. A reinstall keeps nothing from a previous enrollment: the new token enrolls a new
+# identity (the old one is deleted by the daemon after a 401, or below).
+if [ -L "$STATE_DIRECTORY" ]; then rm -f "$STATE_DIRECTORY"; fi
+mkdir -p "$STATE_DIRECTORY"
+chown root:wheel "$STATE_DIRECTORY"; chmod 700 "$STATE_DIRECTORY"
+rm -f "$STATE_DIRECTORY/identity.json" "$STATE_DIRECTORY/settings.json" "$STATE_DIRECTORY/enrollment-token"
+for _ in 1 2 3 4 5; do security delete-identity -c "ordinode-agent:" /Library/Keychains/System.keychain >/dev/null 2>&1 || break; done
+printf '{"serverURL":"%s","enrollmentToken":"","agentID":null,"deviceID":null}\n' "$SERVER_URL" > "$STATE_DIRECTORY/settings.json"
+# printf is a shell builtin: the token never appears in a process argument list.
+printf '%s\n' "$ENROLLMENT_TOKEN" > "$STATE_DIRECTORY/enrollment-token"
+chown root:wheel "$STATE_DIRECTORY/settings.json" "$STATE_DIRECTORY/enrollment-token"
+chmod 600 "$STATE_DIRECTORY/settings.json" "$STATE_DIRECTORY/enrollment-token"
+
+mkdir -p "$LOG_DIRECTORY"
+chown root:wheel "$LOG_DIRECTORY"; chmod 755 "$LOG_DIRECTORY"
+
+cat > "$DAEMON_PLIST" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
-  <key>Label</key><string>com.ordinode.agent</string>
-  <key>ProgramArguments</key><array><string>$INSTALLED_APP/Contents/MacOS/OrdinodeAgent</string></array>
+  <key>Label</key><string>$LABEL</string>
+  <key>ProgramArguments</key><array><string>$PROGRAM</string></array>
+  <key>UserName</key><string>root</string>
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><true/>
-  <key>ProcessType</key><string>Interactive</string>
-  <key>LimitLoadToSessionType</key><string>Aqua</string>
+  <key>ThrottleInterval</key><integer>60</integer>
+  <key>ProcessType</key><string>Background</string>
+  <key>Umask</key><integer>63</integer>
+  <key>StandardOutPath</key><string>$LOG_DIRECTORY/agent.log</string>
+  <key>StandardErrorPath</key><string>$LOG_DIRECTORY/agent.log</string>
 </dict></plist>
 PLIST
-launchctl bootstrap "gui/$(id -u)" "$LAUNCH_AGENT"
-echo "Ordinode Agent installed for $(id -un). It reports to $SERVER_URL and starts at login."
-echo "Remove it with: sh uninstall-on-mac.sh"
+chown root:wheel "$DAEMON_PLIST"; chmod 644 "$DAEMON_PLIST"
+launchctl bootstrap system "$DAEMON_PLIST"
+echo "Ordinode Agent installed as the root LaunchDaemon $LABEL. It reports to $SERVER_URL."
+echo "Log: $LOG_DIRECTORY/agent.log. Remove it with: sudo sh uninstall-on-mac.sh"

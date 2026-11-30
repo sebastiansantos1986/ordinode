@@ -83,3 +83,55 @@ func TestSeverityAndKB(t *testing.T) {
 		t.Fatal("mac index")
 	}
 }
+
+// Review F2-4: pre-release markers rank below the implicit release (as in
+// semver), while vendor formats that use letters for other purposes keep
+// their order.
+func TestCompareVersionsPreRelease(t *testing.T) {
+	cases := []struct {
+		a, b string
+		want int
+	}{
+		// pre-releases
+		{"1.0b1", "1.0", -1},
+		{"143.0-beta", "143.0", -1},
+		{"143.0-beta", "143.0.0", -1},
+		{"2.0rc1", "2.0", -1},
+		{"2.0-alpha", "2.0-beta", -1},
+		{"2.0-beta", "2.0-rc1", -1},
+		{"2.0rc2", "2.0rc10", -1},
+		{"1.0b1", "1.0.1", -1},
+		{"1.0.0-preview.3", "1.0.0", -1},
+		{"1.0b2", "1.0b10", -1},
+		{"1.0", "0.9", 1},
+		// Chrome / Edge
+		{"143.0.7499.40", "143.0.7499.109", -1},
+		{"142.0.7444.175", "143.0.7499.4", -1},
+		// Zoom
+		{"6.2.11 (49890)", "6.2.11 (50001)", -1},
+		{"6.6.0.12345", "6.6.0", 1},
+		// macOS product versions and builds
+		{"26.1", "15.7.2", 1},
+		{"14.7.1", "14.7", 1},
+		{"23A344", "23B74", -1},
+		{"24A335", "23H222", 1},
+		{"22G720", "22G91", 1},
+		// Windows build numbers and KBs
+		{"10.0.26100.7171", "10.0.26100.6899", 1},
+		{"10.0.22631.4460", "10.0.26100.1", -1},
+		{"KB5034441", "KB5034763", -1},
+		{"KB5034441", "kb5034441", 0},
+		// letters that are not pre-release markers keep the old order
+		{"8u391", "8u401", -1},
+		{"8u391", "8", 1},
+		{"1.1.1w", "1.1.1", 1},
+	}
+	for _, c := range cases {
+		if got := CompareVersions(c.a, c.b); got != c.want {
+			t.Errorf("CompareVersions(%q,%q) = %d, want %d", c.a, c.b, got, c.want)
+		}
+		if got := CompareVersions(c.b, c.a); got != -c.want {
+			t.Errorf("CompareVersions(%q,%q) = %d, want %d", c.b, c.a, got, -c.want)
+		}
+	}
+}

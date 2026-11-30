@@ -149,7 +149,9 @@ func TestCorrelatedAcrossSourcesBySerial(t *testing.T) {
 			withApps(r, apps("Slack", "4.47.59"))
 		}),
 	}, nil)
-	if len(merged) != 1 {
+	// The agent is linked to no Ordinode device: it never correlates by the
+	// serial it reports (serial spoofing), it stays a device of its own.
+	if len(merged) != 2 {
 		t.Fatalf("merged = %d", len(merged))
 	}
 	d := merged[0]
@@ -158,8 +160,11 @@ func TestCorrelatedAcrossSourcesBySerial(t *testing.T) {
 		srcs = append(srcs, string(k))
 	}
 	sort.Strings(srcs)
-	if !reflect.DeepEqual(srcs, []string{"agent", "intune", "jamf"}) || d.Compliance != "noncompliant" || d.AppsSource != core.SourceAgent {
+	if !reflect.DeepEqual(srcs, []string{"intune", "jamf"}) || d.Compliance != "noncompliant" {
 		t.Fatalf("device = %+v", d)
+	}
+	if a := merged[1]; len(a.Sources) != 1 || a.AppsSource != core.SourceAgent || !strings.HasPrefix(a.ID, "ext:src:agent:") {
+		t.Fatalf("agent device = %+v", a)
 	}
 	if d.ID != "ext:sn:C02ABC123XYZ" || d.DeviceID != "" || d.Hostname != "MAC-1" {
 		t.Fatalf("ids = %q %q %q", d.ID, d.DeviceID, d.Hostname)

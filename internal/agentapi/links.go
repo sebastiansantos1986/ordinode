@@ -114,7 +114,11 @@ func (s *Service) PendingLinks(ctx context.Context) ([]PendingLink, error) {
 }
 
 // RejectLink implements LinkApprover.
+// The check and the deletion run under s.mu, as ApproveLink does, so a
+// concurrent approval and rejection cannot both take effect.
 func (s *Service) RejectLink(ctx context.Context, agentID string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	a, err := s.cfg.Store.GetAgent(ctx, agentID)
 	if err != nil {
 		return err
@@ -122,9 +126,13 @@ func (s *Service) RejectLink(ctx context.Context, agentID string) error {
 	if a.PendingLink == nil || a.Status != core.AgentStatusActive {
 		return fmt.Errorf("agent %s has no pending link: %w", agentID, core.ErrNotFound)
 	}
+	p := *a.PendingLink
+	if err := s.deleteLocked(ctx, a); err != nil {
+		return err
+	}
 	s.audit(ctx, "agent.link_rejected", "agent", a.ID, map[string]string{
-		"device_id": a.DeviceID, "candidate_device_id": a.PendingLink.CandidateDeviceID, "serial_number": a.PendingLink.ClaimedSerial})
-	return s.Delete(ctx, agentID)
+		"device_id": a.DeviceID, "candidate_device_id": p.CandidateDeviceID, "serial_number": p.ClaimedSerial})
+	return nil
 }
 
 // ApproveLink implements LinkApprover.

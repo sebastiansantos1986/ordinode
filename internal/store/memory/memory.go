@@ -968,6 +968,55 @@ func (s *Store) ListInventorySnapshots(ctx context.Context, deviceID string, p c
 	return out, nil
 }
 
+var _ core.InventorySnapshotPruner = (*Store)(nil)
+
+// DeleteInventorySnapshots implements core.InventorySnapshotPruner.
+func (s *Store) DeleteInventorySnapshots(ctx context.Context, deviceID string, ids []string) error {
+	if err := ctxErr(ctx); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, id := range ids {
+		if sn, ok := s.snapshots[id]; ok && sn.DeviceID == deviceID {
+			delete(s.snapshots, id)
+		}
+	}
+	return nil
+}
+
+// PruneInventorySnapshots implements core.InventorySnapshotPruner.
+func (s *Store) PruneInventorySnapshots(ctx context.Context, deviceID string, source core.CommandType, keep int) (int, error) {
+	if err := ctxErr(ctx); err != nil {
+		return 0, err
+	}
+	if keep < 0 {
+		keep = 0
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var matched []*core.InventorySnapshot
+	for _, sn := range s.snapshots {
+		if sn.DeviceID == deviceID && sn.Source == source {
+			matched = append(matched, sn)
+		}
+	}
+	if len(matched) <= keep {
+		return 0, nil
+	}
+	sort.Slice(matched, func(i, j int) bool {
+		a, b := matched[i], matched[j]
+		if !a.CollectedAt.Equal(b.CollectedAt) {
+			return a.CollectedAt.After(b.CollectedAt)
+		}
+		return a.ID < b.ID
+	})
+	for _, sn := range matched[keep:] {
+		delete(s.snapshots, sn.ID)
+	}
+	return len(matched) - keep, nil
+}
+
 // --- Audit -----------------------------------------------------------------
 
 func (s *Store) AddAuditEvent(ctx context.Context, e *core.AuditEvent) error {

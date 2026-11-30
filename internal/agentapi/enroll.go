@@ -215,6 +215,7 @@ func (s *Service) Enroll(ctx context.Context, req core.AgentEnrollRequest) (*cor
 	}
 	if ticket != nil {
 		details["install_ticket_id"] = ticket.ID
+		s.scrubConfigProfile(ctx, ticket, res.device.ID)
 	}
 	actx := core.WithActor(ctx, agentActor(agentID))
 	s.audit(actx, "agent.enrolled", "agent", agentID, details)

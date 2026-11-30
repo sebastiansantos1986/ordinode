@@ -737,7 +737,10 @@ func conditionsKey(ws []core.GroupCondition) string {
 }
 
 // normalizeConditions trims, maps unknown operators to "=", drops empty and
-// duplicate conditions and keeps at most 25 (first wins).
+// duplicate conditions and keeps at most 25 (first wins). Callers order
+// conditions by priority (posture passes query.PrioritizedGroups: rules and
+// dashboards first, ad-hoc queries only in the remaining slots), and
+// ResolveGroups puts the request before the cached conditions.
 func normalizeConditions(in []core.GroupCondition) []core.GroupCondition {
 	var out []core.GroupCondition
 	seen := map[string]bool{}

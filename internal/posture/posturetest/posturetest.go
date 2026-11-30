@@ -281,7 +281,9 @@ func SampleFleet(now time.Time) []core.SourceRecord {
 		inJamf := index != 41 && index != 43
 		inIntune := index%3 != 2 || !inJamf
 		hasAgent := index%4 == 0
-		inMDM := index%5 == 1
+		// The agent correlates only through the MDM device it is linked to
+		// (posture.Merge), so sample agents run on MDM-enrolled Macs.
+		inMDM := index%5 == 1 || hasAgent
 		base := core.SourceRecord{Hostname: hostname, SerialNumber: serial, Platform: "macos", Model: model, Manufacturer: "Apple",
 			OS: core.SourceOS{Name: "macOS", Version: osv.version, Build: osv.build}, User: core.SourceUser{Name: person, Email: email(person)}}
 		if inJamf {
@@ -368,7 +370,7 @@ func SampleFleet(now time.Time) []core.SourceRecord {
 		lastSeen := hoursAgo(now, checkInHours())
 		inIntune := index != 33 && index != 35
 		hasAgent := index%4 == 1 || !inIntune
-		inMDM := index%6 == 2
+		inMDM := index%6 == 2 || hasAgent
 		osName := "Windows 10"
 		if build >= 22000 {
 			osName = "Windows 11"

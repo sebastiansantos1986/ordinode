@@ -148,9 +148,12 @@ type envelope struct {
 // ApplePayload builds the complete command plist (CommandUUID = cmdID) for
 // CommandInstallAgent or CommandInstallAgentConfig.
 //
-// CommandInstallAgentConfig needs ServerURL and EnrollmentSecret (the
-// profile carries them); CommandInstallAgent needs only the package and
-// never contains the secret.
+// CommandInstallAgentConfig needs ServerURL; EnrollmentSecret is put in
+// the profile when set. An empty EnrollmentSecret builds the "scrubbed"
+// profile (same identifier, so it replaces the installed one) that the
+// agent service queues once the agent has enrolled, so the device stops
+// carrying the ticket in its managed preferences. CommandInstallAgent
+// needs only the package and never contains the secret.
 func ApplePayload(cmdID string, typ core.CommandType, req core.AgentInstallRequest) ([]byte, error) {
 	if cmdID == "" {
 		return nil, invalid("empty CommandUUID")
@@ -219,13 +222,24 @@ func deterministicUUID(parts ...string) string {
 // enrollment settings (PayloadIdentifier AgentPreferenceDomain + ".config").
 // It holds one com.apple.ManagedClient.preferences payload that forces
 // ServerURL and EnrollmentToken in the AgentPreferenceDomain domain
-// (device scope, so every user's LaunchAgent can read it).
+// (device scope; the agent is a root LaunchDaemon). An empty
+// enrollmentSecret leaves EnrollmentToken out: installed after the agent
+// enrolled, that profile replaces the one carrying the ticket.
 func AgentConfigProfile(serverURL, enrollmentSecret, organization string) ([]byte, error) {
 	if err := validateHTTPSURL("server url", serverURL); err != nil {
 		return nil, err
 	}
-	if err := validateSecret(enrollmentSecret); err != nil {
-		return nil, err
+	if enrollmentSecret != "" {
+		if err := validateSecret(enrollmentSecret); err != nil {
+			return nil, err
+		}
+	}
+	settings := map[string]any{"ServerURL": serverURL}
+	description := "Server address and one-time enrollment ticket for the Ordinode Agent."
+	if enrollmentSecret != "" {
+		settings["EnrollmentToken"] = enrollmentSecret
+	} else {
+		description = "Server address of the Ordinode Agent."
 	}
 	organization = strings.TrimSpace(organization)
 	if organization == "" {
@@ -244,10 +258,7 @@ func AgentConfigProfile(serverURL, enrollmentSecret, organization string) ([]byt
 		"PayloadContent": map[string]any{
 			AgentPreferenceDomain: map[string]any{
 				"Forced": []any{map[string]any{
-					"mcx_preference_settings": map[string]any{
-						"ServerURL":       serverURL,
-						"EnrollmentToken": enrollmentSecret,
-					},
+					"mcx_preference_settings": settings,
 				}},
 			},
 		},
@@ -258,7 +269,7 @@ func AgentConfigProfile(serverURL, enrollmentSecret, organization string) ([]byt
 		"PayloadUUID":         deterministicUUID(ident, serverURL, enrollmentSecret),
 		"PayloadVersion":      1,
 		"PayloadDisplayName":  "Ordinode Agent",
-		"PayloadDescription":  "Server address and one-time enrollment ticket for the Ordinode Agent.",
+		"PayloadDescription":  description,
 		"PayloadOrganization": organization,
 		"PayloadScope":        "System",
 		"PayloadContent":      []any{prefs},

@@ -867,3 +867,44 @@ func TestPlanValidation(t *testing.T) {
 		t.Fatalf("err = %v", err)
 	}
 }
+
+// Review F2-3: calendar-invalid ring dates were accepted.
+func TestSanitizeUpdatePlanRejectsInvalidDates(t *testing.T) {
+	withEngine(t, func(t *testing.T) {
+		for _, r := range []core.PlanRing{
+			{Name: "R", Start: "2026-01-01", Deadline: "2026-02-31"},
+			{Name: "R", Start: "2026-13-01"},
+			{Name: "R", Deadline: "2026-00-10"},
+		} {
+			_, err := SanitizeUpdatePlan(core.UpdatePlan{Name: "x", App: `e/ App f/ Name = Chrome`, TargetVersion: "1", Rings: []core.PlanRing{r}})
+			if !errors.Is(err, core.ErrInvalid) || !strings.Contains(err.Error(), "not a valid date") {
+				t.Errorf("%+v: err = %v", r, err)
+			}
+		}
+		p, err := SanitizeUpdatePlan(core.UpdatePlan{Name: "x", App: `e/ App f/ Name = Chrome`, TargetVersion: "1",
+			Rings: []core.PlanRing{{Name: "R", Start: "2028-02-29", Deadline: "2028-03-01"}}})
+		if err != nil || p.Rings[0].Start != "2028-02-29" {
+			t.Fatalf("leap day: %+v %v", p.Rings, err)
+		}
+	})
+}
+
+// Review F2-4: a ring whose start is in the future showed "done" when its
+// devices were already up to date.
+func TestFutureRingIsUpcomingEvenWhenUpdated(t *testing.T) {
+	engine = fakeEngine
+	defer func() { engine = realEngine }()
+	v := "143"
+	p, err := SanitizeUpdatePlan(core.UpdatePlan{Name: "p", App: `e/ Software f/ Name = "Google Chrome"`, TargetVersion: "143",
+		Rings: []core.PlanRing{{Name: "A", Start: "2026-12-01"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := EvaluateUpdatePlan(p, []core.FleetDevice{planDevice("x", &v, nil)}, planNow, time.UTC)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Rings[0].State != RingUpcoming {
+		t.Fatalf("state = %s, want upcoming", res.Rings[0].State)
+	}
+}

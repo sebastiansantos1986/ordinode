@@ -17,7 +17,6 @@ import (
 	"fmt"
 	"log/slog"
 	"math/big"
-	"net"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -338,12 +337,6 @@ func TestIssueTemplates(t *testing.T) {
 			wantValidity: 365 * day,
 		},
 		{
-			name: "tls server capped", opts: IssueOptions{Template: core.CertTemplateTLSServer, Validity: 5000 * day},
-			cn: "mdm.example.com", key: ecKey, wantCN: "mdm.example.com",
-			wantKU: x509.KeyUsageDigitalSignature, wantEKU: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
-			wantValidity: 825 * day,
-		},
-		{
 			name: "profile signing", opts: IssueOptions{Template: core.CertTemplateProfileSigning},
 			cn: "Profile Signer", key: rsaKey, wantCN: "Profile Signer",
 			wantKU: x509.KeyUsageDigitalSignature, wantEKU: []x509.ExtKeyUsage{x509.ExtKeyUsageCodeSigning, x509.ExtKeyUsageEmailProtection},
@@ -397,15 +390,13 @@ func TestIssueTemplates(t *testing.T) {
 	}
 }
 
-func TestIssueTLSServerTemplateSANs(t *testing.T) {
+// A CSR from the network can never become a server certificate: the
+// tls-server template is only issued by IssueTLSServer.
+func TestIssueFromCSRRefusesTLSServerTemplate(t *testing.T) {
 	ca, _, _ := newTestCA(t)
-	_, csr := testutil.CSR(t, "10.0.0.5", testutil.ECKey(t), "")
-	c, err := ca.IssueFromCSR(context.Background(), csr, IssueOptions{Template: core.CertTemplateTLSServer})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(c.IPAddresses) != 1 || !c.IPAddresses[0].Equal(net.ParseIP("10.0.0.5")) {
-		t.Errorf("IPs = %v", c.IPAddresses)
+	_, csr := testutil.CSR(t, "mdm.example.com", testutil.ECKey(t), "")
+	if _, err := ca.IssueFromCSR(context.Background(), csr, IssueOptions{Template: core.CertTemplateTLSServer}); !errors.Is(err, core.ErrInvalid) {
+		t.Fatalf("IssueFromCSR(tls-server) = %v, want ErrInvalid", err)
 	}
 }
 

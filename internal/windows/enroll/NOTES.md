@@ -51,3 +51,24 @@ Additional exported helpers (additive): `Thumbprint(*x509.Certificate)`,
   EnrollmentService if it exists (none today), so a failed renewal leaves
   an unbound certificate (Identify rejects it).
 * Config has no Clock; the RSTR wsse Timestamp uses `time.Now()`.
+
+## Device certificate subject (security fix F3)
+
+The device certificate subject stays `CN=<DeviceID>` (no "device:" prefix):
+the provisioning document's `SSLCLIENTCERTSEARCHCRITERIA` is
+`Subject=CN%3D<DeviceID>&Stores=MY%5C<Store>`, and renewal (renew.go) uses
+the current certificate's CN as the device identifier, so changing the CN
+would change both for every enrolled device and could not be verified here
+without a Windows client. Instead:
+
+* `handlers.go` accepts only the DeviceID formats Windows sends (16-64 hex
+  digits, or a GUID 8-4-4-4-12, optionally braced); anything else, e.g.
+  `mdm.example.com`, is refused with `s:MessageFormat` before issuance.
+* `internal/pki` refuses a device/agent CN that contains a dot, a wildcard
+  or an IP address, never puts serverAuth or SANs on a client template, and
+  only issues serverAuth through `IssueTLSServer` (MDM_TLS_AUTO).
+
+Existing enrolled devices keep working: their certificates, search criteria
+and renewals are unchanged. Renewal does not re-validate the DeviceID format
+(only the pki host-name guard applies), so a device enrolled earlier with an
+unusual but non-host-like DeviceID can still renew.

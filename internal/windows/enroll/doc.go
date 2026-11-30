@@ -40,6 +40,9 @@
 //  2. BinarySecurityToken (ValueType ...#PKCS10, base64) -> x509.ParseCertificateRequest.
 //  3. AdditionalContext ContextItems: DeviceID (required), HWDevID,
 //     EnrollmentType, DeviceType, OSEdition, OSVersion, DeviceName.
+//     DeviceID must be 16-64 hex digits or a GUID (8-4-4-4-12, optionally
+//     braced): validDeviceID. Anything else is an s:MessageFormat fault
+//     before any certificate is issued (it becomes the certificate CN).
 //  4. CA.IssueFromCSR(csr, pki.IssueOptions{Template: core.CertTemplateWindowsDevice,
 //     EnrollmentTokenID: token.ID, CommonName: DeviceID}).
 //  5. Enrollments.WindowsEnroll(core.WindowsEnrollment{... CertDER: cert.Raw}).

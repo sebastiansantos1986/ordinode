@@ -62,6 +62,36 @@ func (s *Store) ListInventorySnapshots(ctx context.Context, deviceID string, p c
 	return out, mapErr(rows.Err(), "list inventory snapshots")
 }
 
+var _ core.InventorySnapshotPruner = (*Store)(nil)
+
+// DeleteInventorySnapshots implements core.InventorySnapshotPruner.
+func (s *Store) DeleteInventorySnapshots(ctx context.Context, deviceID string, ids []string) error {
+	for _, id := range ids {
+		if _, err := s.db.ExecContext(ctx, "DELETE FROM inventory_snapshots WHERE device_id = $1 AND id = $2", deviceID, id); err != nil {
+			return mapErr(err, "delete inventory snapshot")
+		}
+	}
+	return nil
+}
+
+// PruneInventorySnapshots implements core.InventorySnapshotPruner.
+func (s *Store) PruneInventorySnapshots(ctx context.Context, deviceID string, source core.CommandType, keep int) (int, error) {
+	if keep < 0 {
+		keep = 0
+	}
+	res, err := s.db.ExecContext(ctx, `DELETE FROM inventory_snapshots WHERE device_id = $1 AND source = $2 AND id NOT IN (
+		SELECT id FROM inventory_snapshots WHERE device_id = $1 AND source = $2
+		ORDER BY collected_at DESC, id COLLATE "C" ASC LIMIT $3)`, deviceID, string(source), keep)
+	if err != nil {
+		return 0, mapErr(err, "prune inventory snapshots")
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return 0, nil
+	}
+	return int(n), nil
+}
+
 // --- Audit -----------------------------------------------------------------------
 
 var auditCols = []string{"id", "at", "actor", "action", "target_type", "target_id", "details"}

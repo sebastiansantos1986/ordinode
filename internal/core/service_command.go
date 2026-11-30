@@ -339,20 +339,65 @@ func (s *commandService) NextForDevice(ctx context.Context, deviceID string, ski
 	if skipNotNow {
 		statuses = []CommandStatus{CommandQueued, CommandSent}
 	}
-	unlock := s.locks.lock(deviceLockKey(deviceID))
-	defer unlock()
-	cmds, err := s.store.NextCommands(ctx, deviceID, statuses, 1)
+	c, err := func() (*Command, error) {
+		unlock := s.locks.lock(deviceLockKey(deviceID))
+		defer unlock()
+		cmds, err := s.store.NextCommands(ctx, deviceID, statuses, 1)
+		if err != nil {
+			return nil, fmt.Errorf("command: next: %w", err)
+		}
+		if len(cmds) == 0 {
+			return nil, fmt.Errorf("command: queue empty for %s: %w", deviceID, ErrNotFound)
+		}
+		c := cmds[0]
+		if err := s.markSent(ctx, &c); err != nil {
+			return nil, err
+		}
+		return &c, nil
+	}()
 	if err != nil {
-		return nil, fmt.Errorf("command: next: %w", err)
-	}
-	if len(cmds) == 0 {
-		return nil, fmt.Errorf("command: queue empty for %s: %w", deviceID, ErrNotFound)
-	}
-	c := cmds[0]
-	if err := s.markSent(ctx, &c); err != nil {
 		return nil, err
 	}
-	return &c, nil
+	// Outside the device lock: renderers take their own locks and may
+	// enqueue commands themselves.
+	s.renderForDelivery(ctx, c)
+	return c, nil
+}
+
+// renderForDelivery rebuilds c in place with the request a
+// CommandDeliveryRenderer supplies (delivery-time secrets such as agent
+// install tickets). c has already been stored; the rendered payload is
+// only handed to the device. Failures are logged and c is delivered as
+// stored (it then carries only placeholders).
+func (b *base) renderForDelivery(ctx context.Context, c *Command) {
+	if len(b.renderers) == 0 || c == nil {
+		return
+	}
+	pc := b.platforms[c.Platform]
+	if pc == nil {
+		return
+	}
+	for _, r := range b.renderers {
+		req, err := r.RenderCommandForDelivery(ctx, c)
+		if err != nil {
+			b.log.Warn("command: delivery rendering failed; delivering the stored command", "command_id", c.ID, "type", c.Type, "err", err)
+			return
+		}
+		if req == nil {
+			continue
+		}
+		out := *c
+		out.ApplePayload, out.WindowsOps = nil, nil
+		req.Type = c.Type
+		req.ProfileID = ""
+		if err := pc.BuildCommand(&out, *req, nil); err != nil {
+			b.log.Warn("command: delivery rebuild failed; delivering the stored command", "command_id", c.ID, "type", c.Type, "err", err)
+			return
+		}
+		// Only the payload changes.
+		c.ApplePayload, c.WindowsOps = out.ApplePayload, out.WindowsOps
+		return
+	}
 }
 
 // PendingForDevice implements CommandService.
@@ -360,20 +405,26 @@ func (s *commandService) PendingForDevice(ctx context.Context, deviceID string, 
 	if limit <= 0 {
 		limit = 10
 	}
-	unlock := s.locks.lock(deviceLockKey(deviceID))
-	defer unlock()
-	cmds, err := s.store.NextCommands(ctx, deviceID, deliverableStatuses, limit)
-	if err != nil {
-		return nil, fmt.Errorf("command: pending: %w", err)
-	}
-	out := make([]Command, 0, len(cmds))
-	for i := range cmds {
-		if err := s.markSent(ctx, &cmds[i]); err != nil {
-			return out, err
+	out, err := func() ([]Command, error) {
+		unlock := s.locks.lock(deviceLockKey(deviceID))
+		defer unlock()
+		cmds, err := s.store.NextCommands(ctx, deviceID, deliverableStatuses, limit)
+		if err != nil {
+			return nil, fmt.Errorf("command: pending: %w", err)
 		}
-		out = append(out, cmds[i])
+		out := make([]Command, 0, len(cmds))
+		for i := range cmds {
+			if err := s.markSent(ctx, &cmds[i]); err != nil {
+				return out, err
+			}
+			out = append(out, cmds[i])
+		}
+		return out, nil
+	}()
+	for i := range out {
+		s.renderForDelivery(ctx, &out[i])
 	}
-	return out, nil
+	return out, err
 }
 
 // ReportResult implements CommandService.

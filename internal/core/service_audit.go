@@ -27,7 +27,7 @@ func (s *auditService) Record(ctx context.Context, e AuditEvent) error {
 	if e.Details != nil {
 		d := make(map[string]string, len(e.Details))
 		for k, v := range e.Details {
-			d[k] = v
+			d[k] = RedactInstallTickets(v) // never an install ticket in the audit log
 		}
 		e.Details = d
 	}

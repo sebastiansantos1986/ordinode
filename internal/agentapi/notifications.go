@@ -156,6 +156,10 @@ func (s *Service) RecordAction(ctx context.Context, agentID, notificationID stri
 	if !slices.Contains(core.NotificationActions, in.Action) {
 		return nil, false, invalidf("action %q is not allowed", in.Action)
 	}
+	// Serialized so that two concurrent submissions cannot both pass the
+	// one-action-per-agent check below.
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	a, n, err := s.agentNotification(ctx, agentID, notificationID)
 	if err != nil {
 		return nil, false, err
@@ -164,6 +168,13 @@ func (s *Service) RecordAction(ctx context.Context, agentID, notificationID stri
 		return s.duplicateAction(prev, a, n)
 	} else if !errors.Is(err, core.ErrNotFound) {
 		return nil, false, err
+	}
+	// One action per notification and agent: a later submission (any
+	// action_id) is answered with the recorded one, idempotently.
+	if prev, err := s.agentActionFor(ctx, n.ID, a.ID); err != nil {
+		return nil, false, err
+	} else if prev != nil {
+		return prev, true, nil
 	}
 	now := s.now()
 	act := &core.NotificationAction{
@@ -196,6 +207,25 @@ func (s *Service) RecordAction(ctx context.Context, agentID, notificationID stri
 		s.cfg.Log.Warn("agentapi: update notification after action", "notification", n.ID, "err", err)
 	}
 	return act, false, nil
+}
+
+// agentActionFor returns the action agentID recorded for notificationID, or nil.
+func (s *Service) agentActionFor(ctx context.Context, notificationID, agentID string) (*core.NotificationAction, error) {
+	for off := 0; ; off += core.MaxPageLimit {
+		list, err := s.cfg.Store.ListNotificationActions(ctx, core.NotificationActionFilter{NotificationID: notificationID,
+			Page: core.Page{Limit: core.MaxPageLimit, Offset: off}})
+		if err != nil {
+			return nil, err
+		}
+		for i := range list {
+			if list[i].AgentID == agentID {
+				return &list[i], nil
+			}
+		}
+		if len(list) < core.MaxPageLimit {
+			return nil, nil
+		}
+	}
 }
 
 // duplicateAction returns a stored action for a repeated ActionID. An

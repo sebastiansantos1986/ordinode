@@ -1,17 +1,29 @@
 #!/bin/bash
+# Builds the Ordinode Agent daemon for macOS 13+: dist/ordinode-agentd (universal, ad-hoc signed).
+# The daemon runs as root from the LaunchDaemon com.ordinode.agent (see install-on-mac.sh).
+#
+# Sources/NotificationHelper/ (the former per-user SwiftUI app) is NOT built: it will become the
+# per-user notification helper (README "Notifications (TODO)").
 set -euo pipefail
 
 SCRIPT_DIRECTORY="$(cd "$(dirname "$0")" && pwd)"
 PROJECT_DIRECTORY="$(cd "$SCRIPT_DIRECTORY/.." && pwd)"
 BUILD_DIRECTORY="${ORDINODE_BUILD_DIRECTORY:-$PROJECT_DIRECTORY/dist}"
-APP_DIRECTORY="$BUILD_DIRECTORY/Ordinode Agent.app"
-CONTENTS_DIRECTORY="$APP_DIRECTORY/Contents"
 MODULE_CACHE_DIRECTORY="${TMPDIR:-/tmp}/ordinode-swift-module-cache"
+OUTPUT="$BUILD_DIRECTORY/ordinode-agentd"
+
+SOURCES=(
+  "$PROJECT_DIRECTORY/Sources/AgentPaths.swift"
+  "$PROJECT_DIRECTORY/Sources/AgentIdentity.swift"
+  "$PROJECT_DIRECTORY/Sources/APIClient.swift"
+  "$PROJECT_DIRECTORY/Sources/InventoryCollector.swift"
+  "$PROJECT_DIRECTORY/Sources/Models.swift"
+  "$PROJECT_DIRECTORY"/Sources/Daemon/*.swift
+)
 
 mkdir -p "$BUILD_DIRECTORY" "$MODULE_CACHE_DIRECTORY"
-TEMP_APP_DIRECTORY="$(mktemp -d "$BUILD_DIRECTORY/.OrdinodeAgent.XXXXXX")/Ordinode Agent.app"
-trap 'rm -rf "$(dirname "$TEMP_APP_DIRECTORY")"' EXIT
-mkdir -p "$TEMP_APP_DIRECTORY/Contents/MacOS" "$TEMP_APP_DIRECTORY/Contents/Resources"
+TEMP_DIRECTORY="$(mktemp -d "$BUILD_DIRECTORY/.ordinode-agentd.XXXXXX")"
+trap 'rm -rf "$TEMP_DIRECTORY"' EXIT
 
 for ARCHITECTURE in arm64 x86_64; do
   CLANG_MODULE_CACHE_PATH="$MODULE_CACHE_DIRECTORY/$ARCHITECTURE" \
@@ -21,44 +33,20 @@ for ARCHITECTURE in arm64 x86_64; do
     -swift-version 5 \
     -parse-as-library \
     -O \
-    -o "$BUILD_DIRECTORY/OrdinodeAgent-$ARCHITECTURE" \
-    "$PROJECT_DIRECTORY"/Sources/*.swift \
-    -framework SwiftUI \
-    -framework AppKit \
+    -o "$TEMP_DIRECTORY/ordinode-agentd-$ARCHITECTURE" \
+    "${SOURCES[@]}" \
     -framework Security \
-    -framework UserNotifications
+    -framework CryptoKit
 done
 
 xcrun lipo -create \
-  "$BUILD_DIRECTORY/OrdinodeAgent-arm64" \
-  "$BUILD_DIRECTORY/OrdinodeAgent-x86_64" \
-  -output "$TEMP_APP_DIRECTORY/Contents/MacOS/OrdinodeAgent"
-rm -f "$BUILD_DIRECTORY/OrdinodeAgent-arm64" "$BUILD_DIRECTORY/OrdinodeAgent-x86_64"
+  "$TEMP_DIRECTORY/ordinode-agentd-arm64" \
+  "$TEMP_DIRECTORY/ordinode-agentd-x86_64" \
+  -output "$TEMP_DIRECTORY/ordinode-agentd"
+# Ad-hoc signature with a fixed identifier. Production: Developer ID + hardened runtime + notarization,
+# so the System keychain access list (which trusts this executable) survives updates.
+codesign --force --sign - --identifier com.ordinode.agentd "$TEMP_DIRECTORY/ordinode-agentd"
+mv -f "$TEMP_DIRECTORY/ordinode-agentd" "$OUTPUT"
 
-cp "$PROJECT_DIRECTORY/Info.plist" "$TEMP_APP_DIRECTORY/Contents/Info.plist"
-
-# Optional app icon (a 1024x1024 PNG). The PatchOps artwork was not carried over; set
-# ORDINODE_ICON_PNG to the Ordinode artwork when it exists (TODO M4/M7).
-ICON_SOURCE="${ORDINODE_ICON_PNG:-}"
-if [ -f "$ICON_SOURCE" ]; then
-  ICONSET="$(dirname "$TEMP_APP_DIRECTORY")/AppIcon.iconset"
-  mkdir -p "$ICONSET"
-  for SIZE in 16 32 128 256 512; do
-    sips -z "$SIZE" "$SIZE" "$ICON_SOURCE" --out "$ICONSET/icon_${SIZE}x${SIZE}.png" >/dev/null
-    sips -z "$((SIZE * 2))" "$((SIZE * 2))" "$ICON_SOURCE" --out "$ICONSET/icon_${SIZE}x${SIZE}@2x.png" >/dev/null
-  done
-  iconutil -c icns "$ICONSET" -o "$TEMP_APP_DIRECTORY/Contents/Resources/AppIcon.icns"
-fi
-codesign --force --deep --sign - "$TEMP_APP_DIRECTORY"
-
-if [ -e "$APP_DIRECTORY" ]; then
-  BACKUP_DIRECTORY="$BUILD_DIRECTORY/Ordinode Agent.previous.app"
-  if [ -e "$BACKUP_DIRECTORY" ]; then
-    mv "$BACKUP_DIRECTORY" "$BUILD_DIRECTORY/Ordinode Agent.previous.$(date +%Y%m%d%H%M%S).app"
-  fi
-  mv "$APP_DIRECTORY" "$BACKUP_DIRECTORY"
-fi
-mv "$TEMP_APP_DIRECTORY" "$APP_DIRECTORY"
-
-echo "Built: $APP_DIRECTORY"
+echo "Built: $OUTPUT"
 echo "Signature: local ad-hoc test signature"

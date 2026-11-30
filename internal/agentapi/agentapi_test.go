@@ -577,9 +577,10 @@ func TestInventorySnapshotShape(t *testing.T) {
 	if len(s.InstalledApps) != 1 || s.InstalledApps[0] != (core.InstalledApp{Name: "7-Zip", Identifier: "7-Zip", Version: "24.08", Publisher: "Igor Pavlov", InstallSource: "machine"}) {
 		t.Errorf("apps = %+v", s.InstalledApps)
 	}
-	// MDM device: only empty fields filled.
+	// MDM device: the agent never sets or changes its fields, not even
+	// empty ones (MDM is the only writer).
 	got, _ := e.store.GetDevice(bg, d.ID)
-	if got.Model != "Dell Latitude 7440" || got.DeviceName != "Real Mac" || got.OSVersion != "15.1" {
+	if got.Model != "" || got.DeviceName != "Real Mac" || got.OSVersion != "15.1" || got.SerialNumber != d.SerialNumber {
 		t.Errorf("device = %+v", got)
 	}
 	a, _ := e.store.GetAgent(bg, res.Agent.ID)
@@ -799,16 +800,28 @@ func TestDeployAndInstallTicket(t *testing.T) {
 	if len(cmds) != 2 || cmds[0].Type != core.CommandInstallAgentConfig || cmds[1].Type != core.CommandInstallAgent {
 		t.Fatalf("commands = %+v", cmds)
 	}
-	// The ticket is in the config profile; no enrollment token was created yet.
-	ticket := ticketFromProfile(t, cmds[0].ApplePayload)
-	if !IsInstallTicket(ticket) {
-		t.Fatalf("payload secret %q is not a ticket", ticket)
+	// The stored command carries only the placeholder; no enrollment token
+	// was created yet.
+	if stored := ticketFromProfile(t, cmds[0].ApplePayload); stored != core.AgentInstallSecretPlaceholder {
+		t.Fatalf("stored payload secret = %q", stored)
+	}
+	if _, err := e.svc.Enroll(bg, enrollReq(core.AgentInstallSecretPlaceholder, newAgentKey(t), core.PlatformMacOS, "C02DEPLOY01")); !errors.Is(err, core.ErrTokenInvalid) {
+		t.Fatalf("placeholder: %v", err)
 	}
 	if tokensAfter, _ := e.store.ListAgentTokens(bg, core.Page{}); len(tokensAfter) != len(tokensBefore) {
 		t.Fatal("Deploy created an enrollment token whose secret would be in the payload")
 	}
-	if strings.Contains(string(cmds[1].ApplePayload), ticket) {
-		t.Error("InstallEnterpriseApplication payload carries the ticket")
+	// The ticket is put into the profile at delivery only; the package
+	// command has nothing to render.
+	ticket := ticketFromProfile(t, e.cmds.deliver(t, e.svc, cmds[0].ID).ApplePayload)
+	if !IsInstallTicket(ticket) || ticket == core.AgentInstallSecretPlaceholder {
+		t.Fatalf("delivered secret %q is not a ticket", ticket)
+	}
+	if again, _ := e.cmds.Get(bg, cmds[0].ID); strings.Contains(string(again.ApplePayload), strings.TrimPrefix(ticket, TicketPrefix)) {
+		t.Fatal("delivered ticket stored in the command")
+	}
+	if d := e.cmds.deliver(t, e.svc, cmds[1].ID); !bytes.Equal(d.ApplePayload, cmds[1].ApplePayload) {
+		t.Error("InstallEnterpriseApplication payload was rendered")
 	}
 	if ev := e.audit.find("agent.deploy_queued"); len(ev) != 1 || strings.Contains(ev[0].Details["commands"], ticket) {
 		t.Errorf("deploy audit = %+v", ev)
@@ -821,8 +834,8 @@ func TestDeployAndInstallTicket(t *testing.T) {
 		}
 	}
 
-	// A viewer who copies the ticket from the stored payload cannot use it
-	// before the device acknowledged the install.
+	// Even the device's own ticket is refused before the device
+	// acknowledged the install.
 	k := newAgentKey(t)
 	if _, err := e.svc.Enroll(bg, enrollReq(ticket, k, core.PlatformMacOS, "C02DEPLOY01")); !errors.Is(err, core.ErrConflict) {
 		t.Fatalf("before ack: %v, want ErrConflict (retry)", err)
@@ -846,12 +859,25 @@ func TestDeployAndInstallTicket(t *testing.T) {
 	if tok.DeviceID != mac.ID || tok.MaxUses != 1 || tok.Uses != 1 {
 		t.Errorf("exchanged token = %+v", tok)
 	}
-	// Replay: ticket burned, the agent enrolled with it revoked.
+	// The Mac stops carrying the ticket: the configuration profile is
+	// queued again without EnrollmentToken, and delivered as stored.
+	scrub := e.cmds.cmds[e.cmds.order[len(e.cmds.order)-1]]
+	if scrub.Type != core.CommandInstallAgentConfig || scrub.DeviceID != mac.ID || ticketFromProfile(t, scrub.ApplePayload) != "" {
+		t.Fatalf("scrub command = %+v", scrub)
+	}
+	if d := e.cmds.deliver(t, e.svc, scrub.ID); ticketFromProfile(t, d.ApplePayload) != "" {
+		t.Fatal("scrub profile rendered with a ticket")
+	}
+	// A redeemed ticket is not rendered again.
+	if again := ticketFromProfile(t, e.cmds.deliver(t, e.svc, cmds[0].ID).ApplePayload); again != core.AgentInstallSecretPlaceholder {
+		t.Fatalf("redelivery after redemption rendered %q", again)
+	}
+	// Replay: ticket burned, the agent enrolled with it purged.
 	if _, err := e.svc.Enroll(bg, enrollReq(ticket, newAgentKey(t), core.PlatformMacOS, "C02DEPLOY01")); !errors.Is(err, core.ErrTokenInvalid) {
 		t.Fatalf("replay: %v", err)
 	}
-	if a, _ := e.store.GetAgent(bg, res.Agent.ID); a.Status != core.AgentStatusRevoked {
-		t.Error("agent of a replayed ticket still active")
+	if _, err := e.store.GetAgent(bg, res.Agent.ID); !errors.Is(err, core.ErrNotFound) {
+		t.Error("agent of a replayed ticket not purged")
 	}
 	found := false
 	for _, ev := range e.audit.find("agent.enroll_failed") {
@@ -864,7 +890,7 @@ func TestDeployAndInstallTicket(t *testing.T) {
 		t.Fatalf("burned ticket: %v", err)
 	}
 
-	// Windows: one command, ticket on the MSI command line; expiry.
+	// Windows: one command, ticket on the MSI command line at delivery; expiry.
 	win := e.mdmDevice(core.PlatformWindows, "PF0DEPLOY2")
 	wcmds, err := e.svc.Deploy(bg, win.ID)
 	if err != nil {
@@ -873,31 +899,52 @@ func TestDeployAndInstallTicket(t *testing.T) {
 	if len(wcmds) != 1 || wcmds[0].Type != core.CommandInstallAgent || len(wcmds[0].WindowsOps) != 2 {
 		t.Fatalf("windows commands = %+v", wcmds)
 	}
-	data := wcmds[0].WindowsOps[1].Data
-	i := strings.Index(data, "ENROLLMENTTOKEN=&quot;")
-	if i < 0 || !strings.Contains(data, "SERVERURL=&quot;https://mdm.example.com&quot;") {
-		t.Fatalf("command line: %s", data)
+	if !strings.Contains(wcmds[0].WindowsOps[1].Data, "SERVERURL=&quot;https://mdm.example.com&quot;") || msiTicket(t, wcmds[0]) != core.AgentInstallSecretPlaceholder {
+		t.Fatalf("stored command line: %s", wcmds[0].WindowsOps[1].Data)
 	}
-	wticket := data[i+len("ENROLLMENTTOKEN=&quot;"):]
-	wticket = wticket[:strings.Index(wticket, "&quot;")]
-	if !IsInstallTicket(wticket) {
+	wticket := msiTicket(t, e.cmds.deliver(t, e.svc, wcmds[0].ID))
+	if !IsInstallTicket(wticket) || wticket == core.AgentInstallSecretPlaceholder {
 		t.Fatalf("windows secret %q", wticket)
+	}
+	// Every delivery gets its own ticket; all of them belong to the deployment.
+	if w2 := msiTicket(t, e.cmds.deliver(t, e.svc, wcmds[0].ID)); w2 == wticket {
+		t.Fatal("redelivery reused the ticket")
 	}
 	e.cmds.setStatus(t, wcmds[0].ID, core.CommandAcknowledged)
 	e.clock.Advance(core.DeployAgentTokenTTL + time.Minute)
 	if _, err := e.svc.Enroll(bg, enrollReq(wticket, newAgentKey(t), core.PlatformWindows, "PF0DEPLOY2")); !errors.Is(err, core.ErrTokenInvalid) {
 		t.Fatalf("expired ticket: %v", err)
 	}
-	// Redeploy supersedes; a failed install command kills the ticket.
+	// Redeploy supersedes (the old queued command is canceled); a failed
+	// install command kills the ticket.
 	wcmds2, _ := e.svc.Deploy(bg, win.ID)
-	data = wcmds2[0].WindowsOps[1].Data
-	i = strings.Index(data, "ENROLLMENTTOKEN=&quot;")
-	t2 := data[i+len("ENROLLMENTTOKEN=&quot;"):]
-	t2 = t2[:strings.Index(t2, "&quot;")]
+	t2 := msiTicket(t, e.cmds.deliver(t, e.svc, wcmds2[0].ID))
 	e.cmds.setStatus(t, wcmds2[0].ID, core.CommandError)
 	if _, err := e.svc.Enroll(bg, enrollReq(t2, newAgentKey(t), core.PlatformWindows, "PF0DEPLOY2")); !errors.Is(err, core.ErrTokenInvalid) {
 		t.Fatalf("failed install ticket: %v", err)
 	}
+	wcmds3, _ := e.svc.Deploy(bg, win.ID)
+	if c, _ := e.cmds.Get(bg, wcmds3[0].ID); c.Status != core.CommandQueued {
+		t.Fatal(c.Status)
+	}
+	if _, err := e.svc.Deploy(bg, win.ID); err != nil {
+		t.Fatal(err)
+	}
+	if c, _ := e.cmds.Get(bg, wcmds3[0].ID); c.Status != core.CommandCanceled {
+		t.Fatalf("superseded install command %s", c.Status)
+	}
+}
+
+// msiTicket returns the ENROLLMENTTOKEN of a Windows InstallAgent command.
+func msiTicket(t *testing.T, c core.Command) string {
+	t.Helper()
+	data := c.WindowsOps[1].Data
+	i := strings.Index(data, "ENROLLMENTTOKEN=&quot;")
+	if i < 0 {
+		t.Fatalf("command line: %s", data)
+	}
+	v := data[i+len("ENROLLMENTTOKEN=&quot;"):]
+	return v[:strings.Index(v, "&quot;")]
 }
 
 func ticketFromProfile(t *testing.T, payload []byte) string {

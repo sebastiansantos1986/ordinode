@@ -1,3 +1,8 @@
+// NOT BUILT (scripts/build.sh skips Sources/NotificationHelper/). This is the former per-user SwiftUI
+// agent. It is kept as the starting point of the per-user notification helper (README "Notifications
+// (TODO)"). When it is turned into the helper it must NOT enroll, hold the agent identity, read the
+// enrollment token or talk to Ordinode itself: it only shows what the root daemon sends it over the
+// daemon's socket and returns the user's choice.
 import CryptoKit
 import Foundation
 import SwiftUI
@@ -153,14 +158,11 @@ final class AgentModel: ObservableObject {
             settings = value
         }
         settings.enrollmentToken = keychain.read("enrollment-token") ?? ""
-        // MDM-managed Macs: the InstallAgentConfig profile provides ServerURL / EnrollmentToken as managed
-        // preferences for com.ordinode.agent; they win over the local settings.
+        // MDM-managed Macs: the InstallAgentConfig profile provides ServerURL as a managed preference.
         let managed = UserDefaults(suiteName: "com.ordinode.agent")
         if let url = managed?.string(forKey: "ServerURL"), !url.isEmpty { settings.serverURL = url }
-        if !AgentIdentity.isEnrolled, let token = managed?.string(forKey: "EnrollmentToken"), !token.isEmpty,
-           Self.tokenHash(token) != settings.usedEnrollmentTokenHash {
-            settings.enrollmentToken = token
-        }
+        // The EnrollmentToken (install ticket) is read only by the root daemon (AgentDaemon.swift), never
+        // by a per-user process: managed preferences are world-readable.
     }
 
     static func tokenHash(_ token: String) -> String {

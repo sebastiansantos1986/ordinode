@@ -139,19 +139,10 @@ func (ca *LocalCA) IssueFromCSR(ctx context.Context, csr *x509.CertificateReques
 		tmpl.ExtKeyUsage = []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}
 		validity = core.AgentCertValidity
 	case core.CertTemplateTLSServer:
-		tmpl.KeyUsage = x509.KeyUsageDigitalSignature
-		if _, ok := csr.PublicKey.(*rsa.PublicKey); ok {
-			tmpl.KeyUsage |= x509.KeyUsageKeyEncipherment
-		}
-		tmpl.ExtKeyUsage = []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}
-		copySANs(tmpl, csr)
-		if len(tmpl.DNSNames) == 0 && len(tmpl.IPAddresses) == 0 {
-			if csr.Subject.CommonName == "" {
-				return nil, invalid("TLS server CSR without CN or SANs")
-			}
-			addHost(tmpl, csr.Subject.CommonName)
-		}
-		validity = MaxTLSServerValidity
+		// serverAuth certificates are issued only by IssueTLSServer (the
+		// server's own MDM_TLS_AUTO certificate, key generated here). A CSR
+		// from the network can never become a server certificate.
+		return nil, invalid("tls-server certificates are only issued by IssueTLSServer, not from a CSR")
 	case core.CertTemplateProfileSigning:
 		tmpl.KeyUsage = x509.KeyUsageDigitalSignature
 		tmpl.ExtKeyUsage = []x509.ExtKeyUsage{x509.ExtKeyUsageCodeSigning, x509.ExtKeyUsageEmailProtection}
@@ -163,6 +154,11 @@ func (ca *LocalCA) IssueFromCSR(ctx context.Context, csr *x509.CertificateReques
 	}
 	if opts.CommonName != "" {
 		tmpl.Subject = pkix.Name{CommonName: opts.CommonName}
+	}
+	if isClientIdentityTemplate(opts.Template) {
+		if err := checkClientIdentityCN(tmpl.Subject.CommonName); err != nil {
+			return nil, err
+		}
 	}
 	if opts.Validity > 0 {
 		validity = opts.Validity
@@ -176,12 +172,61 @@ func (ca *LocalCA) IssueFromCSR(ctx context.Context, csr *x509.CertificateReques
 	return ca.sign(ctx, tmpl, csr.PublicKey, validity, opts)
 }
 
-func copySANs(tmpl *x509.Certificate, csr *x509.CertificateRequest) {
-	tmpl.DNSNames = append([]string(nil), csr.DNSNames...)
-	tmpl.EmailAddresses = append([]string(nil), csr.EmailAddresses...)
-	tmpl.IPAddresses = append([]net.IP(nil), csr.IPAddresses...)
-	tmpl.URIs = append(tmpl.URIs, csr.URIs...)
+// isClientIdentityTemplate reports whether t identifies a device or agent
+// (certificates the server issues to clients from their CSRs).
+func isClientIdentityTemplate(t core.CertTemplate) bool {
+	switch t {
+	case core.CertTemplateAppleIdentity, core.CertTemplateWindowsDevice, core.CertTemplateAgentIdentity:
+		return true
+	}
+	return false
 }
+
+// checkClientIdentityCN refuses a device or agent subject CN that could pass
+// for a host name: TLS clients that still fall back to the subject CN for
+// name matching (no SAN) must never accept a device certificate as the
+// server's. Device and agent identifiers (Windows DeviceID, Apple UDID,
+// "ordinode-agent:<id>", "MDM Device Identity") never contain dots, are
+// never IP addresses and never contain wildcards.
+func checkClientIdentityCN(cn string) error {
+	switch {
+	case strings.TrimSpace(cn) == "":
+		return invalid("client identity certificate without a subject CN")
+	case strings.ContainsAny(cn, ".*"):
+		return invalid("client identity CN %q looks like a host name", cn)
+	case net.ParseIP(strings.Trim(cn, "[]")) != nil:
+		return invalid("client identity CN %q is an IP address", cn)
+	}
+	return nil
+}
+
+// checkNotServerCert is the last check before signing: only the
+// CertTemplateTLSServer template (IssueTLSServer) may carry the serverAuth
+// (or anyExtendedKeyUsage) EKU or host SANs.
+func checkNotServerCert(tmpl *x509.Certificate, t core.CertTemplate) error {
+	if t == core.CertTemplateTLSServer {
+		return nil
+	}
+	for _, u := range tmpl.ExtKeyUsage {
+		if u == x509.ExtKeyUsageServerAuth || u == x509.ExtKeyUsageAny {
+			return invalid("template %q must not carry the serverAuth EKU", t)
+		}
+	}
+	for _, oid := range tmpl.UnknownExtKeyUsage {
+		if oid.Equal(oidServerAuth) || oid.Equal(oidAnyEKU) {
+			return invalid("template %q must not carry the serverAuth EKU", t)
+		}
+	}
+	if len(tmpl.DNSNames) != 0 || len(tmpl.IPAddresses) != 0 {
+		return invalid("template %q must not carry DNS or IP SANs", t)
+	}
+	return nil
+}
+
+var (
+	oidServerAuth = asn1.ObjectIdentifier{1, 3, 6, 1, 5, 5, 7, 3, 1}
+	oidAnyEKU     = asn1.ObjectIdentifier{2, 5, 29, 37, 0}
+)
 
 func addHost(tmpl *x509.Certificate, h string) {
 	if ip := net.ParseIP(h); ip != nil {
@@ -201,6 +246,9 @@ func (ca *LocalCA) sign(ctx context.Context, tmpl *x509.Certificate, pub crypto.
 		return nil, fmt.Errorf("pki: no certificate store configured")
 	}
 	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if err := checkNotServerCert(tmpl, opts.Template); err != nil {
 		return nil, err
 	}
 	ski, err := subjectKeyID(pub)

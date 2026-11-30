@@ -465,7 +465,7 @@ func TestEnrollmentConcurrent(t *testing.T) {
 		wg.Add(1)
 		go func(i int) {
 			defer wg.Done()
-			body := rstFixture(t, testSecret, csrB64(t), fmt.Sprintf("DEV%02d", i), "Device")
+			body := rstFixture(t, testSecret, csrB64(t), fmt.Sprintf("%030X%02d", 0xDE, i), "Device")
 			rec := h.do(t, http.MethodPost, core.PathWindowsEnrollment, body)
 			if rec.Code != http.StatusOK {
 				errs <- rec.Body.String()

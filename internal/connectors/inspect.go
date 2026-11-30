@@ -77,12 +77,15 @@ func (c *Capability) Observe(raw any) {
 	}
 	seen := map[string]bool{}
 	walkFields(v, "", 0, seen)
+	// Samples and field examples come from the redacted record, so secret
+	// keys and secret attribute values never reach a capability status.
+	redacted := Redact(v)
 	var sample json.RawMessage
 	c.mu.Lock()
 	need := len(c.samples) < maxSamples
 	c.mu.Unlock()
 	if need {
-		if b, err := json.Marshal(Redact(v)); err == nil {
+		if b, err := json.Marshal(redacted); err == nil {
 			sample = b
 		}
 	}
@@ -97,7 +100,7 @@ func (c *Capability) Observe(raw any) {
 	for path := range seen {
 		c.filled[path]++
 		if _, ok := c.examples[path]; !ok {
-			if ex, ok := exampleAt(v, path); ok {
+			if ex, ok := exampleAt(redacted, path); ok {
 				c.examples[path] = ex
 			}
 		}
@@ -310,13 +313,38 @@ func truncateRunes(s string, n int) string {
 
 var secretKey = regexp.MustCompile(`(?i)secret|password|token|recovery_?key|private`)
 
+// SecretAttributeName matches the name of an extension/custom attribute
+// whose value is a secret (Jamf "LAPS Password", "FileVault Recovery Key",
+// "Device PIN", ...). Such attributes keep their name, but their value is
+// under value/values, which key-name redaction alone does not catch.
+var SecretAttributeName = regexp.MustCompile(`(?i)passw|passcode|secret|token|key|laps|recovery|pin(\b|_)`)
+
+// secretAttribute reports whether m is a {name, value|values} attribute
+// whose name looks secret.
+func secretAttribute(m map[string]any) bool {
+	name, _ := m["name"].(string)
+	if name == "" {
+		name, _ = m["displayName"].(string)
+	}
+	if name == "" || !SecretAttributeName.MatchString(name) {
+		return false
+	}
+	_, v := m["value"]
+	_, vs := m["values"]
+	return v || vs
+}
+
+// attributeValueKeys are redacted in a secret attribute.
+var attributeValueKeys = map[string]bool{"value": true, "values": true}
+
 // Redact removes secret-looking keys and truncates arrays (see doc.go).
 func Redact(v any) any {
 	switch x := v.(type) {
 	case map[string]any:
 		out := make(map[string]any, len(x))
+		secretAttr := secretAttribute(x)
 		for k, child := range x {
-			if secretKey.MatchString(k) {
+			if secretKey.MatchString(k) || secretAttr && attributeValueKeys[k] {
 				out[k] = "[redacted]"
 			} else {
 				out[k] = Redact(child)

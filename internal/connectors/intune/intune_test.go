@@ -14,6 +14,7 @@ import (
 
 	"github.com/sebastiansantos1986/ordinode/internal/connectors"
 	"github.com/sebastiansantos1986/ordinode/internal/core"
+	"github.com/sebastiansantos1986/ordinode/internal/posture/query"
 )
 
 const (
@@ -125,6 +126,8 @@ func (f *fakeGraph) serve(w http.ResponseWriter, r *http.Request) {
 				f.t.Error("$search needs ConsistencyLevel: eventual")
 			}
 			f.json(w, map[string]any{"value": []any{map[string]any{"id": "g3", "displayName": "EU Sales"}}})
+		case strings.HasPrefix(q.Get("$filter"), "displayName eq 'A"):
+			f.json(w, map[string]any{"value": []any{}}) // ad-hoc names with no group
 		default:
 			f.t.Errorf("unexpected group query %v", q)
 			f.json(w, map[string]any{"value": []any{}})
@@ -471,5 +474,51 @@ func TestNormalizeHelpers(t *testing.T) {
 		rec.Apps[0].Name != "Zoom" || rec.User.Email != "a@example.com" || rec.EnrolledAt != nil || rec.LastCheckIn == nil ||
 		rec.Security.Jailbroken != nil || rec.Ownership != "company" || rec.SerialNumber != "ABC12345" || rec.Managed == nil || !*rec.Managed {
 		t.Fatalf("%+v", rec)
+	}
+}
+
+// Review F2-2: a viewer's ad-hoc query naming 25 groups displaced the
+// configured "Finance" group (the combined list was sorted, then cut at 25).
+func TestConfiguredGroupsSurviveAdhocFlood(t *testing.T) {
+	admin := `e/ Device r/ ( e/ User r/ ( e/ Group f/ Name = "Finance" ) )`
+	list := ""
+	for i := 0; i < 25; i++ {
+		if i > 0 {
+			list += ","
+		}
+		list += fmt.Sprintf("A%02d", i)
+	}
+	viewer := `e/ Device r/ ( e/ User r/ ( e/ Group f/ Name in (` + list + `) ) )`
+	n := normalizeConditions(query.PrioritizedGroups([]string{admin}, []string{viewer}, maxGroupConditions))
+	if len(n) != maxGroupConditions || n[0].Value != "Finance" {
+		t.Fatalf("normalized = %+v", n)
+	}
+
+	// A cache full of ad-hoc conditions cannot evict a configured one.
+	f := newFakeGraph(t)
+	c := f.connector(t, func(c *Config) { c.IncludeApps = false })
+	ctx := context.Background()
+	var adhoc []core.GroupCondition
+	for i := 0; i < 25; i++ {
+		adhoc = append(adhoc, core.GroupCondition{Op: "=", Value: fmt.Sprintf("A%02d", i)})
+	}
+	if _, err := c.ResolveGroups(ctx, adhoc); err != nil {
+		t.Fatal(err)
+	}
+	calls := len(f.calls)
+	if _, err := c.ResolveGroups(ctx, append([]core.GroupCondition{{Op: "=", Value: "GRP-Finance"}}, adhoc[:24]...)); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(strings.Join(f.calls[calls:], "\n"), "GRP-Finance") {
+		t.Fatal("configured condition not fetched")
+	}
+	c.mu.Lock()
+	kept := false
+	for _, w := range c.groups.Wanted {
+		kept = kept || w.Value == "GRP-Finance"
+	}
+	c.mu.Unlock()
+	if !kept {
+		t.Fatal("configured condition dropped from the cache")
 	}
 }

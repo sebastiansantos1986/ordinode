@@ -1,6 +1,7 @@
 package query
 
 import (
+	"context"
 	"math"
 	"regexp"
 	"sort"
@@ -399,6 +400,22 @@ func Run(q Query, devices []core.FleetDevice, now time.Time) []int {
 	return out
 }
 
+// RunContext is Run that stops when ctx is done (returning ctx.Err()).
+func RunContext(ctx context.Context, q Query, devices []core.FleetDevice, now time.Time) ([]int, error) {
+	out := []int{}
+	for i := range devices {
+		if i%256 == 0 {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+		}
+		if MatchDevice(q, &devices[i], now) {
+			out = append(out, i)
+		}
+	}
+	return out, nil
+}
+
 // MatchApp reports whether an app matches an App clause.
 func MatchApp(c *Clause, app core.SourceApp, now time.Time) bool {
 	if c == nil || c.Entity != EntityApp {
@@ -557,5 +574,30 @@ func ReferencedGroups(sources []string) []core.GroupCondition {
 		out = append(out, c)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Op+out[i].Value < out[j].Op+out[j].Value })
+	return out
+}
+
+// PrioritizedGroups orders group conditions for a resolver that only
+// honours the first limit conditions: every condition referenced by the
+// configured sources (rules, dashboards) comes first, then ad-hoc
+// conditions (newest source, i.e. last in adhoc, first) only while the
+// total stays within limit. Ad-hoc queries can therefore never push a
+// configured group out of the resolver's budget.
+func PrioritizedGroups(configured, adhoc []string, limit int) []core.GroupCondition {
+	out := ReferencedGroups(configured)
+	seen := map[string]bool{}
+	for _, w := range out {
+		seen[w.Op+"|"+strings.ToLower(w.Value)] = true
+	}
+	for i := len(adhoc) - 1; i >= 0 && len(out) < limit; i-- {
+		for _, w := range ReferencedGroups([]string{adhoc[i]}) {
+			k := w.Op + "|" + strings.ToLower(w.Value)
+			if seen[k] || len(out) >= limit {
+				continue
+			}
+			seen[k] = true
+			out = append(out, w)
+		}
+	}
 	return out
 }

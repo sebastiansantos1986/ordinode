@@ -163,10 +163,11 @@ Required by the changes above:
   buffer first so a failure still answers with a JSON error.
 * `GET devices/{id}/agent` checks that the device exists (404) and returns
   the first active agent (404 "no active agent" otherwise).
-* `POST agent-tokens`: both commands carry the token
-  (`ORDINODE_SERVER_URL='…' ORDINODE_ENROLLMENT_TOKEN='…' sh install-on-mac.sh`,
-  as `agents/macos/OrdinodeAgent/scripts/install.sh` expects), as the
-  `AgentTokenCreated` comment now says. Values are shell / PowerShell
+* `POST agent-tokens`: the Windows command carries the token; the Mac
+  command is `sudo ORDINODE_SERVER_URL='…' sh install-on-mac.sh` (root
+  LaunchDaemon) without the token: the installer prompts for `secret` with
+  echo off and stores it in a root-only file, so it is neither in shell
+  history nor in `ps` (as the `AgentTokenCreated` comment says). Values are shell / PowerShell
   quoted. The response is `no-store`, nothing logs or audits it
   (`TestAgentTokenCreatedCommands`).
 * `POST devices/{id}/commands` rejects `agent_install` and the types

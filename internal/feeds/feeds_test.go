@@ -6,10 +6,12 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"reflect"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -238,6 +240,8 @@ func newFakeFeeds(t *testing.T) *fakeFeeds {
 			_, _ = w.Write(f.kev)
 		case r.URL.Path == "/updates":
 			_, _ = w.Write([]byte(strings.ReplaceAll(f.updates, "BASE", f.srv.URL)))
+		case strings.HasPrefix(r.URL.Path, "/redirect/"):
+			http.Redirect(w, r, strings.TrimPrefix(r.URL.Path, "/redirect/"), http.StatusFound)
 		case strings.HasPrefix(r.URL.Path, "/cvrf/"):
 			doc, ok := f.cvrf[strings.TrimPrefix(r.URL.Path, "/cvrf/")]
 			if !ok {
@@ -618,5 +622,53 @@ func TestConcurrentRefreshWaits(t *testing.T) {
 	}
 	if !s.Ready() {
 		t.Fatal("an empty but successful MSRC list still counts as data")
+	}
+}
+
+// Review F2-5: CvrfUrl values from the updates list were fetched wherever
+// they pointed (any scheme, any host, following redirects).
+func TestMSRCCvrfURLMustStayOnMSRC(t *testing.T) {
+	var evilHits atomic.Int32
+	evil := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		evilHits.Add(1)
+		_, _ = w.Write([]byte(cvrfFixture))
+	}))
+	t.Cleanup(evil.Close)
+	f := newFakeFeeds(t)
+	f.sofa = []byte(`{"OSVersions":[]}`)
+	f.kev = []byte(`{"vulnerabilities":[]}`)
+	f.updates = `{"value":[
+		{"ID":"2026-Nov","InitialReleaseDate":"2026-11-10T08:00:00Z","CvrfUrl":"` + evil.URL + `/cvrf/2026-Nov"},
+		{"ID":"2026-Oct","InitialReleaseDate":"2026-10-14T08:00:00Z","CvrfUrl":"BASE/redirect/` + url.PathEscape(evil.URL+"/cvrf/2026-Oct") + `"},
+		{"ID":"2026-Sep","InitialReleaseDate":"2026-09-09T08:00:00Z","CvrfUrl":"http://api.msrc.microsoft.com/cvrf/v3.0/cvrf/2026-Sep"},
+		{"ID":"2026-Aug","InitialReleaseDate":"2026-08-12T08:00:00Z","CvrfUrl":"file:///etc/passwd"},
+		{"ID":"2026-Jul","InitialReleaseDate":"2026-07-08T08:00:00Z","CvrfUrl":"BASE/cvrf/2026-Jul"}]}`
+	f.cvrf["2026-Jul"] = cvrfFixture
+	s, _ := New(Config{Enabled: true, URLs: f.urls(), Clock: core.NewFixedClock(now), MSRCMonths: 6})
+	_ = s.Refresh(context.Background(), true)
+	if n := evilHits.Load(); n != 0 {
+		t.Fatalf("foreign host fetched %d times", n)
+	}
+	st := statusByKind(t, s)[core.FeedMicrosoft]
+	if st.State != core.SourceStateOK || len(s.msrcMonths) != 1 || !strings.Contains(st.Error, "not an MSRC URL") {
+		t.Fatalf("status = %+v months=%d", st.SourceCapability, len(s.msrcMonths))
+	}
+	for _, c := range []struct {
+		raw  string
+		want bool
+	}{
+		{"https://api.msrc.microsoft.com/cvrf/v3.0/cvrf/2026-Nov", true},
+		{"https://msrc.microsoft.com/x", true},
+		{"https://API.MSRC.microsoft.com:443/x", true},
+		{"http://api.msrc.microsoft.com/x", false},
+		{"https://api.msrc.microsoft.com.evil.com/x", false},
+		{"https://evil.com/?https://api.msrc.microsoft.com", false},
+		{"https://user@evil.com/x", false},
+		{"https://api.msrc.microsoft.com:8443/x", false},
+	} {
+		s2, _ := New(Config{Enabled: true, Clock: core.NewFixedClock(now)})
+		if got := s2.allowedCVRF(c.raw); got != c.want {
+			t.Errorf("allowedCVRF(%q) = %v", c.raw, got)
+		}
 	}
 }

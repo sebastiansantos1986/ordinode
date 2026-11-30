@@ -11,6 +11,7 @@ import (
 	"reflect"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/sebastiansantos1986/ordinode/internal/core"
 )
@@ -294,12 +295,27 @@ func (a *API) postureVulnerabilities(w http.ResponseWriter, r *http.Request) {
 	a.writeJSON(w, http.StatusOK, v)
 }
 
+// maxPostureQueryLen mirrors posture/query.MaxQueryLength (characters).
+const maxPostureQueryLen = 4000
+
+// checkPostureQueryLen rejects over-long queries before they are parsed.
+func checkPostureQueryLen(q string) error {
+	if len(q) > utf8.UTFMax*maxPostureQueryLen || utf8.RuneCountInString(q) > maxPostureQueryLen {
+		return fmt.Errorf("%w: query is too long (max %d characters)", core.ErrInvalid, maxPostureQueryLen)
+	}
+	return nil
+}
+
 func (a *API) postureQuery(w http.ResponseWriter, r *http.Request) {
 	s := a.cfg.Services.Posture
 	if !a.available(w, r, s) {
 		return
 	}
 	q := r.URL.Query()
+	if err := checkPostureQueryLen(q.Get("q")); err != nil {
+		a.fail(w, r, err)
+		return
+	}
 	limit, err := intParam(q, "limit")
 	if err != nil {
 		a.fail(w, r, err)
@@ -316,6 +332,10 @@ func (a *API) postureQuery(w http.ResponseWriter, r *http.Request) {
 func (a *API) postureQueryParse(w http.ResponseWriter, r *http.Request) {
 	s := a.cfg.Services.Posture
 	if !a.available(w, r, s) {
+		return
+	}
+	if err := checkPostureQueryLen(r.URL.Query().Get("q")); err != nil {
+		a.fail(w, r, err)
 		return
 	}
 	res, err := s.Parse(r.Context(), r.URL.Query().Get("q"))
@@ -1157,15 +1177,18 @@ func (a *API) createAgentToken(w http.ResponseWriter, r *http.Request) {
 }
 
 // agentTokenCreated builds the response with ready-to-copy installer
-// invocations. Both values are shell-quoted.
+// invocations (values shell / PowerShell quoted). The Mac agent is a root
+// LaunchDaemon, so its installer runs with sudo; the Mac command does not
+// carry the token: install-on-mac.sh prompts for it with echo off and
+// writes it to a root-only file, so it never ends up in shell history or
+// in a process argument list (ps).
 func agentTokenCreated(tok core.AgentEnrollmentToken, secret, serverURL string) AgentTokenCreated {
 	return AgentTokenCreated{
 		Token:  tok,
 		Secret: secret,
 		WindowsCommand: "powershell -ExecutionPolicy Bypass -File .\\Install-OrdinodeAgent.ps1 -ServerUrl " +
 			psQuote(serverURL) + " -EnrollmentToken " + psQuote(secret),
-		MacOSCommand: "ORDINODE_SERVER_URL=" + shQuote(serverURL) + " ORDINODE_ENROLLMENT_TOKEN=" + shQuote(secret) +
-			" sh install-on-mac.sh",
+		MacOSCommand: "sudo ORDINODE_SERVER_URL=" + shQuote(serverURL) + " sh install-on-mac.sh",
 	}
 }
 
@@ -1263,7 +1286,7 @@ func (a *API) installAgent(w http.ResponseWriter, r *http.Request) {
 		a.fail(w, r, err)
 		return
 	}
-	a.writeJSON(w, http.StatusCreated, itemsResponse(cmds))
+	a.writeJSON(w, http.StatusCreated, itemsResponse(redactCommands(cmds)))
 }
 
 // ---------------------------------------------------------------------------

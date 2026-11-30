@@ -15,7 +15,12 @@ import (
 // compareVersions does: both strings are lower-cased and split into runs of
 // digits and runs of letters ("10.0.26100.7171" -> 10,0,26100,7171;
 // "1.2b3" -> 1,2,b,3). Missing parts count as "0". Two numeric parts compare
-// numerically; otherwise the parts compare as strings. Returns -1, 0 or +1.
+// numerically; otherwise the parts compare as strings, except that a
+// pre-release marker (a, alpha, b, beta, rc, pre, preview, dev, ...) ranks
+// below any number, including the implicit "0" of a missing part, so
+// "1.0b1" < "1.0" < "1.0.1" and "143.0-beta" < "143.0" as in semver. Other
+// letters keep string order ("8u391" > "8", "1.1.1w" > "1.1.1"). Returns
+// -1, 0 or +1.
 //
 //	CompareVersions("142.0.7444.59", "142.0.7444.162") == -1
 //	CompareVersions("26.1", "26.1.0") == 0
@@ -42,11 +47,23 @@ func CompareVersions(a, b string) int {
 			}
 			continue
 		}
+		if lok && preReleaseTokens[r] {
+			return 1
+		}
+		if rok && preReleaseTokens[l] {
+			return -1
+		}
 		if c := strings.Compare(l, r); c != 0 {
 			return c
 		}
 	}
 	return 0
+}
+
+// preReleaseTokens are letter parts that mark a pre-release.
+var preReleaseTokens = map[string]bool{
+	"a": true, "alpha": true, "b": true, "beta": true, "rc": true, "pre": true, "preview": true,
+	"dev": true, "snapshot": true, "nightly": true, "canary": true, "ea": true,
 }
 
 func versionTokens(s string) []string {

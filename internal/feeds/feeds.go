@@ -360,8 +360,38 @@ func hostOf(raw string) string {
 	return raw
 }
 
+// msrcHosts may serve CVRF documents.
+var msrcHosts = map[string]bool{"api.msrc.microsoft.com": true, "msrc.microsoft.com": true}
+
+// allowedCVRF reports whether a CvrfUrl taken from the MSRC updates list may
+// be fetched: https on an MSRC host (default port), or the same scheme and
+// host as the configured updates URL (a test server or a mirror).
+func (s *Service) allowedCVRF(raw string) bool {
+	u, err := url.Parse(raw)
+	if err != nil || u.User != nil || u.Host == "" || u.Opaque != "" {
+		return false
+	}
+	if u.Scheme == "https" && msrcHosts[strings.ToLower(u.Hostname())] && (u.Port() == "" || u.Port() == "443") {
+		return true
+	}
+	base, err := url.Parse(s.urls.MSRCUpdates)
+	return err == nil && base.Host != "" && (u.Scheme == "https" || u.Scheme == "http") &&
+		strings.EqualFold(u.Scheme, base.Scheme) && strings.EqualFold(u.Host, base.Host)
+}
+
+// getNoRedirect is get without following redirects (a 3xx is an error).
+func (s *Service) getNoRedirect(ctx context.Context, rawURL string, timeout time.Duration, limit int64) (*fetchResult, error) {
+	c := *s.http
+	c.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	return s.fetch(ctx, &c, rawURL, timeout, limit, "", "")
+}
+
 // get performs a (conditional) GET with a timeout and a size limit.
 func (s *Service) get(ctx context.Context, rawURL string, timeout time.Duration, limit int64, etag, lastModified string) (*fetchResult, error) {
+	return s.fetch(ctx, s.http, rawURL, timeout, limit, etag, lastModified)
+}
+
+func (s *Service) fetch(ctx context.Context, client *http.Client, rawURL string, timeout time.Duration, limit int64, etag, lastModified string) (*fetchResult, error) {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
@@ -376,7 +406,7 @@ func (s *Service) get(ctx context.Context, rawURL string, timeout time.Duration,
 	if lastModified != "" {
 		req.Header.Set("If-Modified-Since", lastModified)
 	}
-	resp, err := s.http.Do(req)
+	resp, err := client.Do(req)
 	if err != nil {
 		var ue *url.Error
 		if errors.As(err, &ue) {
@@ -520,7 +550,13 @@ func (s *Service) loadMSRC(ctx context.Context) *core.FeedState {
 			s.mu.Unlock()
 			continue
 		}
-		doc, err := s.get(ctx, m.CvrfURL, cvrfTimeout, maxCVRFBytes, "", "")
+		var doc *fetchResult
+		var err error
+		if s.allowedCVRF(m.CvrfURL) {
+			doc, err = s.getNoRedirect(ctx, m.CvrfURL, cvrfTimeout, maxCVRFBytes)
+		} else {
+			err = errors.New("CvrfUrl is not an MSRC URL")
+		}
 		var rows []MSRCRow
 		if err == nil && doc.notModified {
 			err = fmt.Errorf("%s: unexpected 304", hostOf(m.CvrfURL))

@@ -12,11 +12,16 @@ SWIFT_MODULE_CACHE_PATH="$MODULE_CACHE_DIRECTORY" \
 xcrun swiftc \
   -swift-version 5 \
   -parse-as-library \
-  -o "$BUILD_DIRECTORY/sync-probe" \
+  -o # The identity lives in the System keychain and /Library/Application Support/Ordinode: run the probe
+# with sudo, on a test Mac WITHOUT the agent daemon installed (it would share its identity).
+sudo env ORDINODE_SERVER_URL="${ORDINODE_SERVER_URL:-}" "$BUILD_DIRECTORY/sync-probe" \
   "$PROJECT_DIRECTORY/Sources/Models.swift" \
   "$PROJECT_DIRECTORY/Sources/InventoryCollector.swift" \
   "$PROJECT_DIRECTORY/Sources/APIClient.swift" \
   "$PROJECT_DIRECTORY/Sources/AgentIdentity.swift" \
+  "$PROJECT_DIRECTORY/Sources/AgentPaths.swift" \
   "$PROJECT_DIRECTORY/Tools/SyncProbe.swift"
 
-"$BUILD_DIRECTORY/sync-probe"
+# The identity lives in the System keychain and /Library/Application Support/Ordinode: run the probe
+# with sudo, on a test Mac WITHOUT the agent daemon installed (it would share its identity).
+sudo env ORDINODE_SERVER_URL="${ORDINODE_SERVER_URL:-}" "$BUILD_DIRECTORY/sync-probe"
