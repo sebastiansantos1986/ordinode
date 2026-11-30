@@ -5,6 +5,7 @@ import (
 	"io/fs"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"regexp"
 	"strings"
 	"testing"
@@ -13,7 +14,7 @@ import (
 )
 
 func TestFSContainsAssets(t *testing.T) {
-	for _, name := range []string{"index.html", "app.js", "style.css", "favicon.svg"} {
+	for _, name := range append([]string{"index.html", "style.css", "favicon.svg"}, scripts...) {
 		b, err := fs.ReadFile(FS(), name)
 		if err != nil {
 			t.Fatalf("%s: %v", name, err)
@@ -23,7 +24,7 @@ func TestFSContainsAssets(t *testing.T) {
 		}
 	}
 	index, _ := fs.ReadFile(FS(), "index.html")
-	for _, want := range []string{`src="app.js"`, `href="style.css"`, `name="viewport"`} {
+	for _, want := range []string{`href="style.css"`, `name="viewport"`} {
 		if !strings.Contains(string(index), want) {
 			t.Errorf("index.html missing %s", want)
 		}
@@ -34,7 +35,7 @@ func TestFSContainsAssets(t *testing.T) {
 // no inline scripts or style attributes, no innerHTML.
 func TestNoExternalOrInlineContent(t *testing.T) {
 	external := regexp.MustCompile(`(?i)(src|href)\s*=\s*["']?(https?:)?//`)
-	for _, name := range []string{"index.html", "app.js", "style.css"} {
+	for _, name := range append([]string{"index.html", "style.css"}, scripts...) {
 		b, _ := fs.ReadFile(FS(), name)
 		s := string(b)
 		if external.MatchString(s) {
@@ -51,11 +52,13 @@ func TestNoExternalOrInlineContent(t *testing.T) {
 	if regexp.MustCompile(`\sstyle\s*=`).Match(index) {
 		t.Error("index.html contains style attributes (blocked by CSP)")
 	}
-	js, _ := fs.ReadFile(FS(), "app.js")
-	code := regexp.MustCompile(`(?m)^\s*//.*$`).ReplaceAllString(string(js), "")
-	for _, bad := range []string{".innerHTML", ".outerHTML", "insertAdjacentHTML", "document.write", "eval("} {
-		if strings.Contains(code, bad) {
-			t.Errorf("app.js uses %s", bad)
+	for _, name := range scripts {
+		js, _ := fs.ReadFile(FS(), name)
+		code := regexp.MustCompile(`(?m)^\s*//.*$`).ReplaceAllString(string(js), "")
+		for _, bad := range []string{".innerHTML", ".outerHTML", "insertAdjacentHTML", "document.write", "eval(", "new Function", "setAttribute('style'", ".cssText"} {
+			if strings.Contains(code, bad) {
+				t.Errorf("%s uses %s", name, bad)
+			}
 		}
 	}
 }
@@ -95,5 +98,99 @@ func TestHandler(t *testing.T) {
 	res.Body.Close()
 	if res.StatusCode != http.StatusNotFound {
 		t.Errorf("missing asset: %d", res.StatusCode)
+	}
+}
+
+// scripts are the console's JavaScript files, in load order (plain script
+// tags, no build step).
+var scripts = []string{"app.js", "fleet.js", "patching.js", "agents.js"}
+
+// Every script is loaded by index.html, deferred, after app.js (the feature
+// scripts register on window.Ordinode, which app.js defines).
+func TestScriptsLoadedInOrder(t *testing.T) {
+	index, _ := fs.ReadFile(FS(), "index.html")
+	last := -1
+	for _, name := range scripts {
+		tag := `<script src="` + name + `" defer></script>`
+		i := strings.Index(string(index), tag)
+		if i < 0 {
+			t.Errorf("index.html does not load %s with %s", name, tag)
+			continue
+		}
+		if i < last {
+			t.Errorf("%s is loaded before an earlier script", name)
+		}
+		last = i
+	}
+}
+
+// The merged sidebar (docs/merge-patchops.md §3.3): every entry links to a
+// hash route that a script registers.
+func TestSidebarRoutes(t *testing.T) {
+	index, _ := fs.ReadFile(FS(), "index.html")
+	var js strings.Builder
+	for _, name := range scripts {
+		b, _ := fs.ReadFile(FS(), name)
+		js.Write(b)
+	}
+	entries := map[string]string{
+		"#/agents": "Agents", "#/posture": "Posture", "#/posture/dashboards": "Dashboards", "#/posture/explore": "Explore",
+		"#/posture/vulnerabilities": "Vulnerabilities", "#/posture/rules": "Device rules", "#/findings": "Findings",
+		"#/catalog": "Patch catalog", "#/remediations": "Remediation drafts", "#/update-plans": "Update plans",
+		"#/notifications": "End-user notifications", "#/reports/evidence": "Evidence reports",
+		"#/settings/sources": "Integrations &amp; sources", "#/settings/agent": "Agent settings",
+	}
+	for href, label := range entries {
+		link := regexp.MustCompile(`<a class="nav-link" href="` + regexp.QuoteMeta(href) + `" data-section="[a-z-]+">` + regexp.QuoteMeta(label) + `</a>`)
+		if !link.Match(index) {
+			t.Errorf("sidebar has no entry %q -> %s", label, href)
+		}
+		// The route regexp as written in the scripts, e.g. /^\/posture\/rules$/.
+		re := `/^` + strings.ReplaceAll(strings.TrimPrefix(href, "#"), "/", `\/`) + `$/`
+		if !strings.Contains(js.String(), re) {
+			t.Errorf("no script registers the route %s (%s)", href, re)
+		}
+	}
+	for _, group := range []string{"Security posture", "Patch management"} {
+		if !strings.Contains(string(index), group) {
+			t.Errorf("sidebar group %q missing", group)
+		}
+	}
+}
+
+// Every admin API path the feature scripts call is one of api.FleetRoutes
+// or an existing route (listed in NOTES.md for the e2e UI test).
+func TestFleetCallsDocumented(t *testing.T) {
+	notes, err := fs.ReadFile(os.DirFS("."), "NOTES.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	call := regexp.MustCompile(`(?:\bapi\(\s*'[A-Z]+'\s*,\s*|\bget\(\s*|download\(\s*)'(/[^']*)'`)
+	for _, name := range scripts[1:] {
+		b, _ := fs.ReadFile(FS(), name)
+		for _, m := range call.FindAllStringSubmatch(string(b), -1) {
+			if !strings.Contains(string(notes), " "+m[1]) && !strings.Contains(string(notes), "`"+m[1]) {
+				t.Errorf("%s calls %s, which web/NOTES.md does not list", name, m[1])
+			}
+		}
+	}
+}
+
+// The status of agent-only devices is labelled "Agent only"
+// (docs/merge-patchops.md §5.3).
+func TestUnmanagedLabel(t *testing.T) {
+	b, _ := fs.ReadFile(FS(), "app.js")
+	if !strings.Contains(string(b), "case 'unmanaged': return ['Agent only', 'gray'];") {
+		t.Error("app.js does not label status unmanaged as Agent only")
+	}
+}
+
+// Remediation drafts and notifications are labelled as a simulation.
+func TestSimulationLabelled(t *testing.T) {
+	b, _ := fs.ReadFile(FS(), "patching.js")
+	for _, want := range []string{"Simulation only", "pill('Simulation'"} {
+		if !strings.Contains(string(b), want) {
+			t.Errorf("patching.js lacks %q", want)
+		}
 	}
 }

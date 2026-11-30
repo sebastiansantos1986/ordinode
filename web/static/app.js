@@ -16,6 +16,7 @@
   // 'token' (API token kept in sessionStorage for this tab).
   var state = { info: null, route: 0, restoreFocus: null, flash: null, auth: null, loginPanel: 'password' };
   var READ_ONLY_TIP = 'Viewers have read-only access';
+  var deviceTabs = [];
 
   // ---------------------------------------------------------------------
   // DOM helpers
@@ -602,10 +603,10 @@
     showShell();
     if (state.info) updateUserChip();
     var cur = currentPath();
-    var match = null, view = null, section = '';
+    var match = null, view = null, section = '', routeTitle = '';
     for (var i = 0; i < routes.length; i++) {
       var m = routes[i][0].exec(cur.path);
-      if (m) { match = m; view = routes[i][1]; section = routes[i][2]; break; }
+      if (m) { match = m; view = routes[i][1]; section = routes[i][2]; routeTitle = routes[i][3] || ''; break; }
     }
     if (!view) { location.replace('#/dashboard'); return; }
     document.querySelectorAll('#sidebar a[data-section]').forEach(function (a) {
@@ -654,10 +655,60 @@
       return view.apply(null, [ctx].concat(match.slice(1).map(decodeURIComponent)));
     }).catch(function (e) {
       if (!ctx.alive() || (e && e.status === 401)) return;
-      ctx.mount(pageHead('Something went wrong'),
+      if (e && e.status === 501) {
+        ctx.mount(notAvailable(routeTitle || 'This page', e));
+        return;
+      }
+      ctx.mount(pageHead(routeTitle || 'Something went wrong'),
         h('p', { class: 'error-box', role: 'alert', text: errMsg(e) }),
         h('div', null, button('Try again', function () { render(); })));
     });
+  }
+
+  // notAvailable is the page shown when the server answers 501: the feature
+  // exists in the console but its service is not enabled (or not built yet)
+  // on this server.
+  function notAvailable(title, e) {
+    return [pageHead(title),
+      h('section', { class: 'card empty-card', role: 'status' },
+        h('h2', { text: 'Not available yet' }),
+        h('p', { class: 'muted', text: 'This server does not provide this feature yet (HTTP 501). It appears here automatically once the server is updated or the feature is enabled in its configuration.' }),
+        e && e.message ? h('p', { class: 'muted small', text: 'Server message: ' + e.message }) : null,
+        h('div', null, button('Try again', function () { render(); })))];
+  }
+
+  // isUnavailable: the API answered 501 (service not enabled / not built).
+  function isUnavailable(e) { return !!(e && e.status === 501); }
+
+  // download fetches an authenticated file (CSV, JSON) and saves it. A plain
+  // link would not carry the API token in token mode.
+  function download(path, filename) {
+    var t = sessionStorage.getItem(TOKEN_KEY);
+    var headers = { 'X-Requested-With': 'ordinode' };
+    if (t) headers.Authorization = 'Bearer ' + t;
+    return fetch(API + path, { headers: headers, cache: 'no-store', credentials: 'same-origin' }).catch(function () {
+      throw new ApiError(0, 'network', 'Cannot reach the server.');
+    }).then(function (res) {
+      if (!res.ok) {
+        return res.text().then(function (text) {
+          var e = {};
+          try { e = (JSON.parse(text) || {}).error || {}; } catch (x) { e = {}; }
+          throw new ApiError(res.status, e.code || '', res.status === 501 ? 'Not available on this server yet.' : (e.message || 'Download failed (HTTP ' + res.status + ')'));
+        });
+      }
+      var cd = res.headers.get('Content-Disposition') || '';
+      var m = /filename="?([^";]+)"?/.exec(cd);
+      return res.blob().then(function (blob) { saveBlob(blob, m ? m[1] : filename); });
+    });
+  }
+
+  function saveBlob(blob, filename) {
+    var a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = String(filename || 'download').replace(/[\\/:*?"<>|\u0000-\u001f]/g, '_');
+    document.body.append(a);
+    a.click();
+    setTimeout(function () { URL.revokeObjectURL(a.href); a.remove(); }, 0);
   }
 
   function crumbs(parts) {
@@ -756,7 +807,7 @@
   // Status helpers
 
   var DELIVERABLE = ['queued', 'sent', 'notnow'];
-  var DEVICE_STATUSES = [['', 'All statuses'], ['enrolled', 'Managed'], ['pending', 'Enrolling'], ['unenrolling', 'Unenrolling'], ['unenrolled', 'Unenrolled']];
+  var DEVICE_STATUSES = [['', 'All statuses'], ['enrolled', 'Managed'], ['pending', 'Enrolling'], ['unenrolling', 'Unenrolling'], ['unenrolled', 'Unenrolled'], ['unmanaged', 'Agent only']];
 
   var COMMAND_LABELS = {
     DeviceInformation: 'Update inventory', SecurityInfo: 'Security info', InstalledApplicationList: 'Installed application list',
@@ -789,6 +840,7 @@
       case 'pending': return ['Enrolling', 'orange'];
       case 'unenrolling': return ['Unenrolling', 'red'];
       case 'unenrolled': return ['Unenrolled', 'gray'];
+      case 'unmanaged': return ['Agent only', 'gray'];
     }
     return [d.status || 'Unknown', 'gray'];
   }
@@ -827,8 +879,10 @@
     return Promise.all([
       get('/devices', { limit: 500 }),
       fetchPending(),
-      soft(get('/audit', { limit: 8 }))
+      soft(get('/audit', { limit: 8 })),
+      get('/posture').catch(function () { return null; })
     ]).then(function (r) {
+      var posture = r[3];
       var all = items(r[0]);
       var more = r[0] && r[0].next_offset != null;
       var plus = more ? '+' : '';
@@ -852,7 +906,22 @@
         statTile('Managed', managed + plus, 'Enrolled and accepting commands', '#/devices?status=enrolled'),
         statTile('Checked in (24 h)', seen24 + plus, stale ? stale + ' managed not seen for 7+ days' : 'Every managed computer seen within 7 days', null),
         statTile('Pending commands', pending.failed ? '—' : pending.list.length + (pending.more ? '+' : ''), 'Queued, sent or Not now', '#/commands?status=pending'),
-        encTile);
+        encTile,
+        posture ? statTile('Posture score', posture.summary && posture.summary.score != null ? posture.summary.score + ' / 100' : '—',
+          posture.summary && posture.summary.devices ? plural(posture.summary.devices, 'device') + ' across all sources' : 'No devices in any source yet', '#/posture') : null);
+      var riskCard = null;
+      if (posture) {
+        var risks = (posture.top_risks || []).slice(0, 5);
+        riskCard = h('section', { class: 'card', 'aria-labelledby': 'dash-risk' },
+          h('div', { class: 'card-head' }, h('h2', { id: 'dash-risk', text: 'Top risks' }), h('a', { href: '#/posture', text: 'Open posture' })),
+          risks.length ? h('ul', { class: 'bars' }, risks.map(function (rk) {
+            var max = Math.max.apply(null, risks.map(function (x) { return x.count; }).concat([1]));
+            var pct = Math.max(5, Math.round((rk.count / max) * 20) * 5);
+            return h('li', { class: 'bar-row' }, h('a', { href: '#/posture?issue=' + enc(rk.id), text: rk.title }),
+              h('span', { class: 'bar bar-' + sevColor(rk.severity), 'aria-hidden': 'true' }, h('span', { class: 'w' + pct })),
+              h('span', { class: 'bar-num', text: String(rk.count) }));
+          })) : h('p', { class: 'muted', text: 'No open risks.' }));
+      }
 
       var total = all.length || 1;
       function bars(rows) {
@@ -873,7 +942,8 @@
           ['Managed', managed, '#/devices?status=enrolled', 'bar-green'],
           ['Enrolling', count(function (d) { return d.status === 'pending'; }), '#/devices?status=pending', 'bar-orange'],
           ['Unenrolling', count(function (d) { return d.status === 'unenrolling'; }), '#/devices?status=unenrolling', 'bar-red'],
-          ['Unenrolled', count(function (d) { return d.status === 'unenrolled'; }), '#/devices?status=unenrolled', 'bar-gray']
+          ['Unenrolled', count(function (d) { return d.status === 'unenrolled'; }), '#/devices?status=unenrolled', 'bar-gray'],
+          ['Agent only', count(function (d) { return d.status === 'unmanaged'; }), '#/devices?status=unmanaged', 'bar-gray']
         ]) : emptyComputers());
 
       var actCard = h('section', { class: 'table-card span-all', 'aria-labelledby': 'dash-act' },
@@ -884,7 +954,7 @@
         }), 'No activity yet.')));
 
       ctx.mount(pageHead('Dashboard', more ? 'Counts cover the first 500 computers.' : null),
-        tiles, h('div', { class: 'dash-grid' }, platCard, statusCard, encSlot, actCard));
+        tiles, h('div', { class: 'dash-grid' }, platCard, statusCard, encSlot, riskCard, actCard));
 
       // Disk encryption needs each computer's newest inventory: one call
       // per computer, capped so large fleets do not flood the server.
@@ -926,6 +996,11 @@
     });
   }
 
+  // sevColor maps a severity / risk level to the console's status colours.
+  function sevColor(s) {
+    return s === 'critical' ? 'red' : s === 'high' ? 'orange' : s === 'medium' ? 'orange' : s === 'low' ? 'blue' : s === 'healthy' || s === 'none' ? 'green' : 'gray';
+  }
+
   function emptyComputers() {
     return h('div', { class: 'empty-state' }, h('p', { text: 'No computers enrolled yet.' }),
       h('a', { class: 'btn btn-primary', href: '#/enrollment' }, '+ Enroll computer'));
@@ -948,8 +1023,16 @@
     { key: 'os', label: 'OS version', val: function (d) { return d.os_version || ''; } },
     { key: 'serial', label: 'Serial number', val: function (d) { return d.serial_number || ''; } },
     { key: 'managed', label: 'Managed', val: function (d) { return managedState(d)[0]; } },
-    { key: 'user', label: 'Username', val: function (d) { return deviceUser(d).toLowerCase(); } }
+    { key: 'user', label: 'Username', val: function (d) { return deviceUser(d).toLowerCase(); } },
+    { key: 'seenby', label: 'Seen by', val: function (d, x) { return (x.seenBy[d.id] || []).join(','); } }
   ];
+
+  // SOURCE_LABELS names the posture sources (text only: no vendor logos).
+  var SOURCE_LABELS = { mdm: 'Ordinode MDM', agent: 'Ordinode Agent', intune: 'Intune', jamf: 'Jamf', crowdstrike: 'CrowdStrike' };
+  var SOURCE_SHORT = { mdm: 'MDM', agent: 'Agent', intune: 'Intune', jamf: 'Jamf', crowdstrike: 'CrowdStrike' };
+  function sourceList(sources) {
+    return ['mdm', 'agent', 'intune', 'jamf', 'crowdstrike'].filter(function (k) { return sources && sources[k]; });
+  }
 
   function viewDevices(ctx) {
     var q = ctx.query;
@@ -964,8 +1047,11 @@
     return Promise.all([
       get('/devices', { platform: platform, search: search, status: status, limit: limit, offset: offset }),
       soft(get('/devices', { limit: 500 })),
-      soft(get('/commands', { status: 'acknowledged', type: 'DeviceInformation', limit: 500 }))
+      soft(get('/commands', { status: 'acknowledged', type: 'DeviceInformation', limit: 500 })),
+      get('/posture').catch(function () { return null; })
     ]).then(function (res) {
+      var seenBy = {};
+      if (res[3]) (res[3].devices || []).forEach(function (fd) { if (fd.device_id) seenBy[fd.device_id] = sourceList(fd.sources); });
       var list = items(res[0]);
       var next = res[0] && res[0].next_offset;
       var all = items(res[1]);
@@ -973,7 +1059,7 @@
       // Newest acknowledged DeviceInformation per computer = last inventory update.
       var lastInv = {};
       items(res[2]).forEach(function (c) { if (!lastInv[c.device_id]) lastInv[c.device_id] = c.completed_at || c.updated_at; });
-      var x = { lastInv: lastInv };
+      var x = { lastInv: lastInv, seenBy: seenBy };
 
       var base = all.filter(function (d) { return (!status || d.status === status) && matchesSearch(d, search); });
       var counts = {
@@ -1061,7 +1147,8 @@
           h('td', null, d.os_version || dash()),
           h('td', { class: 'mono' }, d.serial_number || dash()),
           h('td', null, statusText(st[0], st[1])),
-          h('td', null, deviceUser(d) || dash()));
+          h('td', null, deviceUser(d) || dash()),
+          h('td', null, seenBy[d.id] ? seenBy[d.id].map(function (k) { return SOURCE_SHORT[k]; }).join(' · ') : dash()));
         cb.addEventListener('change', function () {
           if (cb.checked) sel[d.id] = true; else delete sel[d.id];
           tr.className = cb.checked ? 'selected' : '';
@@ -1299,10 +1386,33 @@
       h('div', null, h('h1', { text: name }), metaEl));
 
     // Tabs.
+    var tabBtns = {}, panels = {};
     var TABS = [['inventory', 'Inventory'], ['management', 'Management'], ['history', 'History']];
+    // Feature modules add record tabs (Posture, Patching, Agent). Their
+    // panels are filled on first open.
+    deviceTabs.forEach(function (t) {
+      TABS.push([t.id, t.label]);
+      var loaded = false;
+      panels[t.id] = h('div', { role: 'tabpanel', id: 'panel-' + t.id, 'aria-labelledby': 'tab-' + t.id, class: 'mgmt', hidden: true });
+      panels[t.id].load = function () {
+        if (loaded) return;
+        loaded = true;
+        panels[t.id].append(h('p', { class: 'loading', role: 'status', text: 'Loading…' }));
+        Promise.resolve().then(function () { return t.render(d, ctx); }).then(function (kids) {
+          if (!ctx.alive()) return;
+          clear(panels[t.id]);
+          add(panels[t.id], kids);
+          applyRole(panels[t.id]);
+        }, function (e) {
+          if (!ctx.alive()) return;
+          clear(panels[t.id]);
+          panels[t.id].append(isUnavailable(e) ? h('p', { class: 'notice', text: t.label + ' is not available on this server yet (HTTP 501).' })
+            : h('p', { class: 'error-box', role: 'alert', text: errMsg(e) }));
+        });
+      };
+    });
     var tab = q.get('tab');
     if (!TABS.some(function (t) { return t[0] === tab; })) tab = 'inventory';
-    var tabBtns = {}, panels = {};
     var tablist = h('div', { class: 'tabs', role: 'tablist', 'aria-label': 'Record sections' });
     TABS.forEach(function (t) {
       var b = h('button', { type: 'button', role: 'tab', class: 'tab', id: 'tab-' + t[0], 'aria-controls': 'panel-' + t[0], text: t[1] });
@@ -1318,6 +1428,7 @@
         tabBtns[t[0]].setAttribute('aria-selected', on ? 'true' : 'false');
         tabBtns[t[0]].setAttribute('tabindex', on ? '0' : '-1');
         panels[t[0]].hidden = !on;
+        if (on && panels[t[0]].load) panels[t[0]].load();
       });
       setQuery(function (sq) { if (name === 'inventory') sq.delete('tab'); else sq.set('tab', name); });
       if (focus) tabBtns[name].focus();
@@ -1514,7 +1625,7 @@
           confirmLabel: isMac ? 'Remove MDM profile' : 'Unenroll',
           onConfirm: function () { return api('POST', '/devices/' + enc(d.id) + '/unenroll').then(done('Unenroll requested')); }
         });
-      }, '', { disabled: d.status === 'unenrolled' || d.status === 'unenrolling', 'data-write': true }),
+      }, '', { disabled: d.status === 'unenrolled' || d.status === 'unenrolling' || d.status === 'unmanaged', 'data-write': true }),
       button('Allow re-enrollment', function () {
         openConfirm(confirmSlot, {
           title: 'Allow re-enrollment of ' + name + '?',
@@ -1528,7 +1639,7 @@
             });
           }
         });
-      }, '', { disabled: d.status === 'unenrolled', 'data-write': true }),
+      }, '', { disabled: d.status === 'unenrolled' || d.status === 'unmanaged', 'data-write': true }),
       button('Delete computer record', function () {
         openConfirm(confirmSlot, {
           title: 'Delete the record of ' + name + '?',
@@ -1540,6 +1651,8 @@
     ];
     var notice = !enrolled ? h('p', { class: 'notice', text: d.status === 'pending'
       ? 'This computer is still enrolling; commands can be sent once enrollment completes.'
+      : d.status === 'unmanaged'
+        ? 'This computer is known only through the Ordinode Agent (agent only): it has no MDM channel, so MDM commands cannot be sent. Enroll it in MDM and the same record is adopted.'
       : d.status === 'unenrolling'
         ? 'Unenroll requested' + (d.unenroll_requested_at ? ' ' + fmtAgo(d.unenroll_requested_at) : '') + ': the computer was told to remove management and becomes unenrolled when it confirms (at its next check-in).'
         : 'This computer is unenrolled; it no longer accepts commands.' }) : null;
@@ -1593,7 +1706,7 @@
 
     ctx.mount(
       crumbs([['Computers', '#/devices'], ['Inventory', '#/devices'], [name]]),
-      head, tablist, panels.inventory, panels.management, panels.history);
+      head, tablist, TABS.map(function (t) { return panels[t[0]]; }));
     selectCat(cat, false);
     selectTab(tab, false);
   }
@@ -2453,6 +2566,32 @@
   }
 
   // ---------------------------------------------------------------------
+  // Shared helpers for the feature scripts (fleet.js, patching.js,
+  // agents.js). They are loaded after this file with plain script tags and
+  // register their routes and computer-record tabs here.
+
+  window.Ordinode = Object.freeze({
+    h: h, add: add, clear: clear, svg: svg, safeHref: safeHref, field: field, select: select, button: button,
+    pill: pill, statusText: statusText, platformLabel: platformLabel, dash: dash, table: table, srOnly: srOnly,
+    tableCard: tableCard, parseTime: parseTime, fmtTime: fmtTime, fmtDate: fmtDate, fmtAgo: fmtAgo, timeEl: timeEl,
+    plural: plural, yesNo: yesNo, onOff: onOff, api: api, get: get, items: items, enc: enc, soft: soft, toast: toast, errMsg: errMsg,
+    copyText: copyText, secretBox: secretBox, isViewer: isViewer, applyRole: applyRole, crumbs: crumbs,
+    pageHead: pageHead, busy: busy, actionButton: actionButton, menuButton: menuButton, openConfirm: openConfirm,
+    newToggle: newToggle, kvGrid: kvGrid, present: present, csvCell: csvCell, short: short, statTile: statTile,
+    sevColor: sevColor, notAvailable: notAvailable, isUnavailable: isUnavailable, download: download, saveBlob: saveBlob,
+    render: render, setQuery: setQuery, currentPath: currentPath, nextId: nextId, rovingKeys: rovingKeys,
+    managedState: managedState, deviceName: deviceName, loadInfo: loadInfo,
+    SOURCE_LABELS: SOURCE_LABELS, SOURCE_SHORT: SOURCE_SHORT, sourceList: sourceList,
+    // route registers a hash route: re matches the path after "#",
+    // section is the sidebar entry (data-section) to highlight, title names
+    // the page in error and "not available" states.
+    route: function (re, fn, section, title) { routes.push([re, fn, section, title]); },
+    // deviceTab adds a computer-record tab: {id, label, render(device, ctx)
+    // -> Node(s) or a Promise of them}.
+    deviceTab: function (t) { deviceTabs.push(t); }
+  });
+
+  // ---------------------------------------------------------------------
   // Boot
 
   function boot() {
@@ -2467,6 +2606,8 @@
     }, function () { showLogin(''); });
   }
 
-  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot);
+  // The feature scripts (fleet.js, patching.js, agents.js) load after this
+  // one with defer and register their routes before DOMContentLoaded.
+  if (document.readyState !== 'complete') document.addEventListener('DOMContentLoaded', boot);
   else boot();
 })();

@@ -79,3 +79,38 @@ func TestSafeHref(t *testing.T) {
 		}
 	}
 }
+
+// TestQueryBuilderQuoting runs fleet.js's serialize (the Explore builder's
+// rows -> query text) under node: values with spaces or quotes are quoted,
+// list operators become (a,b), unary operators take no value.
+func TestQueryBuilderQuoting(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node not installed")
+	}
+	b, err := fs.ReadFile(FS(), "fleet.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	js := string(b)
+	var src strings.Builder
+	src.WriteString("var LIST_OPS = ['contains_any', 'contains_all', 'in', 'not_in']; var UNARY_OPS = ['exists', 'not_exists'];\n")
+	for _, fn := range []string{"quoteValue", "serializeFilter", "serialize"} {
+		src.WriteString(extractJSFunc(t, js, fn))
+	}
+	rows := `[{"kind":"device","field":"Platform","op":"=","value":"windows"},` +
+		`{"kind":"device","field":"User","op":"contains","value":"Ann O\"Neil"},` +
+		`{"kind":"device","field":"RiskLevel","op":"in","value":"critical, high"},` +
+		`{"kind":"device","field":"Encrypted","op":"exists","value":"x"},` +
+		`{"kind":"app","negate":true,"op":"=","value":"Google Chrome"},` +
+		`{"kind":"device","field":"Model","op":"=","value":""}]`
+	script := src.String() + "\nprocess.stdout.write(serialize(" + rows + "));\n"
+	out, err := exec.Command(node, "-e", script).Output()
+	if err != nil {
+		t.Fatalf("node: %v", err)
+	}
+	want := `e/ Device f/ Platform = windows f/ User contains 'Ann O"Neil' f/ RiskLevel in (critical,high) f/ Encrypted exists not r/ ( e/ App f/ Name = "Google Chrome" )`
+	if string(out) != want {
+		t.Errorf("serialize =\n%s\nwant\n%s", out, want)
+	}
+}

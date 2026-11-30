@@ -1,0 +1,1234 @@
+// Ordinode Console: Security posture screens (Posture, Dashboards, Explore,
+// Vulnerabilities, Device rules) and Settings › Integrations & sources.
+// Ported from the PatchOps console; rendered with the helpers of app.js
+// (window.Ordinode). Same security rule as app.js: data is only ever
+// inserted as text through h(), never as HTML.
+(function () {
+  'use strict';
+
+  var O = window.Ordinode;
+  if (!O) return;
+  var h = O.h, add = O.add, clear = O.clear, api = O.api, get = O.get, items = O.items, enc = O.enc;
+  var button = O.button, pill = O.pill, statusText = O.statusText, table = O.table, tableCard = O.tableCard;
+  var crumbs = O.crumbs, pageHead = O.pageHead, actionButton = O.actionButton, field = O.field, select = O.select;
+  var timeEl = O.timeEl, fmtAgo = O.fmtAgo, plural = O.plural, toast = O.toast, errMsg = O.errMsg, dash = O.dash;
+  var platformLabel = O.platformLabel, srOnly = O.srOnly, kvGrid = O.kvGrid, present = O.present;
+
+  // ---------------------------------------------------------------------
+  // Shared vocabulary
+
+  var SEVERITY = { critical: 'Critical', high: 'High', medium: 'Medium', low: 'Low', healthy: 'Healthy', none: 'None' };
+  var RISK_ORDER = ['critical', 'high', 'medium', 'low', 'healthy'];
+  var OS_STATUS = {
+    current: ['Current', 'green'], update_available: ['Update available', 'orange'], older_release: ['Older release', 'orange'],
+    below_minimum: ['Below minimum', 'red'], unsupported: ['Unsupported', 'red'], unknown: ['Unknown', 'gray']
+  };
+  var OS_ORDER = ['current', 'update_available', 'older_release', 'below_minimum', 'unsupported', 'unknown'];
+  var SOURCE_STATE = {
+    ok: ['Live', 'green'], syncing: ['Syncing', 'blue'], pending: ['Pending', 'blue'], stale: ['Stale', 'orange'], error: ['Error', 'red'],
+    not_configured: ['Not connected', 'gray'], disabled: ['Disabled', 'gray'], no_permission: ['No permission', 'orange'], not_run: ['Not run', 'gray']
+  };
+
+  function sevPill(s) { return pill(SEVERITY[s] || s || 'Unknown', O.sevColor(s)); }
+  function riskText(s) { return statusText(SEVERITY[s] || s || 'Unknown', O.sevColor(s)); }
+  function osStatus(s) { var v = OS_STATUS[s] || OS_STATUS.unknown; return statusText(v[0], v[1]); }
+  function sourceState(st) { var v = SOURCE_STATE[st] || [st || 'Unknown', 'gray']; return pill(v[0], v[1]); }
+  function pct(v) { return v === null || v === undefined ? '—' : (Math.round(v * 10) / 10) + '%'; }
+  function nf(n) { return Number(n || 0).toLocaleString(); }
+  function osLabel(os, platform) {
+    os = os || {};
+    var n = os.name || platformLabel(platform);
+    return os.version ? n + ' ' + os.version : n;
+  }
+  function boolText(b, yes, no) { return b === true ? (yes || 'Yes') : b === false ? (no || 'No') : 'Unknown'; }
+  function w5(fraction) {
+    var p = Math.round(Math.max(0, Math.min(1, fraction || 0)) * 20) * 5;
+    if (fraction > 0 && p === 0) p = 5;
+    return 'w' + p;
+  }
+  function meter(value, color) {
+    return h('span', { class: 'bar bar-' + color, 'aria-hidden': 'true' }, h('span', { class: w5((value || 0) / 100) }));
+  }
+  function meterColor(v) { return v === null || v === undefined ? 'gray' : v >= 90 ? 'green' : v >= 75 ? 'orange' : 'red'; }
+
+  // fleetDeviceHref links a merged device: the Ordinode computer record when
+  // there is one, else the posture-only device page.
+  function fleetDeviceHref(fd, tab) {
+    return fd.device_id ? '#/devices/' + enc(fd.device_id) + (tab ? '?tab=' + tab : '') : '#/posture/devices/' + enc(fd.id);
+  }
+
+  function exploreHref(q) { return '#/posture/explore?q=' + enc(q); }
+
+  // ---------------------------------------------------------------------
+  // SVG charts (attributes and classes only: the CSP forbids inline styles)
+
+  var NS = 'http://www.w3.org/2000/svg';
+  function s(tag, attrs, kids) {
+    var el = document.createElementNS(NS, tag);
+    Object.keys(attrs || {}).forEach(function (k) { if (attrs[k] !== null && attrs[k] !== undefined) el.setAttribute(k, String(attrs[k])); });
+    (kids || []).forEach(function (k) { if (k) el.append(k); });
+    return el;
+  }
+
+  // donut draws a ring of {label, count, tone}; tone is a colour class.
+  function donut(series, label) {
+    var total = series.reduce(function (a, x) { return a + (x.count || 0); }, 0);
+    var r = 15.9155, c = 100; // circumference 100 makes dash lengths percentages
+    var off = 25;
+    var kids = [s('circle', { cx: 21, cy: 21, r: r, class: 'ring-bg' })];
+    series.forEach(function (x) {
+      if (!x.count || !total) return;
+      var len = (x.count / total) * c;
+      kids.push(s('circle', { cx: 21, cy: 21, r: r, class: 'ring tone-' + (x.tone || 'neutral'), 'stroke-dasharray': len.toFixed(2) + ' ' + (c - len).toFixed(2), 'stroke-dashoffset': off.toFixed(2) }));
+      off -= len;
+      if (off < 0) off += c;
+    });
+    kids.push(s('text', { x: 21, y: 23.5, class: 'ring-num', 'text-anchor': 'middle' }));
+    var svgEl = s('svg', { viewBox: '0 0 42 42', class: 'donut', role: 'img', 'aria-label': (label || 'Chart') + ': ' + series.map(function (x) { return x.label + ' ' + x.count; }).join(', ') }, kids);
+    svgEl.lastChild.textContent = nf(total);
+    return svgEl;
+  }
+
+  function legend(series, hrefFn) {
+    var total = series.reduce(function (a, x) { return a + (x.count || 0); }, 0) || 1;
+    return h('ul', { class: 'legend' }, series.map(function (x) {
+      var kids = [h('i', { class: 'swatch tone-' + (x.tone || 'neutral'), 'aria-hidden': 'true' }), h('span', { class: 'legend-label', text: x.label }),
+        h('b', { text: nf(x.count) }), h('span', { class: 'muted small', text: ' ' + Math.round((x.count / total) * 1000) / 10 + '%' })];
+      var href = hrefFn ? hrefFn(x) : null;
+      return h('li', null, href ? h('a', { href: href }, kids) : kids);
+    }));
+  }
+
+  // lineChart draws one or more series [{label, tone, points:[{date, value}]}].
+  function lineChart(series, label, opts) {
+    opts = opts || {};
+    var W = 320, H = opts.height || 80, padT = 6, padB = 4;
+    var all = [];
+    series.forEach(function (x) { x.points.forEach(function (p) { all.push(p.value); }); });
+    var n = series.length ? Math.max.apply(null, series.map(function (x) { return x.points.length; })) : 0;
+    if (n < 2) return h('p', { class: 'muted small', text: opts.empty || 'The trend appears after a second daily data point.' });
+    var min = opts.min != null ? opts.min : Math.min.apply(null, all);
+    var max = opts.max != null ? opts.max : Math.max.apply(null, all);
+    if (max === min) { max += 1; min = Math.max(0, min - 1); }
+    var x = function (i, len) { return 2 + (i / Math.max(1, len - 1)) * (W - 8); };
+    var y = function (v) { return padT + (1 - (v - min) / (max - min)) * (H - padT - padB); };
+    var kids = [s('line', { x1: 0, x2: W, y1: H - padB, y2: H - padB, class: 'axis' })];
+    series.forEach(function (sr) {
+      var pts = sr.points;
+      var d = pts.map(function (p, i) { return (i ? 'L' : 'M') + x(i, pts.length).toFixed(1) + ',' + y(p.value).toFixed(1); }).join('');
+      kids.push(s('path', { d: d, class: 'line tone-' + (sr.tone || 'neutral') }));
+    });
+    var first = series[0].points[0], lastP = series[0].points[series[0].points.length - 1];
+    var desc = series.map(function (sr) { var p = sr.points; return sr.label + ' from ' + p[0].value + ' to ' + p[p.length - 1].value; }).join('; ');
+    // The SVG stretches to the card width (lines keep their stroke width);
+    // the date labels are HTML so they are not stretched with it.
+    return h('div', { class: 'linechart-wrap' },
+      s('svg', { viewBox: '0 0 ' + W + ' ' + H, class: 'linechart', preserveAspectRatio: 'none', role: 'img', 'aria-label': label + ': ' + desc }, kids),
+      h('div', { class: 'axis-dates', 'aria-hidden': 'true' }, h('span', { text: shortDate(first.date) }), h('span', { text: shortDate(lastP.date) })));
+  }
+
+  function shortDate(d) {
+    var t = Date.parse(String(d) + 'T12:00:00');
+    return isNaN(t) ? String(d) : new Date(t).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+  }
+
+  // barList renders [{label, count, tone, href}] as horizontal bars.
+  function barList(rows, total) {
+    var max = total || Math.max.apply(null, rows.map(function (r) { return r.count; }).concat([1]));
+    return h('ul', { class: 'bars' }, rows.map(function (r) {
+      return h('li', { class: 'bar-row' },
+        r.href ? h('a', { href: r.href, text: r.label }) : h('span', { text: r.label }),
+        h('span', { class: 'bar bar-' + (r.tone || 'blue'), 'aria-hidden': 'true' }, h('span', { class: w5(r.count / max) })),
+        h('span', { class: 'bar-num', text: nf(r.count) }));
+    }));
+  }
+
+  function toneColor(t) { return t === 'good' ? 'green' : t === 'bad' ? 'red' : t === 'warn' ? 'orange' : 'blue'; }
+
+  // ---------------------------------------------------------------------
+  // Posture
+
+  function sourcesStrip(sources) {
+    if (!sources || !sources.length) return null;
+    return h('ul', { class: 'source-strip', 'aria-label': 'Data sources' }, sources.map(function (src) {
+      var sub = src.state === 'ok' ? plural(src.device_count || 0, 'device') + ' · synced ' + fmtAgo(src.synced_at)
+        : src.state === 'syncing' ? (src.progress || 'Syncing…')
+          : src.state === 'stale' ? 'Last good sync ' + fmtAgo(src.synced_at)
+            : src.state === 'not_configured' ? 'Not connected' : src.error || (SOURCE_STATE[src.state] || [src.state])[0];
+      return h('li', { class: 'source-chip' },
+        h('div', null, h('b', { text: src.label || O.SOURCE_LABELS[src.source] || src.source }), h('div', { class: 'cell-sub', text: sub })),
+        sourceState(src.state));
+    }));
+  }
+
+  function statusBanner(data) {
+    var srcs = data.sources || [];
+    var problems = srcs.filter(function (x) { return x.error && x.configured !== false; });
+    var active = srcs.filter(function (x) { return x.state === 'syncing'; });
+    if (problems.length) {
+      return h('details', { class: 'warn banner' },
+        h('summary', { text: problems.length === 1 ? (problems[0].label || problems[0].source) + ' needs attention' : problems.length + ' data sources need attention' }),
+        problems.map(function (x) { return h('p', null, h('b', { text: (x.label || x.source) + ': ' }), x.error); }),
+        problems.some(function (x) { return x.state === 'stale'; }) ? h('p', { text: 'Showing the last successful sync until the next attempt.' }) : null);
+    }
+    if (active.length || data.syncing || data.feeds_progress) {
+      return h('p', { class: 'notice', role: 'status' }, 'Refreshing device data',
+        active.length ? ': ' + active.map(function (x) { return (x.label || x.source) + ' ' + (x.progress || 'starting…'); }).join(' · ') : '',
+        data.feeds_progress ? ' · ' + data.feeds_progress : '', '. This page updates by itself.');
+    }
+    return null;
+  }
+
+  function viewPosture(ctx) {
+    var q = ctx.query;
+    return get('/posture').then(function (data) {
+      var sum = data.summary || {};
+      var devices = data.devices || [];
+      var settings = data.settings || {};
+      var filt = { q: q.get('q') || '', platform: q.get('platform') || '', risk: q.get('risk') || '', source: q.get('source') || '', issue: q.get('issue') || '', app: q.get('app') || '', appPlatform: q.get('app_platform') || '' };
+      var limit = 100;
+
+      // Header actions.
+      var syncBtn = actionButton('Sync now', 'btn-primary', function () {
+        toast('Syncing every source; this can take a minute…');
+        return api('POST', '/posture/sync', { full: false }).then(function () { toast('Sync finished'); ctx.reload(); });
+      });
+      var exportBtn = button('Export CSV', null);
+      exportBtn.addEventListener('click', O.busy(exportBtn, function () { return O.download('/posture/export.csv', 'posture.csv'); }));
+
+      // Score.
+      var score = sum.score;
+      var grade = score == null ? ['No devices', 'gray'] : score >= 85 ? ['Good', 'green'] : score >= 70 ? ['Fair', 'orange'] : ['At risk', 'red'];
+      var attention = ((sum.by_risk || {}).critical || 0) + ((sum.by_risk || {}).high || 0);
+      var trend = (data.trend || []).map(function (p) { return { date: p.date, value: p.score }; });
+      var scoreCard = h('section', { class: 'card', 'aria-labelledby': 'pst-score' },
+        h('div', { class: 'card-head' }, h('h2', { id: 'pst-score', text: 'Posture score' }), pill(grade[0], grade[1])),
+        h('div', { class: 'score' }, h('span', { class: 'score-value', text: score == null ? '—' : String(score) }), h('span', { class: 'score-of', text: '/ 100' })),
+        h('p', { class: 'card-note', text: !sum.devices ? 'No devices yet.' : attention ? nf(attention) + ' of ' + nf(sum.devices) + ' devices need attention.' : 'All ' + nf(sum.devices) + ' devices are in good shape.' }),
+        lineChart([{ label: 'Score', tone: 'neutral', points: trend }], 'Posture score trend', { min: 0, max: 100 }),
+        h('details', { class: 'small' }, h('summary', { text: 'How it is scored' }),
+          h('p', { class: 'muted', text: '100 means no open issues. Each device loses 40 points per critical, 20 per high, 8 per medium and 3 per low issue; the score is the average over all devices.' })));
+
+      var byRisk = sum.by_risk || {};
+      var healthCard = h('section', { class: 'card', 'aria-labelledby': 'pst-health' },
+        h('div', { class: 'card-head' }, h('h2', { id: 'pst-health', text: 'Device health' }), h('span', { class: 'muted small', text: nf(sum.windows) + ' Windows · ' + nf(sum.macos) + ' macOS' })),
+        sum.devices ? h('div', { class: 'chart-row' },
+          donut(RISK_ORDER.map(function (k) { return { label: SEVERITY[k], count: byRisk[k] || 0, tone: k }; }), 'Devices by risk level'),
+          legend(RISK_ORDER.map(function (k) { return { key: k, label: SEVERITY[k], count: byRisk[k] || 0, tone: k }; }), function (x) { return '#/posture?risk=' + x.key; }))
+          : emptyFleet());
+
+      var cnt = function (f) { return devices.filter(f).length; };
+      var behindInstalls = (data.apps || []).reduce(function (a, x) { return a + (x.behind || 0); }, 0);
+      var kpis = [
+        ['Disk encrypted', sum.encrypted_pct, nf(cnt(function (d) { return d.encrypted === false; })) + ' unencrypted', '#/posture/explore?q=' + enc('e/ Device f/ Encrypted = false')],
+        ['Intune compliant', sum.compliant_pct, nf(cnt(function (d) { return ['noncompliant', 'conflict', 'error'].indexOf(d.compliance) >= 0; })) + ' non-compliant', null],
+        ['OS current', sum.os_current_pct, nf(cnt(function (d) { return d.os_status === 'unsupported'; })) + ' unsupported', null],
+        ['Checked in ≤ 7 days', sum.checked_in_7d_pct, 'Stale after ' + (settings.stale_days || 14) + ' days', null],
+        ['Apps current', sum.apps_current_pct, nf(behindInstalls) + ' outdated installs', '#/findings']
+      ];
+      var kpiRow = h('div', { class: 'stats' }, kpis.map(function (k) {
+        var kids = [h('div', { class: 'stat-label', text: k[0] }), h('div', { class: 'stat-value', text: pct(k[1]) }), meter(k[1], meterColor(k[1])),
+          h('div', { class: 'stat-sub', text: k[1] == null ? 'No data from connected sources' : k[2] })];
+        return k[3] ? h('a', { class: 'stat', href: k[3] }, kids) : h('div', { class: 'stat' }, kids);
+      }));
+
+      // Top risks.
+      var risks = (data.top_risks || []).slice(0, 8);
+      var riskMax = Math.max.apply(null, risks.map(function (r) { return r.count; }).concat([1]));
+      var risksCard = h('section', { class: 'card', 'aria-labelledby': 'pst-risks' },
+        h('h2', { id: 'pst-risks', text: 'Top risks' }),
+        h('p', { class: 'card-note', text: 'Ranked by severity × devices affected. Select one to filter the device list.' }),
+        risks.length ? h('ul', { class: 'risk-list' }, risks.map(function (r) {
+          var plat = r.platforms || {};
+          return h('li', null, h('a', { href: '#/posture?issue=' + enc(r.id), class: 'risk-row', 'data-issue': r.id, onClick: function (ev) { ev.preventDefault(); setFilter({ issue: r.id, app: '', app_platform: '' }); } },
+            sevPill(r.severity),
+            h('span', { class: 'risk-title' }, h('b', { text: r.title }), h('span', { class: 'cell-sub', text: [plat.macos ? plat.macos + ' Mac' : '', plat.windows ? plat.windows + ' Windows' : ''].filter(Boolean).join(' · ') })),
+            h('span', { class: 'bar bar-' + O.sevColor(r.severity), 'aria-hidden': 'true' }, h('span', { class: w5(r.count / riskMax) })),
+            h('b', { class: 'bar-num', text: nf(r.count) })));
+        })) : h('div', { class: 'empty-state' }, h('p', { text: 'No open risks.' })));
+
+      // Coverage.
+      var c = data.coverage || {};
+      var cov = [
+        ['In Ordinode MDM', c.in_mdm, 'of ' + nf(sum.devices) + ' devices', false],
+        ['Ordinode Agent installed', c.with_agent, nf(c.without_agent) + ' without', false],
+        ['Macs in Jamf', c.in_jamf, 'of ' + nf(sum.macos) + ' Macs', false],
+        ['Devices in Intune', c.in_intune, 'of ' + nf(sum.devices) + ' devices', false],
+        ['In CrowdStrike', c.in_crowdstrike, nf(c.crowdstrike_reporting) + ' reported in 7 days', false],
+        ['With app inventory', c.app_inventory, 'from any source', false],
+        ['Macs missing from Jamf', c.macs_missing_jamf, 'seen only by other sources', c.macs_missing_jamf > 0],
+        ['PCs missing from Intune', c.pcs_missing_intune, 'seen only by other sources', c.pcs_missing_intune > 0]
+      ];
+      var covCard = h('section', { class: 'card', 'aria-labelledby': 'pst-cov' },
+        h('h2', { id: 'pst-cov', text: 'Sources & coverage' }),
+        sourcesStrip(data.sources),
+        h('dl', { class: 'cov-grid' }, cov.map(function (x) {
+          return h('div', { class: x[3] ? 'cov alert' : 'cov' }, h('dt', { text: x[0] }), h('dd', null, h('b', { text: nf(x[1]) }), h('span', { class: 'cell-sub', text: x[2] })));
+        })),
+        h('a', { href: '#/settings/sources', class: 'small', text: 'Manage integrations & sources' }));
+
+      // OS currency.
+      var base = data.baselines || {};
+      var osPlatforms = [['macos', 'macOS'], ['windows', 'Windows']].filter(function (p) { return (data.os || {})[p[0]] && data.os[p[0]].length; });
+      var osCard = h('section', { class: 'card', 'aria-labelledby': 'pst-os' },
+        h('h2', { id: 'pst-os', text: 'OS currency' }),
+        h('p', { class: 'card-note', text: 'Latest: macOS ' + (base.macos_latest || '—') + ' · Windows ' + (base.windows_latest || '—') +
+          (base.published ? ' (published by Apple / Microsoft)' : ' (newest seen on your devices)') + '.' }),
+        osPlatforms.length ? osPlatforms.map(function (p) {
+          var devs = devices.filter(function (d) { return d.platform === p[0]; });
+          var series = OS_ORDER.map(function (st) {
+            return { key: st, label: OS_STATUS[st][0], count: devs.filter(function (d) { return d.os_status === st; }).length, tone: OS_STATUS[st][1] === 'green' ? 'good' : OS_STATUS[st][1] === 'red' ? 'bad' : OS_STATUS[st][1] === 'orange' ? 'warn' : 'neutral' };
+          }).filter(function (x) { return x.count; });
+          var versions = data.os[p[0]].slice().sort(function (a, b) { return b.count - a.count; });
+          return h('div', { class: 'os-block' },
+            h('h3', { text: p[1] + ' · ' + plural(devs.length, 'device') }),
+            h('div', { class: 'chart-row' }, donut(series, p[1] + ' OS status'), legend(series, function (x) { return exploreHref('e/ Device f/ Platform = ' + p[0] + ' f/ OSStatus = ' + x.key); })),
+            h('details', null, h('summary', { text: 'Versions in use (' + versions.length + ')' }),
+              h('div', { class: 'inner-table' }, table('', p[1] + ' versions', ['Version', 'Devices', 'Status'], versions.map(function (v) {
+                return h('tr', null, h('td', null, v.version && v.version !== 'Unknown' ? h('a', { href: exploreHref('e/ Device f/ Platform = ' + p[0] + ' f/ OSVersion = ' + v.version), text: (v.name ? v.name + ' ' : '') + v.version }) : 'Unknown'),
+                  h('td', { text: nf(v.count) }), h('td', null, osStatus(v.status)));
+              })))));
+        }) : h('p', { class: 'muted', text: 'No OS data yet.' }));
+
+      // Outdated applications.
+      var behind = (data.apps || []).filter(function (a) { return a.behind > 0; });
+      var appsAll = false;
+      var appsBody = h('div');
+      function drawApps() {
+        clear(appsBody);
+        var rows = (appsAll ? behind : behind.slice(0, 8)).map(function (a) {
+          return h('tr', null,
+            h('td', { class: 'wrap-sm' }, h('a', { href: '#/posture?app=' + enc(a.name) + '&app_platform=' + a.platform, onClick: function (ev) { ev.preventDefault(); setFilter({ app: a.name, app_platform: a.platform, issue: '' }); }, text: a.name }),
+              h('div', { class: 'cell-sub', text: platformLabel(a.platform) + (a.watchlisted ? ' · high-exposure app' : '') })),
+            h('td', { text: nf(a.installs) }),
+            h('td', null, h('b', { text: nf(a.behind) }), h('span', { class: 'muted small', text: ' (' + Math.round((a.behind / Math.max(1, a.installs)) * 100) + '%)' })),
+            h('td', null, a.target_version || '—', h('div', { class: 'cell-sub', text: a.target_source === 'approved_baseline' ? 'approved baseline' : 'newest on your devices' })),
+            h('td', null, sevPill(a.severity)),
+            h('td', { class: 'right' }, h('a', { class: 'btn btn-small', 'data-write': true, href: '#/update-plans/new?app=' + enc(a.name) + '&platform=' + enc(a.platform) + '&target=' + enc(a.target_version || '') }, 'Plan update')));
+        });
+        appsBody.append(h('div', { class: 'inner-table' }, table('tbl-min-560', 'Outdated applications', ['Application', 'Installs', 'Behind', 'Target', 'Severity', srOnly('Actions')], rows, 'Every inventoried app is on its target version.')));
+        if (behind.length > 8) appsBody.append(button(appsAll ? 'Show top 8' : 'Show all (' + behind.length + ')', function () { appsAll = !appsAll; drawApps(); O.applyRole(appsBody); }, 'btn-small'));
+      }
+      drawApps();
+      var appsCard = h('section', { class: 'card', 'aria-labelledby': 'pst-apps' },
+        h('h2', { id: 'pst-apps', text: 'Outdated applications' }),
+        h('p', { class: 'card-note', text: 'Compared with your approved baseline (Patch catalog), or the newest version already deployed on your devices.' }),
+        appsBody);
+
+      // Device list with filters.
+      var search = h('input', { type: 'search', 'aria-label': 'Search devices', placeholder: 'Search device, user, serial or app', value: filt.q, name: 'q' });
+      var platSel = select([['', 'All platforms'], ['macos', 'macOS'], ['windows', 'Windows']], filt.platform, { 'aria-label': 'Platform', name: 'platform' });
+      var riskSel = select([['', 'All risk levels']].concat(RISK_ORDER.map(function (k) { return [k, SEVERITY[k]]; })), filt.risk, { 'aria-label': 'Risk level', name: 'risk' });
+      var srcSel = select([['', 'All sources'], ['mdm', 'In Ordinode MDM'], ['agent', 'Has Ordinode Agent'], ['no-agent', 'No Ordinode Agent'], ['intune', 'In Intune'], ['jamf', 'In Jamf'], ['crowdstrike', 'In CrowdStrike']], filt.source, { 'aria-label': 'Source', name: 'source' });
+      var chipSlot = h('span');
+      var countEl = h('span', { class: 'grow' });
+      var listBody = h('tbody');
+      var foot = h('div', { class: 'table-foot' });
+      var shown = limit;
+
+      function setFilter(changes) {
+        Object.keys(changes).forEach(function (k) { filt[k === 'app_platform' ? 'appPlatform' : k] = changes[k]; });
+        O.setQuery(function (sq) {
+          Object.keys(changes).forEach(function (k) { if (changes[k]) sq.set(k, changes[k]); else sq.delete(k); });
+        });
+        shown = limit;
+        drawDevices();
+        listCard.scrollIntoView({ block: 'start' });
+      }
+      var issueTitles = {};
+      (data.top_risks || []).forEach(function (r) { issueTitles[r.id] = r.title; });
+      function filtered() {
+        var text = filt.q.toLowerCase();
+        return devices.filter(function (d) {
+          if (filt.platform && d.platform !== filt.platform) return false;
+          if (filt.risk && d.risk_level !== filt.risk) return false;
+          if (filt.source === 'no-agent' ? (d.sources || {}).agent : filt.source && !(d.sources || {})[filt.source]) return false;
+          if (filt.issue && !(d.issues || []).some(function (i) { return i.key === filt.issue || i.id === filt.issue; })) return false;
+          if (filt.app && !(d.platform === (filt.appPlatform || d.platform) && (d.apps_behind_names || []).indexOf(filt.app) >= 0)) return false;
+          if (!text) return true;
+          return [d.hostname, d.serial_number, (d.user || {}).name, (d.user || {}).email, d.model, (d.os || {}).version].concat(d.apps_behind_names || [], (d.issues || []).map(function (i) { return i.title; }))
+            .some(function (v) { return String(v || '').toLowerCase().indexOf(text) >= 0; });
+        });
+      }
+      function drawDevices() {
+        var list = filtered();
+        clear(listBody);
+        clear(chipSlot);
+        if (filt.issue || filt.app) {
+          chipSlot.append(button((filt.issue ? (issueTitles[filt.issue] || filt.issue) : 'Outdated ' + filt.app) + ' ✕', function () { setFilter({ issue: '', app: '', app_platform: '' }); }, 'btn-small chip', { 'aria-label': 'Clear filter' }));
+        }
+        list.slice(0, shown).forEach(function (d) {
+          var top = (d.issues || [])[0];
+          listBody.append(h('tr', null,
+            h('td', { class: 'wrap-sm' }, h('a', { class: 'name', href: fleetDeviceHref(d, 'posture'), text: d.hostname || d.serial_number || d.id }),
+              h('div', { class: 'cell-sub', text: [(d.user || {}).name || (d.user || {}).email, d.serial_number].filter(Boolean).join(' · ') })),
+            h('td', null, osLabel(d.os, d.platform), h('div', { class: 'cell-sub' }, osStatus(d.os_status))),
+            h('td', { text: O.sourceList(d.sources).map(function (k) { return O.SOURCE_SHORT[k]; }).join(' · ') || '—' }),
+            h('td', null, timeEl(d.last_check_in, true)),
+            h('td', { text: boolText(d.encrypted) }),
+            h('td', null, riskText(d.risk_level), h('div', { class: 'cell-sub', text: 'score ' + d.risk_score })),
+            h('td', { class: 'wrap' }, top ? [sevPill(top.severity), ' ', top.title, (d.issues.length > 1 ? h('span', { class: 'muted small', text: ' +' + (d.issues.length - 1) + ' more' }) : null)] : h('span', { class: 'text-green', text: 'No issues' }))));
+        });
+        if (!list.length) {
+          listBody.append(h('tr', null, h('td', { class: 'empty', colspan: 7, text: devices.length ? 'No devices match these filters.' : 'No devices yet. Enroll computers, install the Ordinode Agent or connect a source under Settings › Integrations & sources.' })));
+        }
+        clear(countEl);
+        countEl.append(h('b', { text: nf(list.length) }), list.length === devices.length ? ' devices' : ' of ' + nf(devices.length) + ' devices');
+        clear(foot);
+        foot.append(h('span', { class: 'muted', text: 'Showing ' + nf(Math.min(shown, list.length)) + ' of ' + nf(list.length) }));
+        if (list.length > shown) foot.append(button('Show more', function () { shown += limit; drawDevices(); }, 'btn-small'));
+      }
+      var timer = null;
+      search.addEventListener('input', function () { clearTimeout(timer); timer = setTimeout(function () { filt.q = search.value.trim(); O.setQuery(function (sq) { if (filt.q) sq.set('q', filt.q); else sq.delete('q'); }); shown = limit; drawDevices(); }, 250); });
+      platSel.addEventListener('change', function () { setFilter({ platform: platSel.value }); });
+      riskSel.addEventListener('change', function () { setFilter({ risk: riskSel.value }); });
+      srcSel.addEventListener('change', function () { setFilter({ source: srcSel.value }); });
+      var listCard = h('section', { class: 'table-card', id: 'devices', 'aria-label': 'Devices' },
+        h('div', { class: 'toolbar' }, h('label', { class: 'filter-box' }, O.svg([['circle', { cx: '11', cy: '11', r: '7' }], ['path', { d: 'm20 20-3.5-3.5' }]], 14), search), platSel, riskSel, srcSel, chipSlot, countEl),
+        h('div', { class: 'scroll-x' }, h('table', { class: 'tbl tbl-min-960' }, h('caption', { class: 'sr-only', text: 'Devices' }),
+          h('thead', null, h('tr', null, ['Device', 'OS', 'Sources', 'Last check-in', 'Encrypted', 'Risk', 'Top issue'].map(function (t) { return h('th', { scope: 'col', text: t }); }))), listBody)),
+        foot);
+      drawDevices();
+
+      var updated = h('span', null, 'Updated ', timeEl(data.generated_at, true));
+      ctx.mount(crumbs([['Security posture'], ['Posture']]),
+        pageHead('Posture', null, [updated, exportBtn, syncBtn]),
+        statusBanner(data),
+        h('div', { class: 'dash-grid' }, scoreCard, healthCard),
+        kpiRow,
+        h('div', { class: 'dash-grid' }, risksCard, covCard),
+        h('div', { class: 'dash-grid' }, osCard, appsCard),
+        listCard);
+      if (filt.issue || filt.app || filt.risk) listCard.scrollIntoView({ block: 'start' });
+
+      // While a sync runs, poll quietly.
+      if (data.syncing || (data.sources || []).some(function (x) { return x.state === 'syncing'; })) {
+        setTimeout(function () { if (ctx.alive()) ctx.reload(); }, 8000);
+      }
+    });
+  }
+
+  function emptyFleet() {
+    return h('div', { class: 'empty-state' }, h('p', { text: 'No devices yet.' }),
+      h('p', { class: 'small', text: 'Enroll computers, install the Ordinode Agent, or connect Intune, Jamf or CrowdStrike.' }),
+      h('div', { class: 'actions' }, h('a', { class: 'btn', href: '#/agents' }, 'Install the agent'), h('a', { class: 'btn', href: '#/settings/sources' }, 'Connect a source')));
+  }
+
+  // ---------------------------------------------------------------------
+  // Merged device (posture view of one device)
+
+  // fleetDeviceSections renders a FleetDevice: issues, sources, apps behind,
+  // rules, patches, vulnerabilities, apps and the raw source records.
+  function fleetDeviceSections(fd) {
+    var out = [];
+    var srcRows = Object.keys(fd.sources || {}).map(function (k) {
+      var p = fd.sources[k] || {};
+      return h('tr', null, h('td', { text: O.SOURCE_LABELS[k] || k }), h('td', { class: 'mono', text: O.short(p.id) || '—' }),
+        h('td', null, timeEl(p.last_check_in, true)), h('td', { text: p.os_version || '—' }),
+        h('td', { text: p.compliance || (p.managed === true ? 'Managed' : p.managed === false ? 'Not managed' : '—') }));
+    });
+    out.push(h('div', { class: 'grid-2' },
+      h('section', { class: 'card', 'aria-label': 'Risk' },
+        h('div', { class: 'card-head' }, h('h2', { text: 'Risk' }), riskText(fd.risk_level)),
+        kvGrid(present([
+          ['Risk score', String(fd.risk_score)],
+          ['OS', osLabel(fd.os, fd.platform)],
+          ['OS status', osStatus(fd.os_status)],
+          ['Disk encryption', boolText(fd.encrypted, 'On', 'Off')],
+          ['Compliance', fd.compliance || undefined],
+          ['Last check-in', fd.last_check_in ? timeEl(fd.last_check_in, true) : 'Never'],
+          ['Firewall', fd.security && fd.security.firewall != null ? boolText(fd.security.firewall, 'On', 'Off') : undefined],
+          ['CrowdStrike sensor', fd.crowdstrike ? (fd.crowdstrike.version || 'Installed') + (fd.crowdstrike_reporting ? ' · reporting' : ' · not reporting') : undefined],
+          ['Primary user', (fd.user || {}).name || (fd.user || {}).email || undefined],
+          ['Serial number', fd.serial_number || undefined, 'mono']
+        ]), 'kv-1')),
+      h('section', { class: 'card', 'aria-label': 'Issues' },
+        h('h2', { text: 'Issues (' + (fd.issues || []).length + ')' }),
+        (fd.issues || []).length ? h('ul', { class: 'issue-list' }, fd.issues.map(function (i) {
+          return h('li', null, sevPill(i.severity), h('div', null, h('b', { text: i.title }), i.detail ? h('div', { class: 'cell-sub', text: i.detail }) : null));
+        })) : h('p', { class: 'text-green', text: 'No open issues.' }))));
+    out.push(tableCard('Seen by', table('tbl-min-560', 'Sources', ['Source', 'Source ID', 'Last check-in', 'OS version', 'State'], srcRows, 'No source reports this device.')));
+    if ((fd.apps_behind || []).length) {
+      out.push(tableCard('Applications behind target', table('tbl-min-560', 'Applications behind target', ['Application', 'Installed', 'Target', 'Severity'], fd.apps_behind.map(function (a) {
+        return h('tr', null, h('td', { text: a.name }), h('td', { text: a.version }), h('td', null, a.target_version, h('div', { class: 'cell-sub', text: a.target_source === 'approved_baseline' ? 'approved baseline' : 'newest on your devices' })), h('td', null, sevPill(a.severity)));
+      }))));
+    }
+    if ((fd.software || []).length) {
+      out.push(tableCard('Device rules', table('tbl-min-560', 'Device rules', ['Rule', 'Mode', 'Status', 'Match'], fd.software.map(function (r) {
+        var ok = (r.mode === 'required' && r.status === 'installed') || (r.mode === 'prohibited' && r.status === 'missing');
+        return h('tr', null, h('td', null, r.name, h('div', { class: 'cell-sub', text: r.kind === 'os' ? 'OS rule' : 'Software rule' })), h('td', { text: r.mode === 'prohibited' ? 'Prohibited' : 'Required' }),
+          h('td', null, r.status === 'unknown' ? statusText('Unknown', 'gray') : statusText(ok ? 'Pass' : 'Fail', ok ? 'green' : 'red')),
+          h('td', { text: r.match ? r.match.name + ' ' + (r.match.version || '') : '—' }));
+      }))));
+    }
+    if ((fd.patches || []).length) {
+      out.push(tableCard('Windows updates', table('tbl-min-560', 'Windows updates', ['Update', 'Severity', 'Status', 'How we know'], fd.patches.map(function (p) {
+        return h('tr', null, h('td', null, h('span', { class: 'mono', text: p.kb }), p.title ? h('div', { class: 'cell-sub', text: p.title }) : null), h('td', null, sevPill(p.severity)),
+          h('td', null, statusText(p.status === 'installed' ? 'Installed' : p.status === 'missing' ? 'Missing' : 'Unknown', p.status === 'installed' ? 'green' : p.status === 'missing' ? 'red' : 'gray')),
+          h('td', { text: p.method === 'build' ? 'OS build ≥ ' + (p.required_build || '?') : p.method === 'reported' ? 'Reported installed KBs' : p.method === 'spotlight' ? 'CrowdStrike Spotlight' : '—' }));
+      }))));
+    }
+    if ((fd.vulnerabilities || []).length) {
+      out.push(tableCard('Vulnerabilities (' + fd.vulnerabilities.length + ')', table('tbl-min-720', 'Vulnerabilities', ['CVE', 'Severity', 'CVSS', 'Exploit', 'Product', 'Fix'], fd.vulnerabilities.slice(0, 300).map(function (v) {
+        return h('tr', null, h('td', { class: 'mono', text: v.cve }), h('td', null, sevPill(String(v.severity || '').toLowerCase())), h('td', { text: v.score != null ? String(v.score) : '—' }),
+          h('td', null, v.kev ? pill('CISA KEV', 'red') : (v.exploit || '—')), h('td', { class: 'wrap-sm', text: v.product || '—' }),
+          h('td', { class: 'wrap-sm', text: v.fixed_in || (v.kbs || []).join(', ') || (v.remediation || []).join(', ') || '—' }));
+      }))));
+    }
+    if ((fd.apps || []).length) {
+      out.push(h('details', { class: 'card' }, h('summary', { text: 'Installed applications (' + fd.apps.length + ', from ' + (O.SOURCE_LABELS[fd.apps_source] || fd.apps_source || 'inventory') + ')' }),
+        h('div', { class: 'inner-table' }, table('tbl-min-560', 'Installed applications', ['Name', 'Version', 'Publisher'], fd.apps.slice(0, 1000).map(function (a) {
+          return h('tr', null, h('td', { text: a.name }), h('td', { text: a.version || '—' }), h('td', { text: a.publisher || '—' }));
+        })))));
+    }
+    var raw = fd.raw || {};
+    if (Object.keys(raw).length) {
+      out.push(h('details', { class: 'card' }, h('summary', { text: 'Raw source records (secrets redacted)' }),
+        Object.keys(raw).map(function (k) {
+          return [h('h3', { text: O.SOURCE_LABELS[k] || k }), h('pre', { class: 'code', text: JSON.stringify(raw[k], null, 2) })];
+        })));
+    }
+    return out;
+  }
+
+  function viewFleetDevice(ctx, id) {
+    return get('/posture/devices/' + enc(id)).then(function (fd) {
+      if (fd.device_id && fd.device_id !== id) { location.replace('#/devices/' + enc(fd.device_id) + '?tab=posture'); return null; }
+      ctx.mount(crumbs([['Security posture'], ['Posture', '#/posture'], [fd.hostname || id]]),
+        pageHead(fd.hostname || fd.serial_number || id, platformLabel(fd.platform) + ' · ' + (fd.model || 'Unknown model') + ' · not enrolled in Ordinode'),
+        h('p', { class: 'notice', text: 'This device is reported only by external sources. Install the Ordinode Agent or enroll it in MDM to manage it here.' }),
+        fleetDeviceSections(fd));
+      return null;
+    });
+  }
+
+  O.deviceTab({
+    id: 'posture', label: 'Posture',
+    render: function (d) {
+      return get('/posture/devices/' + enc(d.id)).then(function (fd) {
+        return fleetDeviceSections(fd);
+      }, function (e) {
+        if (e.status === 404) return h('div', { class: 'empty-state' }, h('p', { text: 'This computer is not in the posture data yet.' }), h('p', { class: 'small', text: 'Posture is computed from MDM inventory, the Ordinode Agent and connected sources; it refreshes every few minutes.' }));
+        throw e;
+      });
+    }
+  });
+
+  // ---------------------------------------------------------------------
+  // Explore (query builder + text)
+
+  var LIST_OPS = ['contains_any', 'contains_all', 'in', 'not_in'];
+  var UNARY_OPS = ['exists', 'not_exists'];
+
+  function quoteValue(v) {
+    v = String(v);
+    if (/^[^\s()"'“”]+$/.test(v)) return v;
+    return v.indexOf('"') < 0 ? '"' + v + '"' : "'" + v + "'";
+  }
+  function serializeFilter(f) {
+    var out = 'f/ ' + f.field + ' ' + f.op;
+    if (UNARY_OPS.indexOf(f.op) >= 0) return out;
+    if (LIST_OPS.indexOf(f.op) >= 0) return out + ' (' + String(f.value).split(',').map(function (x) { return x.trim(); }).filter(Boolean).join(',') + ')';
+    return out + ' ' + quoteValue(f.value);
+  }
+  // serialize turns builder rows into query text.
+  function serialize(rows) {
+    var parts = ['e/ Device'];
+    rows.forEach(function (r) {
+      if (r.kind === 'app') {
+        if (!r.value) return;
+        parts.push((r.negate ? 'not ' : '') + 'r/ ( e/ App ' + serializeFilter({ field: 'Name', op: r.op, value: r.value }) + ' )');
+      } else if (r.field && (r.value || UNARY_OPS.indexOf(r.op) >= 0)) {
+        parts.push(serializeFilter(r));
+      }
+    });
+    return parts.join(' ');
+  }
+  // rowsFromParse converts a QueryParse tree to builder rows, or null when
+  // the query uses OR, nested groups or other relations (text mode only).
+  function rowsFromParse(clauses) {
+    if (!Array.isArray(clauses) || clauses.length !== 1) return null;
+    var c = clauses[0].clause || {};
+    if (c.entity !== 'Device') return null;
+    var e = c.expr;
+    var list = !e ? [] : e.type === 'and' ? e.items : [e];
+    var rows = [];
+    for (var i = 0; i < list.length; i++) {
+      var n = list[i];
+      if (n.type === 'filter') rows.push({ kind: 'device', field: n.field, op: n.op, value: n.values ? n.values.join(',') : (n.value || '') });
+      else if (n.type === 'relation' && n.clause && n.clause.entity === 'App' && n.clause.expr && n.clause.expr.type === 'filter' && n.clause.expr.field === 'Name') {
+        var f = n.clause.expr;
+        rows.push({ kind: 'app', negate: !!n.negate, op: f.op, value: f.values ? f.values.join(',') : (f.value || '') });
+      } else return null;
+    }
+    return rows;
+  }
+
+  var GROUP_FIELDS = ['Platform', 'OSRelease', 'OSVersion', 'OSStatus', 'RiskLevel', 'Compliance', 'Encrypted', 'LastSeenAt', 'Model', 'Architecture', 'InMDM', 'MDMStatus', 'HasAgent', 'InIntune', 'InJamf', 'InCrowdStrike', 'CrowdStrikeReporting'];
+  var EXAMPLES = [
+    ['Windows 11 PCs seen in the last 7 days', 'e/ Device f/ Platform = windows f/ OSRelease = 11 f/ LastSeenAt < 7d'],
+    ['Macs without FileVault', 'e/ Device f/ Platform = macos f/ Encrypted = false'],
+    ['Devices running Google Chrome', 'e/ Device r/ ( e/ App f/ Name = "Google Chrome" )'],
+    ['Devices without the Ordinode Agent', 'e/ Device f/ HasAgent = false'],
+    ['High or critical risk', 'e/ Device f/ RiskLevel in (critical,high)']
+  ];
+
+  function viewExplore(ctx) {
+    return get('/posture/config').then(function (cfg) {
+      var ref = (cfg.reference || {}).Device || { fields: [] };
+      var fields = ref.fields || [];
+      var fieldByName = {};
+      fields.forEach(function (f) { fieldByName[f.name] = f; });
+      var groupFields = fields.length ? fields.map(function (f) { return f.name; }) : GROUP_FIELDS;
+      var appNames = [];
+      Object.keys(cfg.app_names || {}).forEach(function (p) { (cfg.app_names[p] || []).slice(0, 300).forEach(function (a) { if (appNames.indexOf(a.name) < 0) appNames.push(a.name); }); });
+
+      var q0 = ctx.query.get('q') || 'e/ Device f/ Platform = windows';
+      var mode = 'builder';
+      var rows = [];
+      var text = h('textarea', { class: 'input query-text', rows: '3', spellcheck: 'false', 'aria-label': 'Query text', 'aria-describedby': 'q-status' });
+      text.value = q0;
+      var status = h('p', { class: 'card-note', id: 'q-status', 'aria-live': 'polite' });
+      var builderBox = h('div', { class: 'builder' });
+      var dl = h('datalist', { id: 'app-names' }, appNames.map(function (n) { return h('option', { value: n }); }));
+      var groupSel = select([['', 'No grouping']].concat(groupFields.map(function (f) { return [f, f]; })), ctx.query.get('group_by') || '', { 'aria-label': 'Group results by', name: 'group_by' });
+      var results = h('div', { 'aria-live': 'polite' });
+      var lastResult = null;
+
+      function opsFor(f) { return (fieldByName[f] && fieldByName[f].operators && fieldByName[f].operators.length) ? fieldByName[f].operators : ['=', '!=', 'contains', 'starts_with', '>', '<', 'in', 'exists', 'not_exists']; }
+      function drawBuilder() {
+        clear(builderBox);
+        if (rows === null) {
+          builderBox.append(h('p', { class: 'notice', text: 'This query uses OR, groups or other related records, which the builder cannot show. Edit it as text.' }));
+          return;
+        }
+        rows.forEach(function (r, i) {
+          var rm = button('Remove', function () { rows.splice(i, 1); syncText(); drawBuilder(); }, 'btn-small', { 'aria-label': 'Remove condition ' + (i + 1) });
+          if (r.kind === 'app') {
+            var neg = select([['', 'has software'], ['not', 'does not have software']], r.negate ? 'not' : '', { 'aria-label': 'Software condition' });
+            var aop = select(['=', 'contains', 'starts_with', '!='].map(function (o) { return [o, o]; }), r.op || 'contains', { 'aria-label': 'Operator' });
+            var av = h('input', { type: 'text', value: r.value || '', list: 'app-names', placeholder: 'Application name', 'aria-label': 'Application name' });
+            neg.addEventListener('change', function () { r.negate = neg.value === 'not'; syncText(); });
+            aop.addEventListener('change', function () { r.op = aop.value; syncText(); });
+            av.addEventListener('input', function () { r.value = av.value; syncText(); });
+            builderBox.append(h('div', { class: 'cond', role: 'group', 'aria-label': 'Condition ' + (i + 1) }, h('span', { class: 'cond-and', text: i ? 'and' : 'where' }), neg, aop, av, rm));
+            return;
+          }
+          var fsel = select(fields.length ? fields.map(function (f) { return [f.name, f.name]; }) : GROUP_FIELDS.map(function (f) { return [f, f]; }), r.field, { 'aria-label': 'Field' });
+          var osel = select(opsFor(r.field).map(function (o) { return [o, o]; }), r.op, { 'aria-label': 'Operator' });
+          var sugg = (fieldByName[r.field] || {}).suggestions || [];
+          var listId = O.nextId('sugg');
+          var val = h('input', { type: 'text', value: r.value || '', list: sugg.length ? listId : null, placeholder: LIST_OPS.indexOf(r.op) >= 0 ? 'a, b, c' : 'value', 'aria-label': 'Value', hidden: UNARY_OPS.indexOf(r.op) >= 0 });
+          fsel.addEventListener('change', function () { r.field = fsel.value; var ops = opsFor(r.field); if (ops.indexOf(r.op) < 0) r.op = ops[0]; syncText(); drawBuilder(); });
+          osel.addEventListener('change', function () { r.op = osel.value; syncText(); drawBuilder(); });
+          val.addEventListener('input', function () { r.value = val.value; syncText(); });
+          var desc = (fieldByName[r.field] || {}).description;
+          builderBox.append(h('div', { class: 'cond', role: 'group', 'aria-label': 'Condition ' + (i + 1), title: desc || null },
+            h('span', { class: 'cond-and', text: i ? 'and' : 'where' }), fsel, osel, val,
+            sugg.length ? h('datalist', { id: listId }, sugg.map(function (x) { return h('option', { value: x }); })) : null, rm));
+        });
+        builderBox.append(h('div', { class: 'actions' },
+          button('+ Device condition', function () { rows.push({ kind: 'device', field: fields.length ? fields[0].name : 'Platform', op: '=', value: '' }); drawBuilder(); }, 'btn-small'),
+          button('+ Software condition', function () { rows.push({ kind: 'app', op: 'contains', value: '' }); drawBuilder(); }, 'btn-small')));
+      }
+      function syncText() { text.value = serialize(rows); parseSoon(); }
+
+      var ptimer = null;
+      function parseSoon() { clearTimeout(ptimer); ptimer = setTimeout(parseNow, 300); }
+      function parseNow() {
+        var src = text.value.trim();
+        if (!src) { status.textContent = 'Enter a query.'; status.className = 'card-note'; return Promise.resolve(null); }
+        return get('/posture/query/parse', { q: src }).then(function (p) {
+          if (p.ok) {
+            status.textContent = p.description || 'Valid query.';
+            status.className = 'card-note';
+          } else {
+            status.textContent = (p.error || 'Invalid query') + (p.position != null ? ' (at character ' + (p.position + 1) + ')' : '');
+            status.className = 'form-error';
+            if (p.position != null && document.activeElement !== text) { text.setSelectionRange(p.position, Math.min(text.value.length, p.position + 1)); }
+          }
+          return p;
+        }, function (e) { status.textContent = errMsg(e); status.className = 'form-error'; return null; });
+      }
+      text.addEventListener('input', parseSoon);
+
+      var modeSeg = h('div', { class: 'segmented', role: 'group', 'aria-label': 'Editor' });
+      function setMode(m) {
+        mode = m;
+        Array.prototype.forEach.call(modeSeg.children, function (b) { b.setAttribute('aria-pressed', b.getAttribute('data-mode') === m ? 'true' : 'false'); });
+        builderBox.hidden = m !== 'builder';
+        text.hidden = m !== 'text';
+        if (m === 'builder') {
+          parseNow().then(function (p) { rows = p && p.ok ? rowsFromParse(p.clauses) : (p ? null : rows); if (rows && !rows.length) rows.push({ kind: 'device', field: 'Platform', op: '=', value: '' }); drawBuilder(); });
+        } else text.focus();
+      }
+      [['builder', 'Builder'], ['text', 'Query text']].forEach(function (m) {
+        modeSeg.append(h('button', { type: 'button', 'data-mode': m[0], onClick: function () { setMode(m[0]); } }, m[1]));
+      });
+
+      function run() {
+        var src = text.value.trim();
+        O.setQuery(function (sq) { sq.set('q', src); if (groupSel.value) sq.set('group_by', groupSel.value); else sq.delete('group_by'); });
+        clear(results);
+        results.append(h('p', { class: 'loading', role: 'status', text: 'Running…' }));
+        return get('/posture/query', { q: src, group_by: groupSel.value, limit: 500 }).then(function (r) {
+          lastResult = r;
+          clear(results);
+          var devRows = (r.devices || []).map(function (d) {
+            return h('tr', null, h('td', null, h('a', { class: 'name', href: fleetDeviceHref(d, 'posture'), text: d.hostname || d.id })), h('td', { text: platformLabel(d.platform) }),
+              h('td', { text: osLabel(d.os, d.platform) }), h('td', { text: (d.user || {}).name || (d.user || {}).email || '—' }), h('td', null, timeEl(d.last_check_in, true)), h('td', null, riskText(d.risk_level)));
+          });
+          results.append(h('section', { class: 'card', 'aria-label': 'Result' },
+            h('div', { class: 'card-head' }, h('h2', null, nf(r.count) + ' of ' + nf(r.total) + ' devices'), button('Export CSV', function () { exportDevices(r.devices || []); }, 'btn-small')),
+            r.description ? h('p', { class: 'card-note', text: r.description }) : null,
+            r.warning ? h('p', { class: 'warn', text: r.warning }) : null,
+            (r.groups || []).length ? barList(r.groups.map(function (g) { return { label: g.label, count: g.count, tone: 'blue' }; }), Math.max(1, r.count)) : null));
+          results.append(tableCard(null, table('tbl-min-720', 'Matching devices', ['Device', 'Platform', 'OS', 'User', 'Last check-in', 'Risk'], devRows, 'No devices match.'),
+            r.count > devRows.length ? h('p', { class: 'card-note', text: 'Showing the first ' + devRows.length + '.' }) : null));
+        }, function (e) {
+          clear(results);
+          if (O.isUnavailable(e)) { results.append(h('p', { class: 'notice', text: 'Queries are not available on this server yet (HTTP 501).' })); return; }
+          results.append(h('p', { class: 'error-box', role: 'alert', text: errMsg(e) }));
+        });
+      }
+
+      var runBtn = button('Run', null, 'btn-primary');
+      runBtn.addEventListener('click', O.busy(runBtn, run));
+      var saveSlot = h('div');
+      var saveBtn = button('Save to dashboard', function () { saveToDashboard(saveSlot, text.value.trim(), groupSel.value, cfg.dashboards || []); }, '', { 'data-write': true });
+
+      var refList = h('details', { class: 'card ref' }, h('summary', { text: 'Field reference' }),
+        h('ul', { class: 'ref-list' }, fields.map(function (f) {
+          return h('li', null, h('button', { type: 'button', class: 'btn-link mono', onClick: function () { setMode('text'); text.value = text.value.trim() + ' f/ ' + f.name + ' '; text.focus(); parseSoon(); } }, f.name),
+            h('span', { class: 'muted small', text: ' ' + f.type + ' · ' + (f.description || '') }));
+        })),
+        h('p', { class: 'card-note', text: 'e/ picks an entity, f/ adds a filter (all must match), r/ ( … ) requires a related record, not r/ ( … ) requires none. Combine whole queries with and / or.' }));
+
+      ctx.mount(crumbs([['Security posture'], ['Explore']]),
+        pageHead('Explore', 'Ask which devices match, with the builder or the query language'),
+        h('section', { class: 'card', 'aria-label': 'Query' },
+          h('div', { class: 'card-head' }, h('h2', { text: 'Which devices?' }), modeSeg),
+          builderBox, text, dl, status,
+          h('div', { class: 'actions' }, runBtn, h('label', { class: 'inline-field' }, 'Group by', groupSel), saveBtn,
+            button('Copy query', function () { O.copyText(text.value.trim(), 'Query'); })),
+          saveSlot,
+          h('div', { class: 'examples' }, h('span', { class: 'muted small', text: 'Examples: ' }), EXAMPLES.map(function (x) {
+            return h('button', { type: 'button', class: 'btn-link small', onClick: function () { text.value = x[1]; setMode(mode); parseSoon(); run(); } }, x[0]);
+          }))),
+        results, refList);
+      setMode('builder');
+      if (ctx.query.get('q')) run();
+    });
+  }
+
+  function exportDevices(list) {
+    var rows = [['Device', 'Serial number', 'Platform', 'OS', 'User', 'Last check-in', 'Risk level', 'Risk score', 'Sources']];
+    list.forEach(function (d) {
+      rows.push([d.hostname, d.serial_number, d.platform, osLabel(d.os, d.platform), (d.user || {}).email || (d.user || {}).name, d.last_check_in || '', d.risk_level, d.risk_score, O.sourceList(d.sources).join(' ')]);
+    });
+    O.saveBlob(new Blob([rows.map(function (r) { return r.map(O.csvCell).join(','); }).join('\r\n')], { type: 'text/csv' }), 'devices.csv');
+  }
+
+  // dashboardBody converts DashboardData back into a Dashboard for PUT.
+  function dashboardBody(dd) {
+    return {
+      id: dd.dashboard.id, name: dd.dashboard.name,
+      widgets: (dd.widgets || []).map(function (w) {
+        return { id: w.id, title: w.title, type: w.type, group_by: w.group_by || undefined, size: w.size || undefined,
+          series: (w.series || []).map(function (s2) { return { label: s2.label, query: s2.query, tone: s2.tone }; }) };
+      })
+    };
+  }
+
+  function saveToDashboard(slot, query, groupBy, dashboards) {
+    clear(slot);
+    if (!query) { toast('Enter a query first', true); return; }
+    var dsel = select(dashboards.map(function (d) { return [d.id, d.name]; }).concat([['', 'New dashboard…']]), dashboards.length ? dashboards[0].id : '');
+    var title = h('input', { type: 'text', maxlength: '80', value: 'Devices matching query' });
+    var type = select([['number', 'Number'], ['donut', 'Donut'], ['breakdown', 'Breakdown'], ['trend', 'Trend'], ['table', 'Table']], groupBy ? 'breakdown' : 'number');
+    var save = actionButton('Add widget', 'btn-primary btn-small', function () {
+      var widget = { title: title.value.trim() || 'Widget', type: type.value, group_by: type.value === 'breakdown' ? (groupBy || 'Platform') : undefined, series: [{ label: title.value.trim() || 'Devices', query: query, tone: 'neutral' }] };
+      var p = dsel.value ? get('/posture/dashboards/' + enc(dsel.value)).then(function (dd) {
+        var body = dashboardBody(dd);
+        body.widgets.push(widget);
+        return api('PUT', '/posture/dashboards/' + enc(dsel.value), body);
+      }) : api('POST', '/posture/dashboards', { name: 'My dashboard', widgets: [widget] });
+      return p.then(function (d) { toast('Widget added'); location.hash = '#/posture/dashboards/' + enc(d.id); });
+    });
+    slot.append(h('div', { class: 'confirm' }, h('h3', { text: 'Save to dashboard' }),
+      h('div', { class: 'form-row' }, field('Dashboard', dsel), field('Widget title', title), field('Type', type)),
+      h('div', { class: 'form-actions' }, save, button('Cancel', function () { clear(slot); }))));
+  }
+
+  // ---------------------------------------------------------------------
+  // Dashboards
+
+  function viewDashboards(ctx) {
+    return get('/posture/dashboards').then(function (r) {
+      var list = items(r);
+      if (list.length && !ctx.query.get('all')) { location.replace('#/posture/dashboards/' + enc(list[0].id)); return null; }
+      ctx.mount(crumbs([['Security posture'], ['Dashboards']]),
+        pageHead('Dashboards', 'Saved reporting views built from fleet queries', [newDashboardButton()]),
+        list.length ? tableCard(null, table('', 'Dashboards', ['Dashboard', 'Widgets'], list.map(function (d) {
+          return h('tr', null, h('td', null, h('a', { class: 'name', href: '#/posture/dashboards/' + enc(d.id), text: d.name })), h('td', { text: String(d.widget_count) }));
+        }))) : h('section', { class: 'card' }, h('div', { class: 'empty-state' }, h('p', { text: 'No dashboards yet.' }), h('p', { class: 'small', text: 'Create one, or save a query from Explore.' }))));
+      return null;
+    });
+  }
+
+  function newDashboardButton() {
+    return actionButton('+ New dashboard', 'btn-primary', function () {
+      var name = window.prompt('Name of the new dashboard');
+      if (!name || !name.trim()) return null;
+      return api('POST', '/posture/dashboards', { name: name.trim(), widgets: [] }).then(function (d) { toast('Dashboard created'); location.hash = '#/posture/dashboards/' + enc(d.id); });
+    });
+  }
+
+  function viewDashboard(ctx, id) {
+    return Promise.all([get('/posture/dashboards/' + enc(id)), O.soft(get('/posture/dashboards')), get('/posture/config').catch(function () { return {}; })]).then(function (r) {
+      var dd = r[0], list = items(r[1]), cfg = r[2] || {};
+      var body = dashboardBody(dd);
+      function saveBody(msg) { return api('PUT', '/posture/dashboards/' + enc(id), body).then(function () { toast(msg); ctx.reload(); }); }
+      var dsel = select(list.map(function (d) { return [d.id, d.name]; }), id, { 'aria-label': 'Dashboard' });
+      dsel.addEventListener('change', function () { location.hash = '#/posture/dashboards/' + enc(dsel.value); });
+      var addSlot = h('div');
+      var grid = h('div', { class: 'widget-grid' });
+      (dd.widgets || []).forEach(function (w, i) {
+        var rm = actionButton('Remove', 'btn-link', function () {
+          if (!window.confirm('Remove the widget "' + w.title + '"?')) return null;
+          body.widgets.splice(i, 1);
+          return saveBody('Widget removed');
+        }, { 'aria-label': 'Remove widget ' + w.title });
+        grid.append(h('section', { class: 'card widget' + (w.size === 'wide' || w.type === 'table' || w.type === 'trend' ? ' span-all' : ''), 'aria-label': w.title },
+          h('div', { class: 'card-head' }, h('h2', { text: w.title }), h('span', { class: 'no-print' }, rm)),
+          renderWidget(w)));
+      });
+      if (!(dd.widgets || []).length) grid.append(h('section', { class: 'card span-all' }, h('div', { class: 'empty-state' }, h('p', { text: 'This dashboard has no widgets yet.' }), h('p', { class: 'small', text: 'Use Add widget, or save a query from Explore.' }))));
+
+      var addBtn = button('Add widget', function () { widgetForm(addSlot, cfg, function (w) { body.widgets.push(w); return saveBody('Widget added'); }); }, 'btn-primary', { 'data-write': true });
+      ctx.mount(crumbs([['Security posture'], ['Dashboards', '#/posture/dashboards?all=1'], [dd.dashboard.name]]),
+        pageHead(dd.dashboard.name, null, [
+          h('span', null, 'Updated ', timeEl(dd.generated_at, true)),
+          list.length > 1 ? h('label', { class: 'inline-field no-print' }, srOnly('Dashboard'), dsel) : null,
+          actionButton('Rename', 'no-print', function () {
+            var n = window.prompt('New name', dd.dashboard.name);
+            if (!n || !n.trim()) return null;
+            body.name = n.trim();
+            return saveBody('Dashboard renamed');
+          }),
+          actionButton('Delete', 'btn-danger-outline no-print', function () {
+            if (!window.confirm('Delete the dashboard "' + dd.dashboard.name + '"?')) return null;
+            return api('DELETE', '/posture/dashboards/' + enc(id)).then(function () { toast('Dashboard deleted'); location.hash = '#/posture/dashboards?all=1'; });
+          }),
+          button('Print', function () { window.print(); }, 'no-print'),
+          newDashboardButton(),
+          addBtn]),
+        addSlot, grid);
+      return null;
+    });
+  }
+
+  function widgetForm(slot, cfg, onSave) {
+    clear(slot);
+    var sugg = cfg.suggested_widgets || [];
+    var pick = select([['', 'Custom widget']].concat(sugg.map(function (s2, i) { return [String(i), s2.widget.title + (s2.rule ? ' (rule ' + s2.rule + ')' : '')]; })), '', { 'aria-label': 'Suggested widget' });
+    var title = h('input', { type: 'text', maxlength: '80', placeholder: 'e.g. Unencrypted Macs' });
+    var type = select([['number', 'Number'], ['donut', 'Donut'], ['breakdown', 'Breakdown'], ['trend', 'Trend'], ['table', 'Table']], 'number');
+    var query = h('input', { type: 'text', class: 'mono', spellcheck: 'false', placeholder: 'e/ Device f/ Platform = macos f/ Encrypted = false' });
+    var group = h('input', { type: 'text', placeholder: 'Platform' });
+    var errEl = h('p', { class: 'form-error', role: 'alert' });
+    pick.addEventListener('change', function () {
+      var s2 = sugg[parseInt(pick.value, 10)];
+      if (!s2) return;
+      title.value = s2.widget.title; type.value = s2.widget.type; query.value = ((s2.widget.series || [])[0] || {}).query || ''; group.value = s2.widget.group_by || '';
+    });
+    var save = actionButton('Add widget', 'btn-primary', function () {
+      errEl.textContent = '';
+      var s2 = sugg[parseInt(pick.value, 10)];
+      var w = s2 && title.value === s2.widget.title && query.value === (((s2.widget.series || [])[0] || {}).query || '') ? JSON.parse(JSON.stringify(s2.widget)) : null;
+      if (!w) {
+        if (!title.value.trim() || !query.value.trim()) { errEl.textContent = 'Enter a title and a query.'; return null; }
+        w = { title: title.value.trim(), type: type.value, group_by: type.value === 'breakdown' ? (group.value.trim() || 'Platform') : undefined, series: [{ label: title.value.trim(), query: query.value.trim(), tone: 'neutral' }] };
+      }
+      delete w.id;
+      return onSave(w).catch(function (e) { errEl.textContent = errMsg(e); });
+    });
+    slot.append(h('section', { class: 'card', 'aria-label': 'Add widget' }, h('h2', { text: 'Add widget' }),
+      sugg.length ? field('Start from', pick) : null,
+      h('div', { class: 'form-row' }, field('Title', title), field('Type', type), field('Group by (breakdown)', group)),
+      field('Query', query, 'Cyclops-style query; build and test it in Explore.'),
+      errEl, h('div', { class: 'form-actions' }, save, button('Cancel', function () { clear(slot); }))));
+    title.focus();
+  }
+
+  // renderWidget draws an evaluated widget.
+  function renderWidget(w) {
+    if (w.error) return h('p', { class: 'error-box', text: w.error });
+    var series = w.series || [];
+    var first = series[0] || {};
+    var note = [w.warning ? h('p', { class: 'warn small', text: w.warning }) : null];
+    var link = function (s2) { return s2.query ? exploreHref(s2.query) : null; };
+    switch (w.type) {
+      case 'number':
+        return [h('div', { class: 'big-num' }, h('a', { href: link(first), text: nf(first.count) }),
+          first.change != null ? h('span', { class: 'delta ' + (first.change > 0 ? 'up' : first.change < 0 ? 'down' : ''), text: (first.change > 0 ? '+' : '') + first.change + (first.change_since ? ' since ' + shortDate(first.change_since) : '') }) : null),
+          first.description ? h('p', { class: 'card-note', text: first.description }) : null, note];
+      case 'donut':
+        var ds = series.map(function (s2) { return { label: s2.label, count: s2.count, tone: s2.tone || 'neutral', query: s2.query }; });
+        return [h('div', { class: 'chart-row' }, donut(ds, w.title), legend(ds, function (x) { return link(x); })), note];
+      case 'breakdown':
+        return [(first.groups || []).length ? barList(first.groups.map(function (g) { return { label: g.label, count: g.count, tone: toneColor(first.tone) }; }), Math.max(1, first.count)) : h('p', { class: 'muted', text: 'No devices match.' }), note];
+      case 'trend':
+        return [lineChart(series.map(function (s2) { return { label: s2.label, tone: s2.tone, points: (s2.trend || []).map(function (p) { return { date: p.date, value: p.count }; }) }; }), w.title, { height: 110 }),
+          legend(series.map(function (s2) { return { label: s2.label, count: s2.count, tone: s2.tone || 'neutral', query: s2.query }; }), function (x) { return link(x); }), note];
+      case 'table':
+        return [h('div', { class: 'inner-table' }, table('tbl-min-560', w.title, ['Device', 'OS', 'User', 'Last check-in', 'Risk'], (first.devices || []).map(function (d) {
+          return h('tr', null, h('td', null, h('a', { href: fleetDeviceHref(d, 'posture'), text: d.hostname || d.id })), h('td', { text: osLabel(d.os, d.platform) }),
+            h('td', { text: (d.user || {}).name || '—' }), h('td', null, timeEl(d.last_check_in, true)), h('td', null, riskText(d.risk_level)));
+        }), 'No devices match.')), first.count > (first.devices || []).length ? h('p', { class: 'card-note' }, 'Showing ' + (first.devices || []).length + ' of ' + nf(first.count) + '. ', h('a', { href: link(first), text: 'Open in Explore' })) : null, note];
+    }
+    return h('p', { class: 'muted', text: 'Unknown widget type ' + w.type });
+  }
+
+  // ---------------------------------------------------------------------
+  // Vulnerabilities
+
+  function viewVulnerabilities(ctx) {
+    return get('/posture/vulnerabilities').then(function (rep) {
+      var sum = rep.summary || {};
+      var list = sum.list || [];
+      var kev = list.filter(function (v) { return v.kev; }).length;
+      var crit = list.filter(function (v) { return String(v.severity).toLowerCase() === 'critical'; }).length;
+      var tiles = h('div', { class: 'stats' },
+        O.statTile('Unique CVEs', nf(sum.unique), nf(sum.total) + ' open findings', null),
+        O.statTile('Critical', nf(crit), 'CVEs rated critical', null),
+        O.statTile('Known exploited', nf(kev), 'In the CISA KEV catalog', null),
+        O.statTile('Devices reporting', nf(sum.devices_reporting), 'with vulnerability data', null));
+      var feeds = (rep.feeds || []).concat(rep.source && rep.source.name ? [Object.assign({ kind: 'crowdstrike' }, rep.source)] : []);
+      var feedLine = h('ul', { class: 'source-strip' }, feeds.map(function (f) {
+        return h('li', { class: 'source-chip' }, h('div', null, h('b', { text: f.label || f.kind }), h('div', { class: 'cell-sub', text: f.synced_at ? 'Updated ' + fmtAgo(f.synced_at) + (f.count ? ' · ' + nf(f.count) + ' records' : '') : (f.error || '') })), sourceState(f.state));
+      }));
+
+      var qText = h('input', { type: 'search', placeholder: 'Search CVE, product or KB', 'aria-label': 'Search vulnerabilities' });
+      var sev = select([['', 'All severities'], ['critical', 'Critical'], ['high', 'High'], ['medium', 'Medium'], ['low', 'Low']], '', { 'aria-label': 'Severity' });
+      var expl = select([['', 'Any exploit status'], ['kev', 'Known exploited (CISA KEV)'], ['available', 'Exploit available or worse']], '', { 'aria-label': 'Exploitation' });
+      var src = select([['', 'All sources'], ['crowdstrike', 'CrowdStrike'], ['apple', 'Apple'], ['microsoft', 'Microsoft']], '', { 'aria-label': 'Source' });
+      var tbody = h('tbody');
+      var foot = h('div', { class: 'table-foot' });
+      var shown = 100;
+      function draw() {
+        var t = qText.value.trim().toLowerCase();
+        var rows = list.filter(function (v) {
+          if (sev.value && String(v.severity).toLowerCase() !== sev.value) return false;
+          if (expl.value === 'kev' && !v.kev) return false;
+          if (expl.value === 'available' && !(v.kev || /available|easily|actively/i.test(v.exploit || ''))) return false;
+          if (src.value && (v.sources || []).indexOf(src.value) < 0) return false;
+          if (!t) return true;
+          return [v.cve].concat(v.products || [], v.kbs || []).some(function (x) { return String(x || '').toLowerCase().indexOf(t) >= 0; });
+        });
+        clear(tbody);
+        rows.slice(0, shown).forEach(function (v) {
+          tbody.append(h('tr', null,
+            h('td', { class: 'mono' }, v.cve),
+            h('td', null, sevPill(String(v.severity || '').toLowerCase())),
+            h('td', { text: v.score != null ? String(v.score) : '—' }),
+            h('td', null, v.kev ? pill('Known exploited', 'red') : (v.exploit || '—')),
+            h('td', { class: 'wrap-sm', text: (v.products || []).join(', ') || '—' }),
+            h('td', null, h('a', { href: exploreHref('e/ Device r/ ( e/ Vulnerability f/ CVE = ' + v.cve + ' )'), text: nf(v.devices) })),
+            h('td', { class: 'wrap-sm', text: v.fixed_in || (v.kbs || []).join(', ') || (v.remediation || []).join(', ') || '—' }),
+            h('td', { text: (v.sources || []).join(', ') || '—' })));
+        });
+        if (!rows.length) tbody.append(h('tr', null, h('td', { class: 'empty', colspan: 8, text: list.length ? 'No vulnerabilities match these filters.' : 'No vulnerability data yet. Connect CrowdStrike Spotlight or wait for the Apple / Microsoft feeds to load.' })));
+        clear(foot);
+        foot.append(h('span', { class: 'muted', text: 'Showing ' + nf(Math.min(shown, rows.length)) + ' of ' + nf(rows.length) }));
+        if (rows.length > shown) foot.append(button('Show more', function () { shown += 100; draw(); }, 'btn-small'));
+      }
+      [qText, sev, expl, src].forEach(function (el) { el.addEventListener(el === qText ? 'input' : 'change', function () { shown = 100; draw(); }); });
+      draw();
+      ctx.mount(crumbs([['Security posture'], ['Vulnerabilities']]),
+        pageHead('Vulnerabilities', 'Open CVEs from CrowdStrike Spotlight and the Apple / Microsoft feeds, with CISA KEV'),
+        rep.feeds_loading ? h('p', { class: 'notice', role: 'status', text: 'The vulnerability feeds are still loading; counts will grow.' }) : null,
+        tiles, feeds.length ? feedLine : null,
+        h('section', { class: 'table-card', 'aria-label': 'Vulnerabilities' },
+          h('div', { class: 'toolbar' }, h('label', { class: 'filter-box' }, qText), sev, expl, src),
+          h('div', { class: 'scroll-x' }, h('table', { class: 'tbl tbl-min-960' }, h('caption', { class: 'sr-only', text: 'Vulnerabilities' }),
+            h('thead', null, h('tr', null, ['CVE', 'Severity', 'CVSS', 'Exploit', 'Affected product', 'Devices', 'Fix', 'Source'].map(function (t) { return h('th', { scope: 'col', text: t }); }))), tbody)),
+          foot));
+    });
+  }
+
+  // ---------------------------------------------------------------------
+  // Device rules (software / OS rules, tracked Windows updates)
+
+  function tallyCell(t, platform, mode) {
+    var x = (t || {})[platform];
+    if (!x) return h('td', null, dash());
+    var good = mode === 'prohibited' ? (x.missing || 0) : (x.installed || 0);
+    var bad = mode === 'prohibited' ? (x.installed || 0) : (x.missing || 0);
+    return h('td', null, h('span', { class: 'text-green', text: nf(good) + ' pass' }), ' · ', h('span', { class: bad ? 'text-red' : 'muted', text: nf(bad) + ' fail' }),
+      x.unknown ? h('div', { class: 'cell-sub', text: nf(x.unknown) + ' unknown' }) : null);
+  }
+
+  function stripRule(r) {
+    return { id: r.id, kind: r.kind, name: r.name, mode: r.mode, severity: r.severity, scope: r.scope || undefined, detect: r.detect || {}, detect_source: r.detect_source || undefined, platforms: r.platforms || {} };
+  }
+  function stripPatch(p) { return { kb: p.kb, title: p.title || undefined, builds: p.builds || [], severity: p.severity, released: p.released || undefined }; }
+
+  function viewRules(ctx) {
+    return get('/posture/config').then(function (cfg) {
+      var rules = cfg.software_rules || [];
+      var patches = cfg.tracked_patches || [];
+      var kb = cfg.kb_reporting || {};
+      var editSlot = h('div');
+      var patchSlot = h('div');
+
+      function saveRules(list, msg) {
+        return api('PUT', '/posture/software-rules', { items: list.map(stripRule) }).then(function () { toast(msg); ctx.reload(); });
+      }
+      function savePatches(list, msg) {
+        return api('PUT', '/posture/tracked-patches', { items: list.map(stripPatch) }).then(function () { toast(msg); ctx.reload(); });
+      }
+
+      var ruleRows = rules.map(function (r, i) {
+        var detect = Object.keys(r.detect_text || r.detect || {}).map(function (p) { return platformLabel(p) + ': ' + ((r.detect_text || {})[p] || r.detect[p]); });
+        return h('tr', null,
+          h('td', { class: 'wrap-sm' }, h('b', { text: r.name }), h('div', { class: 'cell-sub', text: r.kind === 'os' ? 'OS rule' : 'Software rule' })),
+          h('td', null, pill(r.mode === 'prohibited' ? 'Prohibited' : 'Required', r.mode === 'prohibited' ? 'red' : 'blue'), ' ', sevPill(r.severity)),
+          h('td', { class: 'wrap' }, detect.map(function (t) { return h('div', { class: 'cell-sub', text: t }); }), r.detect_source === 'crowdstrike' ? h('div', { class: 'cell-sub', text: 'A reporting CrowdStrike sensor counts as installed' }) : null,
+            r.scope_text || r.scope ? h('div', { class: 'cell-sub', text: 'Scope: ' + (r.scope_text || r.scope) }) : null),
+          tallyCell(r.tally, 'macos', r.mode), tallyCell(r.tally, 'windows', r.mode),
+          h('td', { class: 'right nowrap' },
+            button('Edit', function () { ruleForm(editSlot, r, function (nr) { var list = rules.slice(); list[i] = nr; return saveRules(list, 'Rule saved'); }); }, 'btn-link', { 'data-write': true, 'aria-label': 'Edit ' + r.name }),
+            ' ',
+            actionButton('Delete', 'btn-link', function () {
+              if (!window.confirm('Delete the rule "' + r.name + '"?')) return null;
+              var list = rules.slice(); list.splice(i, 1);
+              return saveRules(list, 'Rule deleted');
+            }, { 'aria-label': 'Delete ' + r.name })));
+      });
+      var patchRows = patches.map(function (p, i) {
+        var t = p.tally || {};
+        return h('tr', null,
+          h('td', { class: 'wrap-sm' }, h('b', { class: 'mono', text: p.kb }), p.title ? h('div', { class: 'cell-sub', text: p.title }) : null, p.released ? h('div', { class: 'cell-sub', text: 'Released ' + p.released }) : null),
+          h('td', { class: 'mono', text: (p.builds || []).join(', ') || '—' }),
+          h('td', null, sevPill(p.severity)),
+          h('td', { class: 'text-green', text: nf(t.installed) }), h('td', { class: t.missing ? 'text-red' : null, text: nf(t.missing) }), h('td', { text: nf(t.unknown) }),
+          h('td', { class: 'right nowrap' },
+            button('Edit', function () { patchForm(patchSlot, p, function (np) { var list = patches.slice(); list[i] = np; return savePatches(list, 'Update saved'); }); }, 'btn-link', { 'data-write': true, 'aria-label': 'Edit ' + p.kb }),
+            ' ',
+            actionButton('Stop tracking', 'btn-link', function () {
+              if (!window.confirm('Stop tracking ' + p.kb + '?')) return null;
+              var list = patches.slice(); list.splice(i, 1);
+              return savePatches(list, 'Update removed');
+            }, { 'aria-label': 'Stop tracking ' + p.kb })));
+      });
+
+      ctx.mount(crumbs([['Security posture'], ['Device rules']]),
+        pageHead('Device rules', 'What must be installed or removed, which OS versions you allow, and which Windows updates you track'),
+        h('section', { class: 'table-card', 'aria-labelledby': 'rules-h' },
+          h('div', { class: 'card-head pad' }, h('h2', { id: 'rules-h', class: 'panel-title', text: 'Software and OS rules' }),
+            button('+ Add rule', function () { ruleForm(editSlot, null, function (nr) { return saveRules(rules.concat([nr]), 'Rule added'); }); }, 'btn-primary btn-small', { 'data-write': true })),
+          h('p', { class: 'card-note pad-x', text: 'Software rules say what must be installed or removed, recognised by name, version or a reporting CrowdStrike sensor. OS rules set the versions you allow. Unknown means the source sent no data for that device.' }),
+          editSlot,
+          h('div', { class: 'scroll-x' }, table('tbl-min-960', 'Software and OS rules', ['Rule', 'Requirement', 'How it is detected', 'Mac', 'Windows', srOnly('Actions')], ruleRows, 'No rules yet. Add one to require or prohibit software.'))),
+        h('section', { class: 'table-card', 'aria-labelledby': 'kb-h' },
+          h('div', { class: 'card-head pad' }, h('h2', { id: 'kb-h', class: 'panel-title', text: 'Tracked Windows updates' }),
+            button('+ Track an update', function () { patchForm(patchSlot, null, function (np) { return savePatches(patches.concat([np]), 'Update tracked'); }); }, 'btn-primary btn-small', { 'data-write': true })),
+          h('p', { class: 'card-note pad-x', text: 'Each cumulative KB moves Windows to a known build (for example 26100.7171). Every PC at or above that build counts as patched. ' +
+            (kb.configured ? 'Exact installed-KB reports come from ' + nf(kb.devices) + ' devices.' : 'Exact installed-KB reports come from the Ordinode Agent or an Intune remediation script.') + (kb.error ? ' ' + kb.error : '') }),
+          patchSlot,
+          h('div', { class: 'scroll-x' }, table('tbl-min-720', 'Tracked Windows updates', ['Update', 'Builds', 'Severity', 'Installed', 'Missing', 'Unknown', srOnly('Actions')], patchRows, 'No updates tracked yet.'))));
+    });
+  }
+
+  function ruleForm(slot, r, onSave) {
+    clear(slot);
+    r = r || { kind: 'software', mode: 'required', severity: 'high', detect: {}, platforms: { macos: true, windows: true } };
+    var name = h('input', { type: 'text', maxlength: '80', value: r.name || '', placeholder: 'e.g. Okta Verify' });
+    var kind = select([['software', 'Software'], ['os', 'Operating system']], r.kind);
+    var mode = select([['required', 'Required'], ['prohibited', 'Prohibited']], r.mode);
+    var sev = select([['critical', 'Critical'], ['high', 'High'], ['medium', 'Medium'], ['low', 'Low']], r.severity || 'high');
+    var mac = h('input', { type: 'checkbox', checked: !!(r.platforms || {}).macos });
+    var win = h('input', { type: 'checkbox', checked: !!(r.platforms || {}).windows });
+    var dMac = h('input', { type: 'text', class: 'mono', spellcheck: 'false', value: (r.detect || {}).macos || '' });
+    var dWin = h('input', { type: 'text', class: 'mono', spellcheck: 'false', value: (r.detect || {}).windows || '' });
+    var cs = h('input', { type: 'checkbox', checked: r.detect_source === 'crowdstrike' });
+    var scope = h('input', { type: 'text', class: 'mono', spellcheck: 'false', value: r.scope || '', placeholder: 'Optional, e.g. e/ Device f/ Model contains MacBook' });
+    var errEl = h('p', { class: 'form-error', role: 'alert' });
+    var preview = h('div', { 'aria-live': 'polite' });
+    function hints() {
+      var os = kind.value === 'os';
+      dMac.placeholder = os ? 'e/ Device f/ OSVersion >= 15.5' : 'e/ Software f/ Name contains "Okta Verify"';
+      dWin.placeholder = os ? 'e/ Device f/ OSBuild >= 26100' : 'e/ Software f/ Name contains "Okta Verify"';
+    }
+    kind.addEventListener('change', hints);
+    hints();
+    function collect() {
+      var out = { id: r.id || undefined, kind: kind.value, name: name.value.trim(), mode: mode.value, severity: sev.value, scope: scope.value.trim() || undefined,
+        detect: {}, detect_source: cs.checked ? 'crowdstrike' : undefined, platforms: { macos: mac.checked, windows: win.checked } };
+      if (dMac.value.trim()) out.detect.macos = dMac.value.trim();
+      if (dWin.value.trim()) out.detect.windows = dWin.value.trim();
+      if (!out.name) throw new Error('Enter a name.');
+      if (!mac.checked && !win.checked) throw new Error('Choose at least one platform.');
+      return out;
+    }
+    var prevBtn = actionButton('Preview', '', function () {
+      errEl.textContent = '';
+      var body;
+      try { body = collect(); } catch (e) { errEl.textContent = e.message; return null; }
+      return api('POST', '/posture/software-rules/preview', body).then(function (p) {
+        clear(preview);
+        var ex = p.examples || {};
+        preview.append(h('div', { class: 'inner-table' }, table('', 'Preview', ['Platform', 'Installed', 'Missing', 'Unknown'], Object.keys(p.tally || {}).map(function (pl) {
+          var t = p.tally[pl] || {};
+          return h('tr', null, h('td', { text: platformLabel(pl) }), h('td', { text: nf(t.installed) }), h('td', { text: nf(t.missing) }), h('td', { text: nf(t.unknown) }));
+        }), 'No devices in scope.')),
+        Object.keys(ex).map(function (k) {
+          return h('p', { class: 'small' }, h('b', { text: k + ': ' }), ex[k].map(function (d) { return d.hostname + (d.match ? ' (' + d.match.name + ' ' + (d.match.version || '') + ')' : ''); }).join(', '));
+        }));
+      }, function (e) { errEl.textContent = errMsg(e); });
+    });
+    var save = actionButton(r.id ? 'Save rule' : 'Add rule', 'btn-primary', function () {
+      errEl.textContent = '';
+      var body;
+      try { body = collect(); } catch (e) { errEl.textContent = e.message; return null; }
+      return onSave(body).catch(function (e) { errEl.textContent = errMsg(e); });
+    });
+    slot.append(h('div', { class: 'confirm wide' }, h('h3', { text: r.id ? 'Edit rule' : 'New rule' }),
+      h('div', { class: 'form-row' }, field('Name', name), field('Kind', kind), field('Requirement', mode), field('Severity', sev)),
+      h('div', { class: 'actions' }, h('label', { class: 'check' }, mac, 'macOS'), h('label', { class: 'check' }, win, 'Windows'), h('label', { class: 'check' }, cs, 'A reporting CrowdStrike sensor counts as installed')),
+      h('div', { class: 'form-row' }, field('Detect on macOS', dMac), field('Detect on Windows', dWin)),
+      field('Scope', scope, 'Only devices matching this Device query are checked.'),
+      errEl, preview,
+      h('div', { class: 'form-actions' }, save, prevBtn, button('Cancel', function () { clear(slot); }))));
+    name.focus();
+  }
+
+  function patchForm(slot, p, onSave) {
+    clear(slot);
+    p = p || { severity: 'high', builds: [] };
+    var kbIn = h('input', { type: 'text', class: 'mono', value: p.kb || '', placeholder: 'KB5032190' });
+    var title = h('input', { type: 'text', maxlength: '120', value: p.title || '' });
+    var builds = h('input', { type: 'text', class: 'mono', value: (p.builds || []).join(', '), placeholder: '26100.7171, 22631.6199' });
+    var sev = select([['critical', 'Critical'], ['high', 'High'], ['medium', 'Medium'], ['low', 'Low']], p.severity || 'high');
+    var rel = h('input', { type: 'date', value: p.released || '' });
+    var errEl = h('p', { class: 'form-error', role: 'alert' });
+    var save = actionButton(p.kb ? 'Save' : 'Track update', 'btn-primary', function () {
+      errEl.textContent = '';
+      var body = { kb: kbIn.value.trim().toUpperCase(), title: title.value.trim(), builds: builds.value.split(/[\s,]+/).filter(Boolean), severity: sev.value, released: rel.value || undefined };
+      if (!/^(KB)?\d{6,8}$/.test(body.kb)) { errEl.textContent = 'Enter a KB number, e.g. KB5032190.'; return null; }
+      if (!/^KB/.test(body.kb)) body.kb = 'KB' + body.kb;
+      if (body.builds.some(function (b) { return !/^\d{5}\.\d+$/.test(b); })) { errEl.textContent = 'Builds look like 26100.7171 (feature build.revision).'; return null; }
+      return onSave(body).catch(function (e) { errEl.textContent = errMsg(e); });
+    });
+    slot.append(h('div', { class: 'confirm wide' }, h('h3', { text: p.kb ? 'Edit ' + p.kb : 'Track a Windows update' }),
+      h('div', { class: 'form-row' }, field('KB', kbIn), field('Title', title), field('Severity', sev), field('Released', rel)),
+      field('Builds', builds, 'The OS build(s) this KB produces; PCs at or above count as patched. Leave empty to rely on installed-KB reports.'),
+      errEl, h('div', { class: 'form-actions' }, save, button('Cancel', function () { clear(slot); }))));
+    kbIn.focus();
+  }
+
+  // ---------------------------------------------------------------------
+  // Settings › Integrations & sources
+
+  var SOURCE_HELP = {
+    intune: ['Microsoft Intune', 'intune_tenant_id, intune_client_id, intune_client_secret (MDM_INTUNE_*)', 'Read-only Microsoft Graph application permissions: DeviceManagementManagedDevices.Read.All (and Group.Read.All for group queries).'],
+    jamf: ['Jamf Pro', 'jamf_url, jamf_client_id, jamf_client_secret (MDM_JAMF_*)', 'A Jamf Pro API client with read-only computer inventory privileges.'],
+    crowdstrike: ['CrowdStrike Falcon', 'crowdstrike_client_id, crowdstrike_client_secret, crowdstrike_cloud (MDM_CROWDSTRIKE_*)', 'An API client with Hosts: Read, and optionally Falcon Discover / Spotlight read scopes.']
+  };
+
+  function syncButtons(src, after) {
+    return [
+      actionButton('Sync now', 'btn-small', function () {
+        return api('POST', '/sources/sync', { source: src.source, full: false }).then(function () { toast((src.label || src.source) + ': sync started'); after(); });
+      }, { disabled: src.configured === false, 'aria-label': 'Sync ' + (src.label || src.source) + ' now' }),
+      actionButton('Full resync', 'btn-small', function () {
+        return api('POST', '/sources/sync', { source: src.source, full: true }).then(function () { toast((src.label || src.source) + ': full resync started'); after(); });
+      }, { disabled: src.configured === false, 'aria-label': 'Full resync of ' + (src.label || src.source) })
+    ];
+  }
+
+  function viewSources(ctx) {
+    return get('/sources').then(function (r) {
+      var list = items(r);
+      var feeds = r.feeds || [];
+      var cards = list.map(function (src) {
+        var help = SOURCE_HELP[src.source];
+        var ext = !!help;
+        return h('section', { class: 'card', 'aria-label': src.label || src.source },
+          h('div', { class: 'card-head' }, h('h2', null, src.label || O.SOURCE_LABELS[src.source] || src.source), sourceState(src.state)),
+          kvGrid(present([
+            ['Credentials', ext ? (src.configured ? pill('Configured', 'green') : pill('Not configured', 'gray')) : 'Built in'],
+            ['Devices', nf(src.device_count)],
+            ['Last successful sync', src.synced_at ? timeEl(src.synced_at, true) : 'Never'],
+            ['Last attempt', src.attempted_at ? timeEl(src.attempted_at, true) : undefined],
+            ['Progress', src.progress || undefined],
+            ['Error', src.error || undefined, 'text-red']
+          ]), 'kv-1'),
+          ext && !src.configured ? h('p', { class: 'card-note', text: 'Set ' + help[1] + ' in the server configuration and restart. ' + help[2] + ' Credentials are never stored in the database or shown here.' }) : null,
+          h('div', { class: 'actions' }, ext ? syncButtons(src, function () { setTimeout(function () { if (ctx.alive()) ctx.reload(); }, 1500); }) : null,
+            h('a', { class: 'btn btn-small', href: '#/settings/sources/' + enc(src.source) }, 'Details')));
+      });
+      var feedRows = feeds.map(function (f) {
+        return h('tr', null, h('td', null, h('b', { text: f.label || f.kind }), h('div', { class: 'cell-sub', text: f.kind === 'apple' ? 'SOFA macOS feed' : f.kind === 'microsoft' ? 'MSRC security updates' : f.kind === 'kev' ? 'CISA Known Exploited Vulnerabilities' : '' })),
+          h('td', null, sourceState(f.state)), h('td', { text: nf(f.count) }), h('td', null, timeEl(f.synced_at, true)), h('td', { class: 'wrap-sm', text: f.error || f.sync_mode || '—' }));
+      });
+      var refresh = actionButton('Refresh feeds', 'btn-small', function () {
+        return api('POST', '/feeds/refresh').then(function () { toast('Feed refresh started'); setTimeout(function () { if (ctx.alive()) ctx.reload(); }, 1500); });
+      });
+      var syncAll = actionButton('Sync all now', 'btn-primary', function () {
+        return api('POST', '/sources/sync', { full: false }).then(function () { toast('Sync of every configured source started'); setTimeout(function () { if (ctx.alive()) ctx.reload(); }, 1500); });
+      });
+      ctx.mount(crumbs([['Settings'], ['Integrations & sources']]),
+        pageHead('Integrations & sources', 'Read-only connections that add devices, apps and vulnerabilities to posture', [syncAll]),
+        h('p', { class: 'card-note', text: 'Sources are correlated by serial number and platform (host name as fallback). External systems are only read: nothing is written back to Intune, Jamf or CrowdStrike.' }),
+        list.length ? h('div', { class: 'grid-2' }, cards) : h('section', { class: 'card' }, h('p', { class: 'muted', text: 'No sources are known to this server.' })),
+        tableCard('Public vulnerability feeds', table('tbl-min-720', 'Public vulnerability feeds', ['Feed', 'State', 'Records', 'Updated', 'Notes'], feedRows, 'Feeds are turned off on this server (cve_feeds).'),
+          h('div', { class: 'table-foot' }, h('span', { class: 'muted', text: 'Checked daily with conditional requests.' }), refresh)));
+      if (list.some(function (x) { return x.state === 'syncing'; })) setTimeout(function () { if (ctx.alive()) ctx.reload(); }, 5000);
+    });
+  }
+
+  function viewSource(ctx, source) {
+    return get('/sources/' + enc(source)).then(function (src) {
+      var caps = src.capabilities || [];
+      var capCards = caps.map(function (c) {
+        return h('section', { class: 'card', 'aria-label': c.label || c.name },
+          h('div', { class: 'card-head' }, h('h2', null, c.label || c.name), sourceState(c.state)),
+          kvGrid(present([
+            ['Permission / scope', c.scope || undefined, 'mono'], ['Records', nf(c.count)], ['Synced', c.synced_at ? timeEl(c.synced_at, true) : 'Never'],
+            ['Sync mode', c.sync_mode || undefined], ['Error', c.error || undefined, 'text-red']
+          ]), 'kv-1'),
+          (c.fields || []).length ? h('details', null, h('summary', { text: 'Field fill rates (' + c.fields.length + ')' }),
+            h('div', { class: 'inner-table' }, table('', 'Fields', ['Field', 'Filled', 'Example'], c.fields.map(function (f) {
+              return h('tr', null, h('td', { class: 'mono', text: f.field }), h('td', null, h('span', { class: 'bar bar-blue mini', 'aria-hidden': 'true' }, h('span', { class: w5(f.pct / 100) })), ' ' + Math.round(f.pct) + '%'),
+                h('td', { class: 'wrap-sm mono', text: f.example || '' }));
+            })))) : null,
+          (c.samples || []).length ? h('details', null, h('summary', { text: 'Sample records (' + c.samples.length + ', secrets redacted)' }),
+            c.samples.map(function (smp) { return h('pre', { class: 'code', text: JSON.stringify(smp, null, 2) }); })) : null);
+      });
+      var after = function () { setTimeout(function () { if (ctx.alive()) ctx.reload(); }, 1500); };
+      ctx.mount(crumbs([['Settings'], ['Integrations & sources', '#/settings/sources'], [src.label || source]]),
+        pageHead(src.label || source, plural(src.device_count || 0, 'device') + (src.synced_at ? ' · synced ' + fmtAgo(src.synced_at) : ''),
+          SOURCE_HELP[source] ? syncButtons(src, after) : []),
+        src.error ? h('p', { class: 'error-box', text: src.error }) : null,
+        caps.length ? h('div', { class: 'grid-2' }, capCards) : h('section', { class: 'card' }, h('p', { class: 'muted', text: src.configured === false ? 'Not configured.' : 'No capability data yet. Run a sync.' })));
+    });
+  }
+
+  // ---------------------------------------------------------------------
+  // Routes
+
+  O.route(/^\/posture$/, viewPosture, 'posture', 'Posture');
+  O.route(/^\/posture\/devices\/([^/]+)$/, viewFleetDevice, 'posture', 'Device posture');
+  O.route(/^\/posture\/explore$/, viewExplore, 'explore', 'Explore');
+  O.route(/^\/posture\/dashboards$/, viewDashboards, 'dashboards', 'Dashboards');
+  O.route(/^\/posture\/dashboards\/([^/]+)$/, viewDashboard, 'dashboards', 'Dashboard');
+  O.route(/^\/posture\/vulnerabilities$/, viewVulnerabilities, 'vulnerabilities', 'Vulnerabilities');
+  O.route(/^\/posture\/rules$/, viewRules, 'rules', 'Device rules');
+  O.route(/^\/settings\/sources$/, viewSources, 'sources', 'Integrations & sources');
+  O.route(/^\/settings\/sources\/([^/]+)$/, viewSource, 'sources', 'Integration');
+
+  // Shared with patching.js.
+  window.OrdinodeFleet = { sevPill: sevPill, riskText: riskText, osLabel: osLabel, nf: nf, pct: pct, donut: donut, legend: legend, lineChart: lineChart, barList: barList, w5: w5, fleetDeviceHref: fleetDeviceHref, exploreHref: exploreHref };
+})();

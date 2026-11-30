@@ -1,0 +1,153 @@
+# web — implementer notes (M7, PatchOps merge)
+
+## Files
+
+The console is still plain files with no build step. `index.html` loads, in order and
+with `defer`:
+
+| File | Contents |
+|---|---|
+| `app.js` | The shell, sign-in, router, helpers, the existing MDM screens, and the `window.Ordinode` helper namespace (frozen). `O.route(re, view, section, title)` registers a hash route. `O.deviceTab({id, label, render})` adds a computer-record tab that loads the first time it is opened. |
+| `fleet.js` | Security posture: Posture, Explore, Dashboards, Vulnerabilities, Device rules, the posture-only device page, Settings › Integrations & sources, and the record's **Posture** tab. Exposes `window.OrdinodeFleet` (charts and formatters) to `patching.js`. |
+| `patching.js` | Findings (+ detail), Patch catalog, Remediation drafts, Update plans (list/new/edit/detail), End-user notifications, Reports › Evidence reports, and the record's **Patching** tab. |
+| `agents.js` | Computers › Agents (enrollment tokens, install commands, link review, agent list), Settings › Agent settings (policy, notification appearance, MDM deployment), and the record's **Agent** tab. |
+
+Boot now waits for `DOMContentLoaded` (it used to run as soon as `app.js` ran) so the
+deferred feature scripts can register their routes first.
+
+## Behaviour choices / deviations
+
+* **501.** When a page's main call answers 501, the router shows a "Not available yet"
+  page with a *Try again* button instead of "Something went wrong". This uses the new
+  4th element of the route entry, the page title. Secondary calls degrade quietly: the
+  dashboard posture tile, the inventory "Seen by" column and the record tabs show a
+  notice. On Agent settings, each card handles 501 separately.
+* **Record tabs vs categories.** §3.3 says *tabs* (Posture, Patches, Agent). They are
+  tabs named **Posture**, **Patching** and **Agent**, next to Inventory, Management
+  and History, with `?tab=posture|patching|agent` deep links.
+* **Unmanaged status.** It is labelled "Agent only" (gray) and is in the inventory
+  status filter and on the dashboard. On the record, a notice explains it, and
+  *Unenroll* and *Allow re-enrollment* are disabled. Commands were already disabled
+  because only `enrolled` devices get them.
+* **"Pending-link approvals".** No API route approves an agent link: per D2 the server
+  links automatically. Instead, Agents shows a **Link review** card. It lists active
+  agents whose device is `unmanaged`, meaning they created a new agent-only record.
+  Each row offers *Revoke*, and the text points to MDM enrollment for adoption. If an
+  approval endpoint is added later, this card is where its buttons go.
+* **Simulation.** Remediation drafts, the *Draft remediation* buttons and End-user
+  notifications all carry an orange "Simulation" pill and a banner that says nothing
+  is installed, scheduled or restarted.
+* **Downloads.** CSV and JSON downloads (`posture/export.csv`,
+  `update-plans/{id}/devices.csv`, `reports/evidence?format=csv`) go through
+  `O.download()`. It uses `fetch` with the same auth and CSRF headers as `api()`,
+  because a plain link would not carry the bearer token in token mode. Evidence JSON
+  is saved from the response already loaded.
+* **Explore builder.** It supports Device filters ANDed together plus
+  "has / does not have software" (`r/ ( e/ App f/ Name … )`). Parsing goes through
+  `GET posture/query/parse` (`clauses` = `query.Joined[]`). A query with OR, groups or
+  other relations is shown as text only, with a note. The serializer is tested under
+  node (`TestQueryBuilderQuoting`).
+* **Charts** are SVG built with `createElementNS`. Colours come from CSS classes
+  (`tone-*`), and widths use the existing `w0…w100` classes, so there are no inline
+  styles and the CSP stays `style-src 'self'`. Dashboards print with browser print
+  (`@media print` hides the chrome).
+* **No vendor logos.** Sources are text labels (`SOURCE_LABELS` in app.js). Credentials
+  only show as configured / not configured, with the config key names.
+* **Inventory "Seen by"** comes from `GET posture` (`devices[].device_id` →
+  `sources`). It shows "—" when posture is unavailable.
+* `posture/dashboards/{id}` returns `DashboardData`. To save, the UI rebuilds a
+  `Dashboard` from it (`dashboardBody`) and PUTs the whole thing (add or remove widget,
+  rename).
+* `update-plans/{id}` progress is turned back into an `UpdatePlan` the same way
+  (`planBody`) for status changes (activate, pause, done).
+
+## API paths the UI calls (for internal/e2e/ui_test.go — M6/coordinator)
+
+`internal/e2e/ui_test.go` scans only `app.js`. It should scan
+`app.js fleet.js patching.js agents.js` and also match `download('/…'` call sites.
+`TestFleetCallsDocumented` (web/embed_test.go) fails if a feature script calls a path
+that is not listed here.
+
+New calls in **app.js**:
+
+* `GET /posture` (dashboard tile + top risks, inventory "Seen by"; failures ignored)
+
+**fleet.js**:
+
+* `GET /posture`
+* `POST /posture/sync` body `{"full":false}`
+* `GET /posture/export.csv` (download)
+* `GET /posture/devices/{id}` (id = Device.ID or FleetDevice.ID)
+* `GET /posture/config`
+* `GET /posture/query` `?q=&group_by=&limit=500`
+* `GET /posture/query/parse` `?q=`
+* `GET /posture/vulnerabilities`
+* `PUT /posture/software-rules` body `{"items":[SoftwareRule]}`
+* `POST /posture/software-rules/preview` body `SoftwareRule`
+* `PUT /posture/tracked-patches` body `{"items":[TrackedPatch]}`
+* `GET /posture/dashboards`
+* `POST /posture/dashboards` body `{"name":"…","widgets":[…]}`
+* `GET /posture/dashboards/{id}`
+* `PUT /posture/dashboards/{id}` body `Dashboard`
+* `DELETE /posture/dashboards/{id}`
+* `GET /sources`
+* `GET /sources/{source}`
+* `POST /sources/sync` body `{"source":"intune","full":false}` or `{"full":false}`
+* `POST /feeds/refresh` (no body)
+
+**patching.js**:
+
+* `GET /findings` `?platform=&severity=&status=&device_id=&limit=100|500&offset=`
+* `POST /remediations` body `{"device_id":"…","catalog_id":"…"}`
+* `GET /remediations` `?device_id=&limit=100&offset=`
+* `GET /catalog`
+* `POST /catalog` body `CatalogInput`
+* `DELETE /catalog/{id}`
+* `GET /devices` `?limit=500` (existing)
+* `GET /update-plans`
+* `POST /update-plans` body `UpdatePlan`
+* `POST /update-plans/preview` body `UpdatePlan`
+* `GET /update-plans/{id}` `?members=1`
+* `PUT /update-plans/{id}` body `UpdatePlan`
+* `DELETE /update-plans/{id}`
+* `GET /update-plans/{id}/devices.csv` (download)
+* `GET /notifications` `?limit=100`
+* `POST /notifications` body `CreateNotificationRequest`
+* `GET /notification-actions` `?limit=100`
+* `GET /agents` `?status=active&limit=500`
+* `GET /reports/evidence` `?kind=posture|update_plan&plan_id=&format=json|csv` (CSV as download)
+* `GET /devices/{id}/patches`
+
+**agents.js**:
+
+* `GET /agents` `?platform=&status=&search=&limit=200`
+* `POST /agents/{id}/revoke` (no body)
+* `DELETE /agents/{id}`
+* `GET /agent-tokens` `?limit=200`
+* `POST /agent-tokens` body `CreateAgentTokenRequest` (reads `secret`, `windows_command`, `macos_command`, `token`)
+* `DELETE /agent-tokens/{id}`
+* `GET /devices` `?limit=500` (existing)
+* `GET /devices/{id}/agent` (404 = no agent)
+* `POST /devices/{id}/actions/install-agent` (no body)
+* `GET /agent-policy`, `PUT /agent-policy` body `AgentPolicy`
+* `GET /notification-settings`, `PUT /notification-settings` body `NotificationSettings`
+* `GET /agent-deployment`, `PUT /agent-deployment` body `AgentDeploymentSettings`
+
+For the e2e placeholder resolver, these collection names need IDs: `agents`,
+`agent-tokens`, `catalog`, `update-plans`, `posture/dashboards` (segment
+`dashboards`), `posture/devices` (segment `devices`, the same Windows device works),
+`sources` (`intune`). `posture/query` needs `q=e/ Device`.
+
+Expected sidebar strings (index.html), for the e2e assertion: group headings
+"Security posture" and "Patch management". Entries: "Agents", "Posture",
+"Dashboards", "Explore", "Vulnerabilities", "Device rules", "Findings",
+"Patch catalog", "Remediation drafts", "Update plans", "End-user notifications",
+"Evidence reports", "Integrations &amp; sources", "Agent settings". Script tags:
+`fleet.js`, `patching.js`, `agents.js`.
+
+## Later
+
+* The Dashboards "Add widget" form offers the suggested widgets and a custom query.
+  It cannot edit an existing widget: remove it and add it again.
+* Notification composer: one computer at a time. There is no bulk send to a plan
+  ring.

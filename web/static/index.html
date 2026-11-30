@@ -8,6 +8,9 @@
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="style.css">
 <script src="app.js" defer></script>
+<script src="fleet.js" defer></script>
+<script src="patching.js" defer></script>
+<script src="agents.js" defer></script>
 </head>
 <body>
 <a class="skip-link" href="#main">Skip to content</a>
@@ -103,15 +106,39 @@
           Computers
         </div>
         <a class="nav-link" href="#/devices" data-section="devices">Inventory</a>
+        <a class="nav-link" href="#/agents" data-section="agents">Agents</a>
         <a class="nav-link" href="#/profiles" data-section="profiles">Configuration profiles</a>
         <a class="nav-link" href="#/commands" data-section="commands">Management commands</a>
         <a class="nav-link" href="#/enrollment" data-section="enrollment">Enrollment invitations</a>
+      </div>
+      <div class="nav-group" role="group" aria-labelledby="nav-posture">
+        <div class="nav-head" id="nav-posture">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#A4BCFD" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M12 3 5 6v5c0 4.5 3 8 7 10 4-2 7-5.5 7-10V6l-7-3Z"></path><path d="m9 12 2 2 4-4"></path></svg>
+          Security posture
+        </div>
+        <a class="nav-link" href="#/posture" data-section="posture">Posture</a>
+        <a class="nav-link" href="#/posture/dashboards" data-section="dashboards">Dashboards</a>
+        <a class="nav-link" href="#/posture/explore" data-section="explore">Explore</a>
+        <a class="nav-link" href="#/posture/vulnerabilities" data-section="vulnerabilities">Vulnerabilities</a>
+        <a class="nav-link" href="#/posture/rules" data-section="rules">Device rules</a>
+      </div>
+      <div class="nav-group" role="group" aria-labelledby="nav-patch">
+        <div class="nav-head" id="nav-patch">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#A4BCFD" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M12 3v12"></path><path d="m7 10 5 5 5-5"></path><path d="M4 20h16"></path></svg>
+          Patch management
+        </div>
+        <a class="nav-link" href="#/findings" data-section="findings">Findings</a>
+        <a class="nav-link" href="#/catalog" data-section="catalog">Patch catalog</a>
+        <a class="nav-link" href="#/remediations" data-section="remediations">Remediation drafts</a>
+        <a class="nav-link" href="#/update-plans" data-section="update-plans">Update plans</a>
+        <a class="nav-link" href="#/notifications" data-section="notifications">End-user notifications</a>
       </div>
       <div class="nav-group" role="group" aria-labelledby="nav-reports">
         <div class="nav-head" id="nav-reports">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#A4BCFD" stroke-width="2" stroke-linecap="round" aria-hidden="true" focusable="false"><path d="M4 6h16M4 12h16M4 18h10"></path></svg>
           Reports
         </div>
+        <a class="nav-link" href="#/reports/evidence" data-section="evidence">Evidence reports</a>
         <a class="nav-link" href="#/audit" data-section="audit">Audit log</a>
       </div>
       <div class="nav-group" role="group" aria-labelledby="nav-settings">
@@ -121,6 +148,8 @@
         </div>
         <a class="nav-link" href="#/settings/users" data-section="users">Users</a>
         <a class="nav-link" href="#/settings" data-section="settings">API tokens</a>
+        <a class="nav-link" href="#/settings/sources" data-section="sources">Integrations &amp; sources</a>
+        <a class="nav-link" href="#/settings/agent" data-section="agent-settings">Agent settings</a>
       </div>
     </nav>
     <div class="scrim" id="scrim" hidden></div>
