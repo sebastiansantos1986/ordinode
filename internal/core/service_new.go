@@ -32,6 +32,8 @@ func NewServices(deps Deps) (*Services, error) {
 		passwordIterations: deps.PasswordIterations,
 		sessionLifetime:    deps.SessionLifetime,
 		sessionIdle:        deps.SessionIdleTimeout,
+
+		hooks: append([]EnrollmentHook(nil), deps.EnrollmentHooks...),
 	}
 	if b.sessionLifetime <= 0 {
 		b.sessionLifetime = DefaultSessionLifetime
@@ -100,6 +102,9 @@ type base struct {
 	passwordIterations int
 	sessionLifetime    time.Duration
 	sessionIdle        time.Duration
+
+	// hooks are Deps.EnrollmentHooks (service_fleet.go).
+	hooks []EnrollmentHook
 }
 
 // now returns the current UTC time truncated to microseconds (the precision

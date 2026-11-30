@@ -13,6 +13,7 @@ import (
 // returns core.ErrNotImplemented when it is nil.
 
 type fakeDevices struct {
+	link          func(ctx context.Context, agentID, deviceID string) (*core.Agent, error)
 	get           func(ctx context.Context, id string) (*core.Device, error)
 	list          func(ctx context.Context, f core.DeviceFilter) ([]core.Device, error)
 	del           func(ctx context.Context, id string) error
@@ -29,6 +30,13 @@ func (f *fakeDevices) AllowReenroll(ctx context.Context, id string) (*core.Devic
 		return nil, core.ErrNotImplemented
 	}
 	return f.allowReenroll(ctx, id)
+}
+
+func (f *fakeDevices) LinkAgent(ctx context.Context, agentID, deviceID string) (*core.Agent, error) {
+	if f.link == nil {
+		return nil, core.ErrNotImplemented
+	}
+	return f.link(ctx, agentID, deviceID)
 }
 
 func (f *fakeDevices) Get(ctx context.Context, id string) (*core.Device, error) {
@@ -248,9 +256,30 @@ func (f *fakeProfiles) ListAssignments(ctx context.Context, fl core.AssignmentFi
 
 type fakeAudit struct {
 	list func(ctx context.Context, f core.AuditFilter) ([]core.AuditEvent, error)
+
+	mu       sync.Mutex
+	recorded []core.AuditEvent
 }
 
-func (f *fakeAudit) Record(context.Context, core.AuditEvent) error { return nil }
+func (f *fakeAudit) Record(ctx context.Context, e core.AuditEvent) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if e.Actor == "" {
+		e.Actor = core.ActorFromContext(ctx)
+	}
+	f.recorded = append(f.recorded, e)
+	return nil
+}
+
+func (f *fakeAudit) actions() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	out := make([]string, 0, len(f.recorded))
+	for _, e := range f.recorded {
+		out = append(out, e.Action)
+	}
+	return out
+}
 
 func (f *fakeAudit) List(ctx context.Context, fl core.AuditFilter) ([]core.AuditEvent, error) {
 	if f.list == nil {

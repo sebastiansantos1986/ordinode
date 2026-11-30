@@ -1,0 +1,450 @@
+package api
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"strings"
+	"testing"
+
+	"github.com/sebastiansantos1986/ordinode/internal/core"
+)
+
+type fleetFakes struct {
+	posture  *fakePosture
+	sources  *fakeSources
+	feeds    *fakeFeeds
+	patching *fakePatching
+	agents   *fakeAgents
+}
+
+// withFleet plugs fakes of every merge service into the harness.
+func withFleet(h *harness) *fleetFakes {
+	f := &fleetFakes{&fakePosture{}, &fakeSources{}, &fakeFeeds{}, &fakePatching{}, &fakeAgents{}}
+	s := h.api.cfg.Services
+	s.Posture, s.Sources, s.Feeds, s.Patching = f.posture, f.sources, f.feeds, f.patching
+	s.Agents, s.Notifications, s.AgentDeploy = f.agents, f.agents, f.agents
+	f.agents.agents = []core.Agent{{ID: "ax", DeviceID: "x1", Status: core.AgentStatusActive}}
+	h.dev.get = func(_ context.Context, id string) (*core.Device, error) {
+		if id == "missing" {
+			return nil, fmt.Errorf("device: %w", core.ErrNotFound)
+		}
+		return &core.Device{ID: id}, nil
+	}
+	return f
+}
+
+// routeURL instantiates a FleetRoute pattern.
+func routeURL(r FleetRoute) string {
+	p := strings.NewReplacer("{id}", "x1", "{source}", "jamf").Replace(r.Pattern)
+	url := core.PathAPIPrefix + p
+	switch r.Pattern {
+	case "reports/evidence":
+		url += "?kind=posture"
+	}
+	return url
+}
+
+// routeBody is a minimal valid body for a write route.
+func routeBody(r FleetRoute) any {
+	switch r.Method {
+	case "POST", "PUT":
+	default:
+		return nil
+	}
+	switch r.Pattern {
+	case "posture/software-rules", "posture/tracked-patches":
+		return `{"items":[]}`
+	}
+	return "{}"
+}
+
+// Every route of the contract is routed, answers 501 while its service is
+// nil, and reaches the service once it is set.
+func TestFleetRoutesServed(t *testing.T) {
+	h := newHarness(t)
+	for _, r := range FleetRoutes {
+		w := h.do(r.Method, routeURL(r), routeBody(r))
+		if w.Code != http.StatusNotImplemented {
+			t.Errorf("%s %s with nil service: %d %s", r.Method, r.Pattern, w.Code, w.Body.String())
+		}
+	}
+	withFleet(h)
+	for _, r := range FleetRoutes {
+		w := h.do(r.Method, routeURL(r), routeBody(r))
+		if w.Code == http.StatusNotFound && strings.Contains(w.Body.String(), "no such endpoint") ||
+			w.Code == http.StatusMethodNotAllowed || w.Code == http.StatusNotImplemented || w.Code >= 500 {
+			t.Errorf("%s %s: %d %s", r.Method, r.Pattern, w.Code, w.Body.String())
+		}
+		if w.Code/100 != 2 {
+			t.Errorf("%s %s: status %d %s", r.Method, r.Pattern, w.Code, w.Body.String())
+		}
+	}
+}
+
+// Viewers may read everything and change nothing; admins may write.
+func TestFleetRoutesRoles(t *testing.T) {
+	h := newHarness(t)
+	withFleet(h)
+	h.mkUser("admin1", core.RoleAdmin)
+	h.mkUser("viewer1", core.RoleViewer)
+	vt := h.login("viewer1", userPassword)
+	at := h.login("admin1", userPassword)
+	for _, r := range FleetRoutes {
+		w := h.do(r.Method, routeURL(r), routeBody(r), noAuth(), browser(vt))
+		if r.Method == "GET" {
+			if w.Code/100 != 2 {
+				t.Errorf("viewer %s %s: %d %s", r.Method, r.Pattern, w.Code, w.Body.String())
+			}
+			continue
+		}
+		if w.Code != http.StatusForbidden {
+			t.Errorf("viewer %s %s: %d (want 403)", r.Method, r.Pattern, w.Code)
+		}
+		if w := h.do(r.Method, routeURL(r), routeBody(r), noAuth(), browser(at)); w.Code/100 != 2 {
+			t.Errorf("admin %s %s: %d %s", r.Method, r.Pattern, w.Code, w.Body.String())
+		}
+	}
+	// No authentication at all.
+	for _, r := range FleetRoutes {
+		if w := h.do(r.Method, routeURL(r), routeBody(r), noAuth()); w.Code != http.StatusUnauthorized {
+			t.Errorf("anonymous %s %s: %d", r.Method, r.Pattern, w.Code)
+		}
+	}
+}
+
+func TestFleetErrorMapping(t *testing.T) {
+	h := newHarness(t)
+	f := withFleet(h)
+	for _, tc := range []struct {
+		err    error
+		status int
+		code   string
+	}{
+		{core.ErrNotFound, 404, "not_found"},
+		{core.ErrConflict, 409, "conflict"},
+		{core.ErrInvalid, 400, "bad_request"},
+		{core.ErrNotImplemented, 501, "not_implemented"},
+		{errors.New("db exploded with a secret"), 500, "internal"},
+	} {
+		f.patching.err = fmt.Errorf("wrapped: %w", tc.err)
+		e := wantError(t, h.do("POST", "/api/v1/catalog", `{"platform":"macos","name":"x"}`), tc.status, tc.code)
+		if tc.status == 500 && strings.Contains(e.Error.Message, "secret") {
+			t.Fatal("internal error leaked")
+		}
+		f.agents.err = fmt.Errorf("wrapped: %w", tc.err)
+		wantError(t, h.do("POST", "/api/v1/devices/d1/actions/install-agent", nil), tc.status, tc.code)
+	}
+	// Strict bodies.
+	f.patching.err = nil
+	wantError(t, h.do("POST", "/api/v1/catalog", `{"bogus":1}`), 400, "bad_request")
+	wantError(t, h.do("POST", "/api/v1/catalog", "{}", withCT("text/plain")), 415, "unsupported_media_type")
+}
+
+// queryErr mimics posture/query.Error (the API reads Position by reflection).
+type queryErr struct {
+	Msg      string
+	Position int
+}
+
+func (e *queryErr) Error() string { return e.Msg }
+func (e *queryErr) Unwrap() error { return core.ErrInvalid }
+
+func TestFleetQueryErrorPosition(t *testing.T) {
+	h := newHarness(t)
+	f := withFleet(h)
+	f.posture.queryErr = fmt.Errorf("query: %w", &queryErr{Msg: "Expected an operator", Position: 4})
+	w := h.do("GET", "/api/v1/posture/query?q=e%2F+Devic&group_by=Platform&limit=5", nil)
+	wantError(t, w, 400, "bad_request")
+	var body struct {
+		Error struct {
+			Position *int `json:"position"`
+		} `json:"error"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil || body.Error.Position == nil || *body.Error.Position != 4 {
+		t.Fatalf("position missing: %s", w.Body.String())
+	}
+	if !f.posture.has("Query(e/ Devic|Platform|5)") {
+		t.Fatalf("query args: %v", f.posture.calls)
+	}
+	// Errors without a position have none.
+	f.posture.queryErr = fmt.Errorf("bad: %w", core.ErrInvalid)
+	w = h.do("GET", "/api/v1/posture/query?q=x", nil)
+	if strings.Contains(w.Body.String(), "position") {
+		t.Fatalf("unexpected position: %s", w.Body.String())
+	}
+	wantError(t, h.do("GET", "/api/v1/posture/query?limit=-1", nil), 400, "bad_request")
+}
+
+func TestPostureSyncAndSourceSync(t *testing.T) {
+	h := newHarness(t)
+	f := withFleet(h)
+	wantStatus(t, h.do("POST", "/api/v1/posture/sync", `{"full":true}`), 200)
+	if !f.sources.has("Sync(,true,true)") || !f.posture.has("Snapshot(true)") {
+		t.Fatalf("calls: %v %v", f.sources.calls, f.posture.calls)
+	}
+	w := h.do("POST", "/api/v1/sources/sync", `{"source":"jamf","full":false,"wait":true}`)
+	wantStatus(t, w, 202)
+	if !f.sources.has("Sync(jamf,false,false)") {
+		t.Fatalf("wait not forced false: %v", f.sources.calls)
+	}
+	wantError(t, h.do("POST", "/api/v1/sources/sync", `{"source":"mdm"}`), 400, "bad_request")
+	wantError(t, h.do("GET", "/api/v1/sources/nope", nil), 404, "not_found")
+
+	refreshed := make(chan struct{}, 1)
+	h.api.cfg.RefreshFeeds = func() { refreshed <- struct{}{} }
+	wantStatus(t, h.do("POST", "/api/v1/feeds/refresh", nil), 202)
+	select {
+	case <-refreshed:
+	default:
+		t.Fatal("feed refresh not requested from the scheduler")
+	}
+	acts := strings.Join(h.audit.actions(), ",")
+	if !strings.Contains(acts, "source.sync_requested") || !strings.Contains(acts, "feeds.refresh_requested") {
+		t.Fatalf("audit: %s", acts)
+	}
+	var sources sourcesResponse
+	w = h.do("GET", "/api/v1/sources", nil)
+	wantStatus(t, w, 200)
+	sources = decode[sourcesResponse](t, w)
+	if len(sources.Items) != 1 || len(sources.Feeds) != 1 {
+		t.Fatalf("sources: %+v", sources)
+	}
+	// Posture sync without connectors only recomputes.
+	h.api.cfg.Services.Sources = nil
+	wantStatus(t, h.do("POST", "/api/v1/posture/sync", nil), 200)
+}
+
+func TestFleetCSVExports(t *testing.T) {
+	h := newHarness(t)
+	f := withFleet(h)
+	w := h.do("GET", "/api/v1/posture/export.csv", nil)
+	wantStatus(t, w, 200)
+	if ct := w.Header().Get("Content-Type"); !strings.HasPrefix(ct, "text/csv") {
+		t.Fatalf("content type %q", ct)
+	}
+	if cd := w.Header().Get("Content-Disposition"); !strings.HasPrefix(cd, `attachment; filename="posture-`) {
+		t.Fatalf("disposition %q", cd)
+	}
+	w = h.do("GET", "/api/v1/reports/evidence?kind=update_plan&plan_id=plan_1&format=csv", nil)
+	wantStatus(t, w, 200)
+	if cd := w.Header().Get("Content-Disposition"); !strings.Contains(cd, "evidence-update-plan-plan_1-") || !strings.Contains(w.Body.String(), "Section") {
+		t.Fatalf("evidence csv: %q %s", cd, w.Body.String())
+	}
+	w = h.do("GET", "/api/v1/reports/evidence", nil)
+	wantStatus(t, w, 200)
+	if !f.patching.has("Evidence(posture,)") {
+		t.Fatalf("calls %v", f.patching.calls)
+	}
+	wantError(t, h.do("GET", "/api/v1/reports/evidence?kind=update_plan", nil), 400, "bad_request")
+	wantError(t, h.do("GET", "/api/v1/reports/evidence?kind=weird", nil), 400, "bad_request")
+	wantError(t, h.do("GET", "/api/v1/reports/evidence?format=pdf", nil), 400, "bad_request")
+	// A failing CSV still answers with a JSON error.
+	f.patching.err = fmt.Errorf("plan: %w", core.ErrNotFound)
+	wantError(t, h.do("GET", "/api/v1/update-plans/nope/devices.csv", nil), 404, "not_found")
+}
+
+func TestAgentTokenCreatedCommands(t *testing.T) {
+	h := newHarness(t)
+	withFleet(h)
+	w := h.do("POST", "/api/v1/agent-tokens", `{"description":"lab","platform":"windows"}`)
+	wantStatus(t, w, 201)
+	got := decode[AgentTokenCreated](t, w)
+	if got.Secret != "s3cr'et" || got.Token.ID != "atok1" {
+		t.Fatalf("%+v", got)
+	}
+	if !strings.Contains(got.WindowsCommand, "-ServerUrl '"+serverURL+"'") || !strings.Contains(got.WindowsCommand, "-EnrollmentToken 's3cr''et'") {
+		t.Fatalf("windows command %q", got.WindowsCommand)
+	}
+	if !strings.Contains(got.MacOSCommand, "ORDINODE_SERVER_URL='"+serverURL+"'") || !strings.Contains(got.MacOSCommand, `ORDINODE_ENROLLMENT_TOKEN='s3cr'\''et'`) {
+		t.Fatalf("mac command %q", got.MacOSCommand)
+	}
+	wantError(t, h.do("POST", "/api/v1/agent-tokens", `{"platform":"linux"}`), 400, "bad_request")
+}
+
+func TestCommandBodyRejectsAgentInstall(t *testing.T) {
+	h := newHarness(t)
+	h.cmd.enqueue = func(context.Context, string, core.CommandRequest) (*core.Command, error) {
+		t.Fatal("enqueue reached")
+		return nil, nil
+	}
+	for _, body := range []string{
+		`{"type":"InstallAgent"}`,
+		`{"type":"InstallAgentConfig"}`,
+		`{"type":"DeviceInformation","agent_install":{"server_url":"https://x","enrollment_secret":"s"}}`,
+	} {
+		wantError(t, h.do("POST", "/api/v1/devices/d1/commands", body), 400, "bad_request")
+	}
+}
+
+func TestDeviceAgentAndInstall(t *testing.T) {
+	h := newHarness(t)
+	f := withFleet(h)
+	wantError(t, h.do("GET", "/api/v1/devices/d1/agent", nil), 404, "not_found")
+	wantError(t, h.do("GET", "/api/v1/devices/missing/agent", nil), 404, "not_found")
+	f.agents.agents = []core.Agent{
+		{ID: "old", DeviceID: "d1", Status: core.AgentStatusRevoked},
+		{ID: "cur", DeviceID: "d1", Status: core.AgentStatusActive},
+	}
+	w := h.do("GET", "/api/v1/devices/d1/agent", nil)
+	wantStatus(t, w, 200)
+	if a := decode[core.Agent](t, w); a.ID != "cur" {
+		t.Fatalf("agent %+v", a)
+	}
+	w = h.do("POST", "/api/v1/devices/d1/actions/install-agent", nil)
+	wantStatus(t, w, 201)
+	if l := decode[ListResponse[core.Command]](t, w); len(l.Items) != 1 || !f.agents.has("Deploy(d1)") {
+		t.Fatalf("%+v", l)
+	}
+	// The generic action route still answers for unknown actions.
+	wantError(t, h.do("POST", "/api/v1/devices/d1/actions/fly", nil), 404, "not_found")
+	wantStatus(t, h.do("POST", "/api/v1/agents/a1/revoke", nil), 204)
+	wantError(t, h.do("GET", "/api/v1/agents?status=zombie", nil), 400, "bad_request")
+}
+
+func TestFleetListsPaginate(t *testing.T) {
+	h := newHarness(t)
+	f := withFleet(h)
+	f.patching.findings = []core.Finding{{}, {}}
+	w := h.do("GET", "/api/v1/findings?limit=2&offset=4&platform=macos&status=outdated", nil)
+	wantStatus(t, w, 200)
+	l := decode[ListResponse[core.Finding]](t, w)
+	if l.NextOffset == nil || *l.NextOffset != 6 || !f.patching.has("Findings(macos,outdated,2,4)") {
+		t.Fatalf("%+v %v", l, f.patching.calls)
+	}
+	wantError(t, h.do("GET", "/api/v1/findings?status=weird", nil), 400, "bad_request")
+	wantError(t, h.do("GET", "/api/v1/findings?severity=extreme", nil), 400, "bad_request")
+	w = h.do("GET", "/api/v1/notifications?status=queued,delivered", nil)
+	wantStatus(t, w, 200)
+	if !f.agents.has("ListNotifications([queued delivered])") {
+		t.Fatalf("%v", f.agents.calls)
+	}
+	wantError(t, h.do("GET", "/api/v1/notifications?status=lost", nil), 400, "bad_request")
+}
+
+func TestFleetPutReplacesExisting(t *testing.T) {
+	h := newHarness(t)
+	f := withFleet(h)
+	w := h.do("POST", "/api/v1/posture/dashboards", `{"id":"sneaky","name":"D","widgets":[]}`)
+	wantStatus(t, w, 201)
+	if !f.posture.has("SaveDashboard()") {
+		t.Fatalf("id not ignored on create: %v", f.posture.calls)
+	}
+	wantStatus(t, h.do("PUT", "/api/v1/posture/dashboards/x1", `{"name":"D","widgets":[]}`), 200)
+	wantError(t, h.do("PUT", "/api/v1/posture/dashboards/other", `{"name":"D","widgets":[]}`), 404, "not_found")
+	wantError(t, h.do("PUT", "/api/v1/posture/dashboards/x1", `{"id":"x2","name":"D","widgets":[]}`), 400, "bad_request")
+	wantStatus(t, h.do("PUT", "/api/v1/update-plans/p1", `{"name":"P"}`), 200)
+	if !f.patching.has("SaveUpdatePlan(p1)") {
+		t.Fatalf("%v", f.patching.calls)
+	}
+	wantStatus(t, h.do("GET", "/api/v1/update-plans/p1?members=1", nil), 200)
+	if !f.patching.has("UpdatePlan(p1,true)") {
+		t.Fatalf("%v", f.patching.calls)
+	}
+}
+
+func TestOpenAPIDescribesFleetRoutes(t *testing.T) {
+	var doc openAPIDoc
+	if err := json.Unmarshal(OpenAPISpec(), &doc); err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range FleetRoutes {
+		ops, ok := doc.Paths["/"+r.Pattern]
+		if !ok {
+			t.Errorf("openapi: path /%s missing", r.Pattern)
+			continue
+		}
+		if _, ok := ops[strings.ToLower(r.Method)]; !ok {
+			t.Errorf("openapi: %s /%s missing", r.Method, r.Pattern)
+		}
+	}
+}
+
+func TestErrorPosition(t *testing.T) {
+	if p := errorPosition(errors.Join(errors.New("a"), fmt.Errorf("b: %w", &queryErr{Position: 7}))); p != 7 {
+		t.Fatalf("joined: %d", p)
+	}
+	if p := errorPosition(core.ErrInvalid); p != -1 {
+		t.Fatalf("plain: %d", p)
+	}
+	var nilErr *queryErr
+	if p := errorPosition(fmt.Errorf("x: %w", error(nilErr))); p != -1 {
+		t.Fatalf("nil pointer: %d", p)
+	}
+}
+
+func TestLinkAgentRoute(t *testing.T) {
+	h := newHarness(t)
+	wantError(t, h.do("POST", "/api/v1/agents/a1/link", `{"device_id":"d1"}`), 501, "not_implemented")
+	var got []string
+	h.dev.link = func(_ context.Context, agentID, deviceID string) (*core.Agent, error) {
+		got = append(got, agentID+">"+deviceID)
+		if deviceID == "other-platform" {
+			return nil, fmt.Errorf("x: %w", core.ErrInvalid)
+		}
+		return &core.Agent{ID: agentID, DeviceID: deviceID}, nil
+	}
+	w := h.do("POST", "/api/v1/agents/a1/link", `{"device_id":"d1"}`)
+	wantStatus(t, w, 200)
+	if a := decode[core.Agent](t, w); a.DeviceID != "d1" || len(got) != 1 {
+		t.Fatalf("%+v %v", a, got)
+	}
+	wantError(t, h.do("POST", "/api/v1/agents/a1/link", `{}`), 400, "bad_request")
+	wantError(t, h.do("POST", "/api/v1/agents/a1/link", `{"device_id":"other-platform"}`), 400, "bad_request")
+	wantError(t, h.do("GET", "/api/v1/agents/a1/link", nil), 405, "method_not_allowed")
+	h.mkUser("viewer1", core.RoleViewer)
+	vt := h.login("viewer1", userPassword)
+	wantError(t, h.do("POST", "/api/v1/agents/a1/link", `{"device_id":"d1"}`, noAuth(), browser(vt)), 403, "forbidden")
+}
+
+type fakeLinks struct {
+	links    []PendingAgentLink
+	approved []string
+	rejected []string
+}
+
+func (f *fakeLinks) PendingLinks(context.Context) ([]PendingAgentLink, error) { return f.links, nil }
+func (f *fakeLinks) ApproveLink(_ context.Context, agentID, deviceID string) (*core.Agent, error) {
+	f.approved = append(f.approved, agentID+">"+deviceID)
+	return &core.Agent{ID: agentID, DeviceID: "cand"}, nil
+}
+func (f *fakeLinks) RejectLink(_ context.Context, agentID string) error {
+	for _, l := range f.links {
+		if l.AgentID == agentID {
+			f.rejected = append(f.rejected, agentID)
+			return nil
+		}
+	}
+	return fmt.Errorf("no pending link: %w", core.ErrNotFound)
+}
+
+func TestPendingAgentLinks(t *testing.T) {
+	h := newHarness(t)
+	wantError(t, h.do("GET", "/api/v1/agents/pending-links", nil), 501, "not_implemented")
+	wantError(t, h.do("DELETE", "/api/v1/agents/a1/pending-link", nil), 501, "not_implemented")
+	fl := &fakeLinks{links: []PendingAgentLink{{AgentID: "a1", DeviceID: "ph", CandidateDeviceID: "cand"}}}
+	h.api.cfg.AgentLinks = fl
+	h.dev.link = func(context.Context, string, string) (*core.Agent, error) {
+		t.Fatal("core linker used for a pending link")
+		return nil, nil
+	}
+	w := h.do("GET", "/api/v1/agents/pending-links", nil)
+	wantStatus(t, w, 200)
+	if l := decode[ListResponse[PendingAgentLink]](t, w); len(l.Items) != 1 || l.Items[0].CandidateDeviceID != "cand" {
+		t.Fatalf("%+v", l)
+	}
+	// Approval without device_id = the candidate.
+	wantStatus(t, h.do("POST", "/api/v1/agents/a1/link", nil), 200)
+	if len(fl.approved) != 1 || fl.approved[0] != "a1>" {
+		t.Fatalf("%v", fl.approved)
+	}
+	wantStatus(t, h.do("DELETE", "/api/v1/agents/a1/pending-link", nil), 204)
+	wantError(t, h.do("DELETE", "/api/v1/agents/zz/pending-link", nil), 404, "not_found")
+	// Viewers: no access at all.
+	h.mkUser("viewer1", core.RoleViewer)
+	vt := h.login("viewer1", userPassword)
+	wantError(t, h.do("GET", "/api/v1/agents/pending-links", nil, noAuth(), browser(vt)), 403, "forbidden")
+	wantError(t, h.do("DELETE", "/api/v1/agents/a1/pending-link", nil, noAuth(), browser(vt)), 403, "forbidden")
+}

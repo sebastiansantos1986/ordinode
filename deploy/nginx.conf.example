@@ -6,7 +6,8 @@
 #   MDM_TRUSTED_PROXIES=127.0.0.1          (optional, the proxy's address)
 # and make sure the Ordinode server is reachable ONLY through this proxy (it listens
 # on 127.0.0.1 here). the Ordinode server ignores the certificate header on requests
-# that do not carry the proxy secret.
+# that do not carry the proxy secret. The same applies to the Ordinode
+# Agent API under /agent/v1/ (see its location block).
 
 server {
     listen 443 ssl;
@@ -22,6 +23,26 @@ server {
     ssl_verify_client optional_no_ca;
 
     client_max_body_size 32m;
+
+    # Ordinode Agent API. Agents authenticate with an agent-identity client
+    # certificate issued by Ordinode's CA (mTLS through this proxy): the
+    # certificate requested above at the TLS handshake is forwarded exactly
+    # as for the MDM endpoints, and Ordinode verifies it (CA + agent
+    # template). POST /agent/v1/enroll is the only call without a
+    # certificate, which is why ssl_verify_client must stay
+    # "optional_no_ca" (never "on"). The same two proxy_set_header lines
+    # are required here because nginx does not inherit them into locations.
+    location /agent/v1/ {
+        proxy_pass http://127.0.0.1:8080;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto https;
+        proxy_set_header X-SSL-Client-Cert $ssl_client_escaped_cert;
+        proxy_set_header X-MDM-Proxy-Secret "change-me-to-a-long-random-secret";
+        client_max_body_size 8m;   # core.MaxAgentRequestBytes
+        proxy_read_timeout 60s;
+    }
 
     location / {
         proxy_pass http://127.0.0.1:8080;

@@ -7,8 +7,13 @@ OMA-DM management over SyncML), written in Go using only the standard
 library. It ships as a single binary, `ordinode`, with an admin REST API
 (`/api/v1`) and **Ordinode Console**, the embedded admin dashboard (`/ui/`),
 backed by an in-memory store for development or PostgreSQL for production.
-**Ordinode Agent**, an on-device agent for Windows health checks and
-remediation, is planned and not part of this version.
+It also includes the former **PatchOps** product: **Ordinode Agent** (an
+optional on-device agent for macOS and Windows), security **Posture** across
+MDM, agent and read-only external **Sources** (Microsoft Intune, Jamf Pro,
+CrowdStrike Falcon) plus public vulnerability feeds, and **Patching**
+(catalog, findings, update plans, evidence reports). Remediation is
+simulation-only: Ordinode never executes anything on a device through the
+agent.
 
 See [ARCHITECTURE.md](ARCHITECTURE.md) for the design, request flows and
 module contracts.
@@ -40,6 +45,38 @@ module contracts.
   re-enrollment — and history), configuration profiles, management commands,
   enrollment invitations, audit log, users and API tokens. No external assets;
   works at phone width.
+
+### Posture, Patching, Agents and Sources
+
+- **Agents** (`agents/windows`, `agents/macos`): a second, optional
+  management channel. An agent enrolls once with a short-lived agent
+  enrollment token plus a CSR and receives a client certificate from
+  Ordinode's CA; every later call (`/agent/v1/heartbeat`, `inventory`,
+  `policy`, `notifications`, `renew`) is authenticated with that certificate
+  (mTLS). Console: *Computers › Agents* (tokens with ready-to-copy install
+  commands, agent list, revoke). MDM can install the agent
+  (`POST /api/v1/devices/{id}/actions/install-agent`, or automatically after
+  enrollment when *Agent settings › auto install* and a signed package are
+  configured). A device seen only by an agent has status `unmanaged`
+  ("Agent only"); MDM commands and unenroll are refused for it (409).
+- **Posture** (*Security posture*): every device merged by serial number from
+  Ordinode MDM, Ordinode Agent and the external sources, with OS currency
+  (Apple SOFA, Microsoft MSRC, CISA KEV), encryption, check-in age, software
+  rules, tracked Windows KBs, CVEs and a risk score. Dashboards, the Explore
+  query language (`e/ Device f/ Platform = "macos"`), vulnerabilities and a
+  CSV export.
+- **Patching** (*Patch management*): approved versions in the patch catalog,
+  findings (installed apps behind the catalog), simulation-only remediation
+  drafts and end-user notifications, update plans rolled out in rings and
+  tracked from inventory, and **evidence reports** (posture or update plan;
+  JSON or CSV, `GET /api/v1/reports/evidence?kind=…&format=csv`).
+- **Sources** (*Settings › Integrations & sources*): read-only Intune, Jamf
+  Pro and CrowdStrike connectors, configured only through config/env (the
+  console shows configured / not configured, never a credential). They sync
+  every `posture_sync_minutes`; **Sync now** is `POST /api/v1/sources/sync`
+  (background) or `POST /api/v1/posture/sync` (waits and recomputes); the
+  feeds refresh daily or on `POST /api/v1/feeds/refresh`. Every change is
+  audited.
 
 ## Quick start (in-memory store)
 
@@ -300,6 +337,57 @@ a password, or disabling the user, signs that user out everywhere.
 - **Limits**: request bodies ≤ 32 MiB; profile payloads (decoded
   `.mobileconfig` or Windows settings) ≤ 1 MiB (413 `request_too_large`).
 
+### Ordinode Agent security model
+
+- **No shared secrets.** There is no fleet-wide enrollment token, bearer
+  token or relay token. An agent enrollment token is per purpose, expires
+  (24 h by default, 30 days at most), can be limited in uses and can be
+  bound to one device. Its secret is shown once, stored only as a SHA-256,
+  and is separate from MDM enrollment tokens (one can never be used as the
+  other).
+- **Certificate identity.** `POST /agent/v1/enroll` is the only agent call
+  without a client certificate: it takes the token plus a PKCS#10 CSR (ECDSA
+  P-256/P-384 or RSA ≥ 2048; the key never leaves the device) and returns an
+  `agent-identity` certificate (90 days, renewable via `/agent/v1/renew`).
+  Every other call must present that certificate, verified against
+  Ordinode's CA *and* the agent template: MDM identity certificates are
+  refused on the agent API and agent certificates never identify an MDM
+  device. Revoking an agent (`POST /api/v1/agents/{id}/revoke`) revokes its
+  certificate; requests then answer 401.
+- **mTLS in both deployment modes.** With `tls`/`tls_auto` Ordinode requests
+  (does not require) client certificates itself; behind a proxy
+  (`MDM_CLIENT_CERT_HEADER`) the proxy must request the client certificate
+  at the TLS handshake and forward it for `/agent/v1/` exactly as for the
+  Windows MDM endpoints, with the proxy secret (see `deploy/Caddyfile` and
+  `deploy/nginx.conf.example`). Never set the proxy to *require* a client
+  certificate: enrollment must work without one.
+- **Serial-number spoofing.** Whoever holds an unbound token could claim any
+  serial number. Therefore an agent is linked to an existing device only
+  through a token bound to that device (`device_id` when creating the token;
+  MDM-driven installs always use one), and an MDM enrollment adopts an
+  agent-only device with the same serial only when every agent on it used a
+  token bound to it or an admin approved it (**Allow re-enrollment** on the
+  agent-only device). Otherwise both records stay separate (posture still
+  shows them side by side by serial) and `device.adoption_refused` is
+  audited. An agent that claims the serial of an existing device without a
+  bound token reports to a placeholder record and waits for a decision:
+  `GET /api/v1/agents/pending-links`, approve with
+  `POST /api/v1/agents/{id}/link` (`{"device_id": …}`, also used to link an
+  agent-only device after the fact), reject with
+  `DELETE /api/v1/agents/{id}/pending-link`. MDM data stays authoritative
+  for MDM devices. For MDM-managed
+  fleets, deploy the agent through MDM or with device-bound tokens.
+- **Simulation only.** Notifications and remediation drafts record what an
+  admin or user chose; nothing installs, schedules, defers or restarts
+  anything on a device.
+- **Agent input is untrusted.** Every string and list an agent sends is
+  sanitized and bounded (NUL bytes and invalid UTF-8 removed; ≤ 5,000 apps,
+  ≤ 8 MiB per request); `POST /agent/v1/enroll` is rate limited per IP and
+  failures are audited without the secret.
+- **Connector credentials** (Intune, Jamf, CrowdStrike) come only from config
+  or `*_FILE` files, are never stored in the database, never returned by the
+  API and redacted in every log line and config dump. Connectors only read.
+
 ## Configuration
 
 Configuration is read from defaults, then an optional JSON file
@@ -335,8 +423,35 @@ startup with a message naming the setting.
 | `MDM_LOG_LEVEL` | `log_level` | `info` | `debug`, `info`, `warn`, `error` |
 | `MDM_LOG_FORMAT` | `log_format` | `text` | `text` or `json` (log/slog) |
 
+Ordinode Agent, posture, feeds and the read-only connectors (all optional;
+each secret also has a `_FILE` / `_file` variant read once at start — use
+mode 0600; setting both is an error):
+
+| Env var | JSON key | Default | Meaning |
+|---|---|---|---|
+| `MDM_AGENT_API` | `agent_api` | `true` | serve the agent API under `/agent/v1/` |
+| `MDM_POSTURE_STALE_DAYS` | `posture_stale_days` | `14` | days without check-in before a device is stale (1–365) |
+| `MDM_POSTURE_SYNC_MINUTES` | `posture_sync_minutes` | `30` | connector sync interval (5–1440) |
+| `MDM_POSTURE_MIN_MACOS` / `MDM_POSTURE_LATEST_MACOS` | `posture_min_macos` / `posture_latest_macos` | | minimum macOS version to flag below / override of the latest version |
+| `MDM_POSTURE_MIN_WINDOWS_BUILD` / `MDM_POSTURE_LATEST_WINDOWS_BUILD` | `posture_min_windows_build` / `posture_latest_windows_build` | `22000` / feeds | Windows build thresholds |
+| `MDM_POSTURE_TIMEZONE` | `posture_timezone` | local | IANA zone of the daily history |
+| `MDM_CVE_FEEDS` | `cve_feeds` | `true` | download Apple SOFA, Microsoft MSRC and CISA KEV (set `false` for air-gapped servers) |
+| `MDM_CVE_MSRC_MONTHS` / `MDM_CVE_REFRESH_HOURS` | `cve_msrc_months` / `cve_refresh_hours` | `12` / `24` | MSRC months indexed (1–36) / refresh interval (1–720 h) |
+| `MDM_INTUNE_TENANT_ID`, `MDM_INTUNE_CLIENT_ID`, `MDM_INTUNE_CLIENT_SECRET(_FILE)` | `intune_tenant_id`, `intune_client_id`, `intune_client_secret(_file)` | | Entra app (DeviceManagementManagedDevices.Read.All); all three or none |
+| `MDM_INTUNE_INCLUDE_APPS` / `MDM_INTUNE_APP_CONCURRENCY` / `MDM_INTUNE_KB_SCRIPT_ID` | `intune_include_apps` / `intune_app_concurrency` / `intune_kb_script_id` | `true` / `4` / | discovered apps / parallel calls (1–10) / Remediation GUID for exact KB lists |
+| `MDM_JAMF_URL` | `jamf_url` | | `https://yourcompany.jamfcloud.com` |
+| `MDM_JAMF_CLIENT_ID`, `MDM_JAMF_CLIENT_SECRET(_FILE)` | `jamf_client_id`, `jamf_client_secret(_file)` | | API client with "Read Computers" (preferred) |
+| `MDM_JAMF_USERNAME`, `MDM_JAMF_PASSWORD(_FILE)` | `jamf_username`, `jamf_password(_file)` | | standard account (fallback) |
+| `MDM_JAMF_PAGE_SIZE` | `jamf_page_size` | `200` | 50–1000 |
+| `MDM_CROWDSTRIKE_CLIENT_ID`, `MDM_CROWDSTRIKE_CLIENT_SECRET(_FILE)` | `crowdstrike_client_id`, `crowdstrike_client_secret(_file)` | | Falcon API client (Hosts: Read; optional Assets: Read, Vulnerabilities: Read) |
+| `MDM_CROWDSTRIKE_CLOUD` / `MDM_CROWDSTRIKE_BASE_URL` | `crowdstrike_cloud` / `crowdstrike_base_url` | autodetect | `us-1`, `us-2`, `eu-1`, `us-gov-1`, `us-gov-2` / explicit https URL |
+| `MDM_CROWDSTRIKE_INCLUDE_SERVERS` | `crowdstrike_include_servers` | `false` | also servers and domain controllers |
+| `MDM_CROWDSTRIKE_APPS` / `MDM_CROWDSTRIKE_VULNERABILITIES` | `crowdstrike_apps` / `crowdstrike_vulnerabilities` | `true` / `true` | installed apps / Spotlight CVEs |
+| `MDM_CROWDSTRIKE_FULL_SYNC_HOURS` | `crowdstrike_full_sync_hours` | `24` | full apps/CVE refresh (1–168 h) |
+
 Logs never contain secrets: request logs include the path but not the
-query string (the profile download URL carries the token secret).
+query string (the profile download URL carries the token secret), and the
+configuration is logged with every secret redacted.
 
 ## Admin API
 
@@ -399,3 +514,7 @@ curl -H "Authorization: Bearer $MDM_ADMIN_TOKEN" -H 'Content-Type: application/j
   expires must re-enroll (no approval is needed once the old certificate
   has expired).
 - The in-memory store loses everything on restart; it is for development.
+- The source scheduler, feed refresher, posture cache and agent enroll rate
+  limit are in-process (another reason for one replica). Signed agent
+  packages (pkg/MSI) for MDM-driven installs are not shipped yet; real
+  remediation execution is out of scope (simulation only).

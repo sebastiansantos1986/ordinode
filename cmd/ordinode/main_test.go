@@ -62,6 +62,7 @@ func TestRunServesAndShutsDown(t *testing.T) {
 		"MDM_LISTEN_ADDR": "127.0.0.1:0",
 		"MDM_DATA_DIR":    t.TempDir(),
 		"MDM_LOG_LEVEL":   "debug",
+		"MDM_CVE_FEEDS":   "false", // no network in tests
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()

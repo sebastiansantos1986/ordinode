@@ -38,6 +38,44 @@
 //	MDM_LOG_LEVEL                  log_level                      "info"         debug|info|warn|error
 //	MDM_LOG_FORMAT                 log_format                     "text"         text|json
 //
+// Ordinode Agent, posture, public feeds and read-only connectors (PatchOps
+// merge, docs/merge-patchops.md §5.4). Connector credentials are secrets:
+// they are never logged (String, GoString and LogValue redact them) and
+// never stored in the database. Each secret has a *_FILE / *_file variant
+// read once at start (mode 0600 recommended); setting both is an error.
+//
+//	MDM_AGENT_API                  agent_api                      true           serve the Ordinode Agent API under /agent/v1/
+//	MDM_POSTURE_STALE_DAYS         posture_stale_days             14             days without check-in before a device is stale (1..365)
+//	MDM_POSTURE_SYNC_MINUTES       posture_sync_minutes           30             connector sync interval (5..1440)
+//	MDM_POSTURE_MIN_MACOS          posture_min_macos              ""             flag Macs below this version (e.g. "15.0")
+//	MDM_POSTURE_LATEST_MACOS       posture_latest_macos           ""             override the latest macOS (default: SOFA feed)
+//	MDM_POSTURE_MIN_WINDOWS_BUILD  posture_min_windows_build      22000          flag Windows below this build
+//	MDM_POSTURE_LATEST_WINDOWS_BUILD posture_latest_windows_build 0              override the latest Windows build (0 = feeds)
+//	MDM_POSTURE_TIMEZONE           posture_timezone               "" (local)     IANA zone of the daily history points
+//	MDM_CVE_FEEDS                  cve_feeds                      true           download Apple SOFA, MSRC and CISA KEV
+//	MDM_CVE_MSRC_MONTHS            cve_msrc_months                12             MSRC monthly documents indexed (1..36)
+//	MDM_CVE_REFRESH_HOURS          cve_refresh_hours              24             feed refresh interval (1..720)
+//	MDM_INTUNE_TENANT_ID           intune_tenant_id               ""             Entra tenant (Intune connector on when tenant, client ID and secret are set)
+//	MDM_INTUNE_CLIENT_ID           intune_client_id               ""
+//	MDM_INTUNE_CLIENT_SECRET[_FILE] intune_client_secret[_file]   ""             secret
+//	MDM_INTUNE_INCLUDE_APPS        intune_include_apps            true           discovered apps per device
+//	MDM_INTUNE_APP_CONCURRENCY     intune_app_concurrency         4              parallel app calls (1..10)
+//	MDM_INTUNE_KB_SCRIPT_ID        intune_kb_script_id            ""             Remediation GUID of Detect-InstalledKBs.ps1
+//	MDM_JAMF_URL                   jamf_url                       ""             https://yourcompany.jamfcloud.com
+//	MDM_JAMF_CLIENT_ID             jamf_client_id                 ""             API client (preferred) ...
+//	MDM_JAMF_CLIENT_SECRET[_FILE]  jamf_client_secret[_file]      ""             secret
+//	MDM_JAMF_USERNAME              jamf_username                  ""             ... or a standard account
+//	MDM_JAMF_PASSWORD[_FILE]       jamf_password[_file]           ""             secret
+//	MDM_JAMF_PAGE_SIZE             jamf_page_size                 200            50..1000
+//	MDM_CROWDSTRIKE_CLIENT_ID      crowdstrike_client_id          ""             Falcon API client
+//	MDM_CROWDSTRIKE_CLIENT_SECRET[_FILE] crowdstrike_client_secret[_file] ""     secret
+//	MDM_CROWDSTRIKE_CLOUD          crowdstrike_cloud              "" (auto)      us-1|us-2|eu-1|us-gov-1|us-gov-2
+//	MDM_CROWDSTRIKE_BASE_URL       crowdstrike_base_url           ""             overrides the cloud (https)
+//	MDM_CROWDSTRIKE_INCLUDE_SERVERS crowdstrike_include_servers   false          also servers / domain controllers
+//	MDM_CROWDSTRIKE_APPS           crowdstrike_apps               true           installed applications (Assets: Read)
+//	MDM_CROWDSTRIKE_VULNERABILITIES crowdstrike_vulnerabilities   true           Spotlight CVEs (Vulnerabilities: Read)
+//	MDM_CROWDSTRIKE_FULL_SYNC_HOURS crowdstrike_full_sync_hours   24             full apps/CVE refresh interval (1..168)
+//
 // Client certificate mode: "tls" means this process terminates TLS and
 // requests (but does not require) a client certificate (tls.RequestClientCert);
 // "header" means a trusted reverse proxy terminates TLS and forwards the
@@ -113,6 +151,53 @@ type Config struct {
 	LogLevel               string `json:"log_level"`
 	LogFormat              string `json:"log_format"`
 
+	// Ordinode Agent API (/agent/v1/).
+	AgentAPI bool `json:"agent_api"`
+
+	// Posture.
+	PostureStaleDays          int    `json:"posture_stale_days"`
+	PostureSyncMinutes        int    `json:"posture_sync_minutes"`
+	PostureMinMacOS           string `json:"posture_min_macos"`
+	PostureLatestMacOS        string `json:"posture_latest_macos"`
+	PostureMinWindowsBuild    int    `json:"posture_min_windows_build"`
+	PostureLatestWindowsBuild int    `json:"posture_latest_windows_build"`
+	PostureTimezone           string `json:"posture_timezone"`
+
+	// Public vulnerability feeds.
+	CVEFeeds        bool `json:"cve_feeds"`
+	CVEMSRCMonths   int  `json:"cve_msrc_months"`
+	CVERefreshHours int  `json:"cve_refresh_hours"`
+
+	// Microsoft Intune connector (read-only).
+	IntuneTenantID         string `json:"intune_tenant_id"`
+	IntuneClientID         string `json:"intune_client_id"`
+	IntuneClientSecret     string `json:"intune_client_secret"`
+	IntuneClientSecretFile string `json:"intune_client_secret_file"`
+	IntuneIncludeApps      bool   `json:"intune_include_apps"`
+	IntuneAppConcurrency   int    `json:"intune_app_concurrency"`
+	IntuneKBScriptID       string `json:"intune_kb_script_id"`
+
+	// Jamf Pro connector (read-only).
+	JamfURL              string `json:"jamf_url"`
+	JamfClientID         string `json:"jamf_client_id"`
+	JamfClientSecret     string `json:"jamf_client_secret"`
+	JamfClientSecretFile string `json:"jamf_client_secret_file"`
+	JamfUsername         string `json:"jamf_username"`
+	JamfPassword         string `json:"jamf_password"`
+	JamfPasswordFile     string `json:"jamf_password_file"`
+	JamfPageSize         int    `json:"jamf_page_size"`
+
+	// CrowdStrike Falcon connector (read-only).
+	CrowdStrikeClientID         string `json:"crowdstrike_client_id"`
+	CrowdStrikeClientSecret     string `json:"crowdstrike_client_secret"`
+	CrowdStrikeClientSecretFile string `json:"crowdstrike_client_secret_file"`
+	CrowdStrikeCloud            string `json:"crowdstrike_cloud"`
+	CrowdStrikeBaseURL          string `json:"crowdstrike_base_url"`
+	CrowdStrikeIncludeServers   bool   `json:"crowdstrike_include_servers"`
+	CrowdStrikeApps             bool   `json:"crowdstrike_apps"`
+	CrowdStrikeVulnerabilities  bool   `json:"crowdstrike_vulnerabilities"`
+	CrowdStrikeFullSyncHours    int    `json:"crowdstrike_full_sync_hours"`
+
 	// ConfigFile is the JSON file that was read ("" if none).
 	ConfigFile string `json:"-"`
 }
@@ -129,6 +214,20 @@ func Defaults() Config {
 		WindowsProviderID: "mdm",
 		LogLevel:          "info",
 		LogFormat:         "text",
+
+		AgentAPI:                   true,
+		PostureStaleDays:           14,
+		PostureSyncMinutes:         30,
+		PostureMinWindowsBuild:     22000,
+		CVEFeeds:                   true,
+		CVEMSRCMonths:              12,
+		CVERefreshHours:            24,
+		IntuneIncludeApps:          true,
+		IntuneAppConcurrency:       4,
+		JamfPageSize:               200,
+		CrowdStrikeApps:            true,
+		CrowdStrikeVulnerabilities: true,
+		CrowdStrikeFullSyncHours:   24,
 	}
 }
 
@@ -166,6 +265,9 @@ func LoadFile(path string, getenv func(string) string) (*Config, error) {
 		cfg.ConfigFile = path
 	}
 	if err := applyEnv(&cfg, getenv); err != nil {
+		return nil, err
+	}
+	if err := cfg.readSecretFiles(); err != nil {
 		return nil, err
 	}
 	cfg.normalize()
@@ -234,6 +336,42 @@ var envVars = []envVar{
 	{"MDM_WINDOWS_POLL_MINUTES", integer("MDM_WINDOWS_POLL_MINUTES", func(c *Config) *int { return &c.WindowsPollMinutes })},
 	{"MDM_LOG_LEVEL", str(func(c *Config) *string { return &c.LogLevel })},
 	{"MDM_LOG_FORMAT", str(func(c *Config) *string { return &c.LogFormat })},
+
+	{"MDM_AGENT_API", boolean("MDM_AGENT_API", func(c *Config) *bool { return &c.AgentAPI })},
+	{"MDM_POSTURE_STALE_DAYS", integer("MDM_POSTURE_STALE_DAYS", func(c *Config) *int { return &c.PostureStaleDays })},
+	{"MDM_POSTURE_SYNC_MINUTES", integer("MDM_POSTURE_SYNC_MINUTES", func(c *Config) *int { return &c.PostureSyncMinutes })},
+	{"MDM_POSTURE_MIN_MACOS", str(func(c *Config) *string { return &c.PostureMinMacOS })},
+	{"MDM_POSTURE_LATEST_MACOS", str(func(c *Config) *string { return &c.PostureLatestMacOS })},
+	{"MDM_POSTURE_MIN_WINDOWS_BUILD", integer("MDM_POSTURE_MIN_WINDOWS_BUILD", func(c *Config) *int { return &c.PostureMinWindowsBuild })},
+	{"MDM_POSTURE_LATEST_WINDOWS_BUILD", integer("MDM_POSTURE_LATEST_WINDOWS_BUILD", func(c *Config) *int { return &c.PostureLatestWindowsBuild })},
+	{"MDM_POSTURE_TIMEZONE", str(func(c *Config) *string { return &c.PostureTimezone })},
+	{"MDM_CVE_FEEDS", boolean("MDM_CVE_FEEDS", func(c *Config) *bool { return &c.CVEFeeds })},
+	{"MDM_CVE_MSRC_MONTHS", integer("MDM_CVE_MSRC_MONTHS", func(c *Config) *int { return &c.CVEMSRCMonths })},
+	{"MDM_CVE_REFRESH_HOURS", integer("MDM_CVE_REFRESH_HOURS", func(c *Config) *int { return &c.CVERefreshHours })},
+	{"MDM_INTUNE_TENANT_ID", str(func(c *Config) *string { return &c.IntuneTenantID })},
+	{"MDM_INTUNE_CLIENT_ID", str(func(c *Config) *string { return &c.IntuneClientID })},
+	{"MDM_INTUNE_CLIENT_SECRET", str(func(c *Config) *string { return &c.IntuneClientSecret })},
+	{"MDM_INTUNE_CLIENT_SECRET_FILE", str(func(c *Config) *string { return &c.IntuneClientSecretFile })},
+	{"MDM_INTUNE_INCLUDE_APPS", boolean("MDM_INTUNE_INCLUDE_APPS", func(c *Config) *bool { return &c.IntuneIncludeApps })},
+	{"MDM_INTUNE_APP_CONCURRENCY", integer("MDM_INTUNE_APP_CONCURRENCY", func(c *Config) *int { return &c.IntuneAppConcurrency })},
+	{"MDM_INTUNE_KB_SCRIPT_ID", str(func(c *Config) *string { return &c.IntuneKBScriptID })},
+	{"MDM_JAMF_URL", str(func(c *Config) *string { return &c.JamfURL })},
+	{"MDM_JAMF_CLIENT_ID", str(func(c *Config) *string { return &c.JamfClientID })},
+	{"MDM_JAMF_CLIENT_SECRET", str(func(c *Config) *string { return &c.JamfClientSecret })},
+	{"MDM_JAMF_CLIENT_SECRET_FILE", str(func(c *Config) *string { return &c.JamfClientSecretFile })},
+	{"MDM_JAMF_USERNAME", str(func(c *Config) *string { return &c.JamfUsername })},
+	{"MDM_JAMF_PASSWORD", str(func(c *Config) *string { return &c.JamfPassword })},
+	{"MDM_JAMF_PASSWORD_FILE", str(func(c *Config) *string { return &c.JamfPasswordFile })},
+	{"MDM_JAMF_PAGE_SIZE", integer("MDM_JAMF_PAGE_SIZE", func(c *Config) *int { return &c.JamfPageSize })},
+	{"MDM_CROWDSTRIKE_CLIENT_ID", str(func(c *Config) *string { return &c.CrowdStrikeClientID })},
+	{"MDM_CROWDSTRIKE_CLIENT_SECRET", str(func(c *Config) *string { return &c.CrowdStrikeClientSecret })},
+	{"MDM_CROWDSTRIKE_CLIENT_SECRET_FILE", str(func(c *Config) *string { return &c.CrowdStrikeClientSecretFile })},
+	{"MDM_CROWDSTRIKE_CLOUD", str(func(c *Config) *string { return &c.CrowdStrikeCloud })},
+	{"MDM_CROWDSTRIKE_BASE_URL", str(func(c *Config) *string { return &c.CrowdStrikeBaseURL })},
+	{"MDM_CROWDSTRIKE_INCLUDE_SERVERS", boolean("MDM_CROWDSTRIKE_INCLUDE_SERVERS", func(c *Config) *bool { return &c.CrowdStrikeIncludeServers })},
+	{"MDM_CROWDSTRIKE_APPS", boolean("MDM_CROWDSTRIKE_APPS", func(c *Config) *bool { return &c.CrowdStrikeApps })},
+	{"MDM_CROWDSTRIKE_VULNERABILITIES", boolean("MDM_CROWDSTRIKE_VULNERABILITIES", func(c *Config) *bool { return &c.CrowdStrikeVulnerabilities })},
+	{"MDM_CROWDSTRIKE_FULL_SYNC_HOURS", integer("MDM_CROWDSTRIKE_FULL_SYNC_HOURS", func(c *Config) *int { return &c.CrowdStrikeFullSyncHours })},
 }
 
 // EnvNames lists every environment variable Load reads (for docs/tests).
@@ -280,6 +418,16 @@ func (c *Config) normalize() {
 	if c.CADir == "" && c.DataDir != "" {
 		c.CADir = filepath.Join(c.DataDir, "ca")
 	}
+	for _, p := range []*string{
+		&c.PostureMinMacOS, &c.PostureLatestMacOS, &c.PostureTimezone,
+		&c.IntuneTenantID, &c.IntuneClientID, &c.IntuneKBScriptID,
+		&c.JamfClientID, &c.JamfUsername, &c.CrowdStrikeClientID, &c.CrowdStrikeBaseURL,
+	} {
+		*p = strings.TrimSpace(*p)
+	}
+	c.JamfURL = strings.TrimRight(strings.TrimSpace(c.JamfURL), "/")
+	c.CrowdStrikeBaseURL = strings.TrimRight(c.CrowdStrikeBaseURL, "/")
+	c.CrowdStrikeCloud = strings.ToLower(strings.TrimSpace(c.CrowdStrikeCloud))
 }
 
 // Validate checks the configuration and returns every problem found, joined.
@@ -390,6 +538,8 @@ func (c *Config) Validate() error {
 		bad("windows_poll_minutes", "%d: want 0..1440", c.WindowsPollMinutes)
 	}
 
+	c.validateFleet(bad)
+
 	if _, err := ParseLevel(c.LogLevel); err != nil {
 		bad("log_level", "%q: want debug, info, warn or error", c.LogLevel)
 	}
@@ -481,5 +631,10 @@ func (c *Config) LogValue() slog.Value {
 		slog.Bool("sign_profiles", c.SignProfiles),
 		slog.Bool("apple_allow_mtls_identity", c.AppleAllowMTLSIdentity),
 		slog.String("log_level", c.LogLevel),
+		slog.Bool("agent_api", c.AgentAPI),
+		slog.Bool("cve_feeds", c.CVEFeeds),
+		slog.Bool("intune", c.IntuneConfigured()),
+		slog.Bool("jamf", c.JamfConfigured()),
+		slog.Bool("crowdstrike", c.CrowdStrikeConfigured()),
 	)
 }

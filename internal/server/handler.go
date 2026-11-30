@@ -39,6 +39,7 @@ type app struct {
 	topic   string         // APNs topic ("" = push not configured)
 	signer  *profileSigner // nil = mdmserver signs with the CA (cfg.SignProfiles)
 	version string
+	fleet   *fleet // nil in hand-built apps (tests)
 }
 
 // buildHandler mounts every component on one mux and wraps it with the
@@ -131,10 +132,20 @@ func buildHandler(a app) (http.Handler, error) {
 	omaSrv.Register(mux)
 
 	// Admin API.
+	var refreshFeeds func()
+	if a.fleet != nil && a.fleet.feeds != nil {
+		refreshFeeds = a.fleet.requestFeedRefresh
+	}
+	var links api.AgentLinkService
+	if a.fleet != nil && a.fleet.agents != nil {
+		links = agentLinks{svc: a.fleet.agents}
+	}
 	apiSrv, err := api.New(api.Config{
-		Services: a.svcs, BootstrapToken: cfg.AdminToken, ServerURL: cfg.ServerURL,
-		Log:      a.log.With("component", "api"),
-		ClientIP: clientIPFunc(certs),
+		AgentLinks: links,
+		Services:   a.svcs, BootstrapToken: cfg.AdminToken, ServerURL: cfg.ServerURL,
+		Log:          a.log.With("component", "api"),
+		ClientIP:     clientIPFunc(certs),
+		RefreshFeeds: refreshFeeds,
 		Info: api.Info{Version: a.version, APNsTopic: a.topic, PushConfigured: a.topic != "",
 			Platforms: []core.Platform{core.PlatformMacOS, core.PlatformWindows}},
 	})
@@ -142,6 +153,19 @@ func buildHandler(a app) (http.Handler, error) {
 		return nil, fmt.Errorf("api: %w", err)
 	}
 	apiSrv.Register(mux)
+
+	// Ordinode Agent API. Same mux and the same identity.Extractor as the
+	// MDM endpoints: in tls mode the TLS config requests (does not require)
+	// client certificates, in header mode the proxy forwards them; the
+	// handler lets POST /agent/v1/enroll through without a certificate and
+	// requires a verified agent-identity certificate everywhere else.
+	agentH, err := agentHandler(cfg, a.svcs, a.ca, certs, a.log)
+	if err != nil {
+		return nil, err
+	}
+	if agentH != nil {
+		mux.Handle(core.PathAgentPrefix, agentH)
+	}
 
 	// Unauthenticated health endpoints (more specific than /api/v1/).
 	mux.HandleFunc(core.PathHealth, func(w http.ResponseWriter, r *http.Request) {

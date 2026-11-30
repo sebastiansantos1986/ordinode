@@ -130,6 +130,11 @@ func (b *base) unenrollLocked(ctx context.Context, dev *Device, reason string) (
 	if reason == "" {
 		reason = UnenrollReasonAdmin
 	}
+	if dev.Status == DeviceStatusUnmanaged {
+		// Agent-only device: there is no MDM enrollment to end (delete the
+		// device or revoke its agent instead).
+		return nil, fmt.Errorf("device: %s is not enrolled in MDM (agent only): %w", dev.ID, ErrConflict)
+	}
 	deviceReported := reason == UnenrollReasonCheckout || reason == UnenrollReasonAlert
 	if deviceReported || dev.Status != DeviceStatusEnrolled || !supports(b.platforms[dev.Platform], CommandUnenroll) {
 		return nil, b.finishUnenrollLocked(ctx, dev, reason)

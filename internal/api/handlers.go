@@ -170,6 +170,12 @@ func (a *API) enqueueCommand(w http.ResponseWriter, r *http.Request) {
 		a.fail(w, r, invalidf("field \"type\" is required"))
 		return
 	}
+	// Agent installation goes through AgentDeployer (device-bound token,
+	// configured package), never through a raw command body.
+	if req.AgentInstall != nil || req.Type == core.CommandInstallAgent || req.Type == core.CommandInstallAgentConfig {
+		a.fail(w, r, invalidf("agent installation commands cannot be queued directly; use POST /devices/{id}/actions/install-agent"))
+		return
+	}
 	cmd, err := a.cfg.Services.Commands.Enqueue(r.Context(), r.PathValue("id"), req)
 	if err != nil {
 		a.fail(w, r, err)

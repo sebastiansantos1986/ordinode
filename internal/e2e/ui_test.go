@@ -1,6 +1,7 @@
 package e2e
 
 import (
+	"github.com/sebastiansantos1986/ordinode/internal/api"
 	"io/fs"
 	"net/http"
 	"regexp"
@@ -20,7 +21,7 @@ type uiCall struct {
 
 var (
 	// api('METHOD', <path expr>  |  get(<path expr>
-	reCall = regexp.MustCompile(`(?:\bapi\(\s*'([A-Z]+)'\s*,\s*|\bget\(\s*)('[^']*'(?:\s*\+\s*(?:enc\([^()]*\)|[A-Za-z_][\w.]*|'[^']*'))*)`)
+	reCall = regexp.MustCompile(`(?:\bapi\(\s*'([A-Z]+)'\s*,\s*|\b(?:get|download)\(\s*)('[^']*'(?:\s*\+\s*(?:enc\([^()]*\)|[A-Za-z_][\w.]*|'[^']*'))*)`)
 	rePart = regexp.MustCompile(`'[^']*'|enc\([^()]*\)|[A-Za-z_][\w.]*`)
 )
 
@@ -38,8 +39,12 @@ func uiAPICalls(t *testing.T, js string) []uiCall {
 		for _, p := range rePart.FindAllString(m[2], -1) {
 			if strings.HasPrefix(p, "'") {
 				b.WriteString(strings.Trim(p, "'"))
-			} else {
+			} else if cur := b.String(); cur == "" || strings.HasSuffix(cur, "/") {
 				b.WriteString("{param}")
+			} else {
+				// A dynamic part glued to a literal that does not end in "/"
+				// is a query string ('/reports/evidence' + qsOf(...)).
+				break
 			}
 		}
 		c := uiCall{Method: method, Path: b.String()}
@@ -76,16 +81,30 @@ func TestUI(t *testing.T) {
 			t.Errorf("/ui/%s: %d %q", asset.path, st, hdr.Get("Content-Type"))
 		}
 	}
-	jsBytes, err := fs.ReadFile(web.FS(), "app.js")
-	if err != nil {
-		jsBytes, err = fs.ReadFile(web.FS(), "static/app.js")
+	// The console is app.js plus the feature scripts of the PatchOps merge
+	// (web/NOTES.md); every one is embedded, served and scanned.
+	var js string
+	var fleetJS strings.Builder
+	for _, name := range uiScripts {
+		jsBytes, err := fs.ReadFile(web.FS(), name)
+		if err != nil {
+			jsBytes, err = fs.ReadFile(web.FS(), "static/"+name)
+		}
+		must(t, err)
+		st, _, served := e.do(e.client, "GET", e.baseURL+"/ui/"+name, "", nil, nil)
+		if st != 200 || string(served) != string(jsBytes) {
+			t.Fatalf("served %s differs from the embedded one", name)
+		}
+		if !strings.Contains(string(body), name) {
+			t.Errorf("index.html does not load %s", name)
+		}
+		if name == "app.js" {
+			js = string(jsBytes)
+		} else {
+			fleetJS.Write(jsBytes)
+			fleetJS.WriteString("\n")
+		}
 	}
-	must(t, err)
-	st, _, served := e.do(e.client, "GET", e.baseURL+"/ui/app.js", "", nil, nil)
-	if st != 200 || string(served) != string(jsBytes) {
-		t.Fatalf("served app.js differs from the embedded one")
-	}
-	js := string(jsBytes)
 	if !strings.Contains(js, "'api/v1'") && !strings.Contains(js, "api/v1") {
 		t.Fatal("app.js does not use /api/v1")
 	}
@@ -98,10 +117,19 @@ func TestUI(t *testing.T) {
 		}
 	}
 
-	calls := uiAPICalls(t, js)
-	t.Logf("app.js API calls: %v", calls)
+	calls := uiAPICalls(t, js+"\n"+fleetJS.String())
+	t.Logf("UI API calls: %v", calls)
 	if len(calls) < 20 {
-		t.Fatalf("only %d API calls found in app.js: %v", len(calls), calls)
+		t.Fatalf("only %d API calls found in the UI: %v", len(calls), calls)
+	}
+	nFleet := 0
+	for _, c := range calls {
+		if fleetPath(c.Path) {
+			nFleet++
+		}
+	}
+	if fleetJS.Len() > 0 && nFleet < 20 {
+		t.Fatalf("only %d PatchOps-merge API calls found in the feature scripts", nFleet)
 	}
 
 	// Real entities so that every {param} resolves to something that exists.
@@ -130,6 +158,10 @@ func TestUI(t *testing.T) {
 		"devices": wd.ID, "profiles": prof.ID, "commands": cmds.Items[0].ID,
 		"enrollment-tokens": tok.Token.ID, "api-tokens": apiTok.Token.ID, "assignments": wd.ID,
 		"users": uiUser.ID,
+		// PatchOps-merge entities: placeholders (an unknown ID answers 404
+		// from the service, which the fleet check below accepts).
+		"dashboards": "dash_ui", "sources": "jamf", "update-plans": "plan_ui", "agents": "agent_ui",
+		"catalog": "cat_ui", "agent-tokens": "atok_ui",
 	}
 	resolve := func(p string) string {
 		segs := strings.Split(p, "/")
@@ -233,6 +265,26 @@ func TestUI(t *testing.T) {
 		} else {
 			st, b = e.api(c.Method, path, nil, nil)
 		}
+		if fleetPath(c.Path) {
+			// PatchOps-merge routes: the call must be routed (never the
+			// catch-all 404, never 405 or a 5xx other than 501 while a
+			// service is a stub). Entities and bodies of these screens are
+			// exercised by fleet_test.go and internal/api; here a missing
+			// entity (404 from the service) or a body the UI fills from a
+			// form (400/409) is fine.
+			if st == http.StatusNotImplemented {
+				t.Logf("UI call %s: not implemented yet", key)
+				continue
+			}
+			if st == 405 || st >= 500 || st == 415 || (st == 404 && strings.Contains(string(b), "no such endpoint")) {
+				t.Errorf("UI call %s (%s): %d %s", key, path, st, b)
+			}
+			continue
+		}
+		if st == 404 && strings.Contains(string(b), "no such endpoint") {
+			t.Errorf("UI call %s (%s) is not an API route", key, path)
+			continue
+		}
 		if st == 404 || st == 405 || st >= 500 || st == 400 || st == 415 {
 			t.Errorf("UI call %s (%s): %d %s", key, path, st, b)
 		}
@@ -274,4 +326,26 @@ func rank(c uiCall) int {
 		return 1
 	}
 	return 0
+}
+
+// uiScripts are the console scripts (index.html loads them in this order).
+var uiScripts = []string{"app.js", "fleet.js", "patching.js", "agents.js"}
+
+// fleetPath reports whether a UI API path belongs to api.FleetRoutes (or
+// the agent link approval route added next to them).
+func fleetPath(p string) bool {
+	switch p {
+	case "/agents/{param}/link", "/agents/pending-links", "/agents/{param}/pending-link":
+		return true
+	}
+	for _, r := range api.FleetRoutes {
+		pat := "/" + r.Pattern
+		for _, ph := range []string{"{id}", "{source}"} {
+			pat = strings.ReplaceAll(pat, ph, "{param}")
+		}
+		if pat == p {
+			return true
+		}
+	}
+	return false
 }

@@ -188,6 +188,21 @@ func (s *enrollmentService) AppleAuthenticate(ctx context.Context, msg AppleAuth
 		}
 		prev = clonePrev(dev)
 	}
+	// Adoption of an agent-only device with the same serial (service_fleet.go).
+	adopted := false
+	if !existing {
+		cand, err := s.adoptionCandidate(ctx, PlatformMacOS, msg.SerialNumber, "", now)
+		if err != nil {
+			return nil, fmt.Errorf("authenticate: %w", err)
+		}
+		if cand != nil {
+			unlock := s.locks.lock(deviceLockKey(cand.ID))
+			defer unlock()
+			if cur, err := s.store.GetDevice(ctx, cand.ID); err == nil && cur.Status == DeviceStatusUnmanaged {
+				dev, prev, adopted = cur, clonePrev(cur), true
+			}
+		}
+	}
 
 	consumed := false
 	if !existing || dev.EnrollmentTokenID != tokenID {
@@ -197,7 +212,7 @@ func (s *enrollmentService) AppleAuthenticate(ctx context.Context, msg AppleAuth
 		consumed = true
 	}
 
-	if !existing {
+	if !existing && !adopted {
 		dev = &Device{ID: s.newID(), Platform: PlatformMacOS, CreatedAt: now}
 	}
 	prevStatus := dev.Status
@@ -245,6 +260,12 @@ func (s *enrollmentService) AppleAuthenticate(ctx context.Context, msg AppleAuth
 		details["revoked_certificate"] = oldCert.Serial
 	}
 	s.audit(ctx, action, "device", dev.ID, details)
+	if adopted {
+		s.audit(ctx, "device.adopted", "device", dev.ID, map[string]string{
+			"from": "agent", "platform": string(PlatformMacOS), "stage": "authenticate",
+			"serial": NormalizeSerial(dev.SerialNumber),
+		})
+	}
 	return dev, nil
 }
 
@@ -455,6 +476,7 @@ func (s *enrollmentService) AppleTokenUpdate(ctx context.Context, deviceID strin
 	unlock()
 	if first {
 		s.notify(ctx, dev)
+		s.runEnrollmentHooks(ctx, dev)
 	}
 	return nil
 }
@@ -499,6 +521,7 @@ func (s *enrollmentService) WindowsEnroll(ctx context.Context, e WindowsEnrollme
 		return nil, err
 	}
 	s.notify(ctx, dev)
+	s.runEnrollmentHooks(ctx, dev)
 	return dev, nil
 }
 

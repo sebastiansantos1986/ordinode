@@ -492,7 +492,12 @@ func (s *commandService) ingestResult(ctx context.Context, c *Command) {
 		dev.UpdatedAt = s.now()
 		if err := s.store.UpdateDevice(ctx, dev); err != nil {
 			s.log.Warn("inventory: device update failed", "device_id", dev.ID, "err", err)
+			return
 		}
+	}
+	if snap.SerialNumber != "" {
+		// The serial may now match an agent-only device (service_fleet.go).
+		s.mergeUnmanaged(ctx, dev)
 	}
 }
 

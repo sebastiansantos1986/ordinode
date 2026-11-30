@@ -214,6 +214,8 @@ func newEnvWith(t *testing.T, behindProxy bool, extraEnv func(dir string) map[st
 		"MDM_APNS_KEY":    keyFile,
 		"MDM_ORG_NAME":    "E2E Org",
 		"MDM_LOG_LEVEL":   "debug",
+		// Never download the public vulnerability feeds from tests.
+		"MDM_CVE_FEEDS": "false",
 	}
 	if extraEnv != nil {
 		for k, v := range extraEnv(dir) {

@@ -120,7 +120,7 @@ func TestAPITokens(t *testing.T) {
 func TestCAPersists(t *testing.T) {
 	e := newEnv(t)
 	cfg, err := config.Load(func(k string) string {
-		return map[string]string{"MDM_SERVER_URL": e.baseURL, "MDM_DATA_DIR": t.TempDir(), "MDM_CA_DIR": e.caDir}[k]
+		return map[string]string{"MDM_SERVER_URL": e.baseURL, "MDM_DATA_DIR": t.TempDir(), "MDM_CA_DIR": e.caDir, "MDM_CVE_FEEDS": "false"}[k]
 	})
 	must(t, err)
 	app, err := server.New(context.Background(), cfg, server.Options{})

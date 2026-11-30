@@ -1,0 +1,371 @@
+package core
+
+import (
+	"context"
+	"errors"
+	"io"
+	"log/slog"
+	"slices"
+	"sync"
+	"testing"
+	"time"
+)
+
+// fleetFake adds the FleetStore methods the core services use to fakeStore.
+// The embedded (nil) FleetStore makes it satisfy the interface; any other
+// method panics, which flags an unexpected dependency.
+type fleetFake struct {
+	*fakeStore
+	FleetStore
+
+	fmu         sync.Mutex
+	agents      map[string]*Agent
+	agentTokens map[string]*AgentEnrollmentToken
+}
+
+func newFleetFake() *fleetFake {
+	return &fleetFake{fakeStore: newFakeStore(), agents: map[string]*Agent{}, agentTokens: map[string]*AgentEnrollmentToken{}}
+}
+
+// Methods present on both embedded types must be disambiguated.
+func (f *fleetFake) DeleteDevice(ctx context.Context, id string) error {
+	if err := f.fakeStore.DeleteDevice(ctx, id); err != nil {
+		return err
+	}
+	f.fmu.Lock()
+	defer f.fmu.Unlock()
+	for k, a := range f.agents {
+		if a.DeviceID == id {
+			delete(f.agents, k)
+		}
+	}
+	return nil
+}
+
+func (f *fleetFake) ListDevicesBySerial(ctx context.Context, p Platform, serial string) ([]Device, error) {
+	n := NormalizeSerial(serial)
+	if n == "" {
+		return nil, nil
+	}
+	all, err := f.fakeStore.ListDevices(ctx, DeviceFilter{Platform: p, Page: Page{Limit: MaxPageLimit}})
+	if err != nil {
+		return nil, err
+	}
+	var out []Device
+	for _, d := range all {
+		if NormalizeSerial(d.SerialNumber) == n {
+			out = append(out, d)
+		}
+	}
+	slices.SortFunc(out, func(a, b Device) int { return b.UpdatedAt.Compare(a.UpdatedAt) })
+	return out, nil
+}
+
+func (f *fleetFake) ListAgents(_ context.Context, fl AgentFilter) ([]Agent, error) {
+	f.fmu.Lock()
+	defer f.fmu.Unlock()
+	var out []Agent
+	for _, a := range f.agents {
+		if fl.DeviceID == "" || a.DeviceID == fl.DeviceID {
+			out = append(out, *a)
+		}
+	}
+	slices.SortFunc(out, func(a, b Agent) int {
+		if a.ID < b.ID {
+			return -1
+		}
+		return 1
+	})
+	return page(out, fl.Page.Normalize()), nil
+}
+
+func (f *fleetFake) GetAgentToken(_ context.Context, id string) (*AgentEnrollmentToken, error) {
+	f.fmu.Lock()
+	defer f.fmu.Unlock()
+	t, ok := f.agentTokens[id]
+	if !ok {
+		return nil, nf("agent token")
+	}
+	c := *t
+	return &c, nil
+}
+
+func (f *fleetFake) UpdateAgent(_ context.Context, a *Agent) error {
+	f.fmu.Lock()
+	defer f.fmu.Unlock()
+	if _, ok := f.agents[a.ID]; !ok {
+		return nf("agent")
+	}
+	c := *a
+	f.agents[a.ID] = &c
+	return nil
+}
+
+// addUnmanaged creates an agent-only device with one agent; bound tells
+// whether the agent's token is bound to that device.
+func (f *fleetFake) addUnmanaged(t *testing.T, id string, p Platform, serial string, bound bool) {
+	t.Helper()
+	now := time.Date(2026, 2, 1, 0, 0, 0, 0, time.UTC)
+	noErr(t, f.CreateDevice(ctx, &Device{ID: id, Platform: p, Status: DeviceStatusUnmanaged,
+		Identifier: AgentDeviceIdentifier(serial, ""), SerialNumber: serial, CreatedAt: now, UpdatedAt: now}))
+	tok := &AgentEnrollmentToken{ID: "tok-" + id, ExpiresAt: now.Add(time.Hour)}
+	if bound {
+		tok.DeviceID = id
+	}
+	f.fmu.Lock()
+	f.agentTokens[tok.ID] = tok
+	f.agents["agent-"+id] = &Agent{ID: "agent-" + id, DeviceID: id, Platform: p, SerialNumber: serial,
+		Status: AgentStatusActive, EnrollmentTokenID: tok.ID, CreatedAt: now}
+	f.fmu.Unlock()
+	noErr(t, f.AddInventorySnapshot(ctx, &InventorySnapshot{ID: "snap-" + id, DeviceID: id, Source: InventorySourceAgent,
+		SerialNumber: serial, CollectedAt: now}))
+}
+
+type recordingHook struct {
+	mu    sync.Mutex
+	calls []string
+	err   error
+}
+
+func (h *recordingHook) DeviceEnrolled(_ context.Context, d *Device) error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.calls = append(h.calls, d.ID+":"+string(d.Status))
+	return h.err
+}
+
+func (h *recordingHook) got() []string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return slices.Clone(h.calls)
+}
+
+func newFleetEnv(t *testing.T, hooks ...EnrollmentHook) (*testEnv, *fleetFake) {
+	t.Helper()
+	fs := newFleetFake()
+	e := &testEnv{
+		t: t, store: fs.fakeStore,
+		clock: NewFixedClock(time.Date(2026, 3, 1, 12, 0, 0, 0, time.UTC)),
+		mac:   newMacPlatform(), win: newWinPlatform(), push: &fakeNotifier{},
+	}
+	svc, err := NewServices(Deps{
+		Store: fs, Clock: e.clock, IDs: &seqIDs{},
+		Log:             slog.New(slog.NewTextHandler(io.Discard, nil)),
+		Platforms:       map[Platform]PlatformCommands{PlatformMacOS: e.mac, PlatformWindows: e.win},
+		Notifiers:       map[Platform]Notifier{PlatformMacOS: e.push},
+		EnrollmentHooks: hooks,
+	})
+	noErr(t, err)
+	e.svc = svc
+	return e, fs
+}
+
+func hasAudit(e *testEnv, action, target string) bool {
+	for _, a := range e.store.audit {
+		if a.Action == action && (target == "" || a.TargetID == target) {
+			return true
+		}
+	}
+	return false
+}
+
+func TestAppleAuthenticateAdoptsBoundUnmanagedDevice(t *testing.T) {
+	e, fs := newFleetEnv(t)
+	fs.addUnmanaged(t, "agentdev", PlatformMacOS, "SNUDID-1", true)
+	tok, _ := e.token(PlatformMacOS, 0)
+	d := e.enrollMac("UDID-1", tok.ID) // serial "SNUDID-1"
+	if d.ID != "agentdev" {
+		t.Fatalf("device not adopted: got %s", d.ID)
+	}
+	if d.Status != DeviceStatusEnrolled || d.Identifier != "UDID-1" || d.Apple == nil {
+		t.Fatalf("adopted device not enrolled: %+v", d)
+	}
+	if !hasAudit(e, "device.adopted", "agentdev") {
+		t.Fatalf("device.adopted not audited: %v", e.store.auditActions())
+	}
+	if a, _ := fs.ListAgents(ctx, AgentFilter{DeviceID: "agentdev"}); len(a) != 1 {
+		t.Fatalf("agent not kept on the device: %+v", a)
+	}
+}
+
+func TestAppleAuthenticateRefusesUnboundUnmanagedDevice(t *testing.T) {
+	e, fs := newFleetEnv(t)
+	fs.addUnmanaged(t, "spoofed", PlatformMacOS, "SNUDID-2", false)
+	tok, _ := e.token(PlatformMacOS, 0)
+	d := e.enrollMac("UDID-2", tok.ID)
+	if d.ID == "spoofed" {
+		t.Fatal("unbound agent-only device adopted automatically (serial spoofing)")
+	}
+	u := must[*Device](t)(e.svc.Devices.Get(ctx, "spoofed"))
+	if u.Status != DeviceStatusUnmanaged {
+		t.Fatalf("unmanaged device changed: %+v", u)
+	}
+	if !hasAudit(e, "device.adoption_refused", "spoofed") {
+		t.Fatalf("refusal not audited: %v", e.store.auditActions())
+	}
+
+	// An admin approval allows the next enrollment to adopt it.
+	fs.addUnmanaged(t, "approved", PlatformMacOS, "SNUDID-3", false)
+	must[*Device](t)(e.svc.AllowReenroll(ctx, "approved"))
+	d = e.enrollMac("UDID-3", tok.ID)
+	if d.ID != "approved" || d.ReenrollAllowedUntil != nil {
+		t.Fatalf("approved device not adopted (or approval kept): %+v", d)
+	}
+}
+
+func TestAdoptionOtherPlatformIgnored(t *testing.T) {
+	e, fs := newFleetEnv(t)
+	fs.addUnmanaged(t, "winagent", PlatformWindows, "SNUDID-4", true)
+	tok, _ := e.token(PlatformMacOS, 0)
+	if d := e.enrollMac("UDID-4", tok.ID); d.ID == "winagent" {
+		t.Fatal("device of another platform adopted")
+	}
+}
+
+func TestWindowsSerialFromInventoryMergesAgentDevice(t *testing.T) {
+	e, fs := newFleetEnv(t)
+	_, secret := e.token(PlatformWindows, 0)
+	d := e.enrollWin("WIN-DEV-1", secret)
+	fs.addUnmanaged(t, "winagent", PlatformWindows, "PF-12345", true)
+	fs.addUnmanaged(t, "other", PlatformWindows, "PF-99999", false)
+
+	e.win.parse = func(c *Command) (*InventorySnapshot, error) {
+		return &InventorySnapshot{SerialNumber: "pf12345"}, nil
+	}
+	cmds := must[[]Command](t)(e.svc.Commands.PendingForDevice(ctx, d.ID, 10))
+	if len(cmds) == 0 {
+		t.Fatal("no initial command")
+	}
+	noErr(t, e.svc.Commands.ReportResult(ctx, CommandResult{CommandID: cmds[0].ID, DeviceID: d.ID, Status: CommandAcknowledged}))
+
+	if _, err := e.svc.Devices.Get(ctx, "winagent"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("agent-only device not merged: %v", err)
+	}
+	agents := must[[]Agent](t)(fs.ListAgents(ctx, AgentFilter{DeviceID: d.ID}))
+	if len(agents) != 1 || agents[0].ID != "agent-winagent" {
+		t.Fatalf("agent not moved: %+v", agents)
+	}
+	var agentSnaps int
+	for _, s := range must[[]InventorySnapshot](t)(e.svc.Devices.Inventory(ctx, d.ID, Page{Limit: 50})) {
+		if s.Source == InventorySourceAgent {
+			agentSnaps++
+		}
+	}
+	if agentSnaps != 1 {
+		t.Fatalf("agent snapshot not copied (%d)", agentSnaps)
+	}
+	if !hasAudit(e, "device.adopted", d.ID) {
+		t.Fatalf("merge not audited: %v", e.store.auditActions())
+	}
+	if _, err := e.svc.Devices.Get(ctx, "other"); err != nil {
+		t.Fatalf("unrelated device touched: %v", err)
+	}
+}
+
+func TestEnrollmentHooks(t *testing.T) {
+	h := &recordingHook{err: errors.New("boom")}
+	e, _ := newFleetEnv(t, h)
+	tok, _ := e.token(PlatformMacOS, 0)
+	d := e.enrollMac("UDID-H", tok.ID)
+	// A second TokenUpdate (push token refresh) is not a new enrollment.
+	noErr(t, e.svc.Enrollments.AppleTokenUpdate(ctx, d.ID, AppleTokenUpdate{Token: []byte{3}, PushMagic: "m2"}))
+	if got := h.got(); len(got) != 1 || got[0] != d.ID+":enrolled" {
+		t.Fatalf("mac hook calls = %v", got)
+	}
+	_, secret := e.token(PlatformWindows, 0)
+	w := e.enrollWin("WIN-H", secret) // hook error must not fail the enrollment
+	if got := h.got(); len(got) != 2 || got[1] != w.ID+":enrolled" {
+		t.Fatalf("windows hook calls = %v", got)
+	}
+}
+
+// A hook may enqueue commands (agent auto-install): it must run without the
+// device lock held.
+type enqueueHook struct {
+	svc  **Services
+	done chan error
+}
+
+func (h *enqueueHook) DeviceEnrolled(ctx context.Context, d *Device) error {
+	_, err := (*h.svc).Commands.Enqueue(ctx, d.ID, CommandRequest{Type: CommandRestartDevice})
+	h.done <- err
+	return err
+}
+
+func TestEnrollmentHookCanEnqueue(t *testing.T) {
+	var svc *Services
+	h := &enqueueHook{svc: &svc, done: make(chan error, 1)}
+	e, _ := newFleetEnv(t, h)
+	svc = e.svc
+	tok, _ := e.token(PlatformMacOS, 0)
+	finished := make(chan struct{})
+	go func() { e.enrollMac("UDID-Q", tok.ID); close(finished) }()
+	select {
+	case <-finished:
+	case <-time.After(5 * time.Second):
+		t.Fatal("enrollment deadlocked in the hook")
+	}
+	noErr(t, <-h.done)
+}
+
+func TestUnmanagedDeviceRefusesMDMActions(t *testing.T) {
+	e, fs := newFleetEnv(t)
+	fs.addUnmanaged(t, "agentonly", PlatformMacOS, "C02XYZ123", false)
+	wantErr(t, e.svc.Devices.Unenroll(ctx, "agentonly", UnenrollReasonAdmin), ErrConflict)
+	_, err := e.svc.Commands.Enqueue(ctx, "agentonly", CommandRequest{Type: CommandRestartDevice})
+	wantErr(t, err, ErrConflict)
+	noErr(t, e.svc.Devices.Delete(ctx, "agentonly"))
+}
+
+func (f *fleetFake) GetAgent(_ context.Context, id string) (*Agent, error) {
+	f.fmu.Lock()
+	defer f.fmu.Unlock()
+	a, ok := f.agents[id]
+	if !ok {
+		return nil, nf("agent")
+	}
+	c := *a
+	return &c, nil
+}
+
+func TestLinkAgent(t *testing.T) {
+	e, fs := newFleetEnv(t)
+	tok, _ := e.token(PlatformMacOS, 0)
+	mdm := e.enrollMac("UDID-L", tok.ID)
+	fs.addUnmanaged(t, "spoofy", PlatformMacOS, "OTHERSERIAL1", false)
+	fs.addUnmanaged(t, "winonly", PlatformWindows, "WINSERIAL1", false)
+	linker := e.svc.Devices.(AgentLinker)
+
+	_, err := linker.LinkAgent(ctx, "agent-winonly", mdm.ID)
+	wantErr(t, err, ErrInvalid)
+	_, err = linker.LinkAgent(ctx, "nope", mdm.ID)
+	wantErr(t, err, ErrNotFound)
+	_, err = linker.LinkAgent(ctx, "agent-spoofy", "nope")
+	wantErr(t, err, ErrNotFound)
+
+	a := must[*Agent](t)(linker.LinkAgent(ctx, "agent-spoofy", mdm.ID))
+	if a.DeviceID != mdm.ID {
+		t.Fatalf("agent not moved: %+v", a)
+	}
+	if _, err := e.svc.Devices.Get(ctx, "spoofy"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("empty agent-only device kept: %v", err)
+	}
+	if !hasAudit(e, "agent.linked", "agent-spoofy") {
+		t.Fatalf("not audited: %v", e.store.auditActions())
+	}
+	var agentSnaps int
+	for _, s := range must[[]InventorySnapshot](t)(e.svc.Devices.Inventory(ctx, mdm.ID, Page{Limit: 50})) {
+		if s.Source == InventorySourceAgent {
+			agentSnaps++
+		}
+	}
+	if agentSnaps != 1 {
+		t.Fatalf("agent snapshot not copied (%d)", agentSnaps)
+	}
+	// A second active agent for the same device is refused.
+	fs.addUnmanaged(t, "second", PlatformMacOS, "OTHERSERIAL2", false)
+	_, err = linker.LinkAgent(ctx, "agent-second", mdm.ID)
+	wantErr(t, err, ErrConflict)
+	// Idempotent.
+	must[*Agent](t)(linker.LinkAgent(ctx, "agent-spoofy", mdm.ID))
+}

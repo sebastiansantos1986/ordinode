@@ -1,0 +1,439 @@
+package server
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"sync"
+	"time"
+
+	"github.com/sebastiansantos1986/ordinode/internal/agentapi"
+	"github.com/sebastiansantos1986/ordinode/internal/api"
+	"github.com/sebastiansantos1986/ordinode/internal/config"
+	"github.com/sebastiansantos1986/ordinode/internal/connectors"
+	"github.com/sebastiansantos1986/ordinode/internal/connectors/crowdstrike"
+	"github.com/sebastiansantos1986/ordinode/internal/connectors/intune"
+	"github.com/sebastiansantos1986/ordinode/internal/connectors/jamf"
+	"github.com/sebastiansantos1986/ordinode/internal/core"
+	"github.com/sebastiansantos1986/ordinode/internal/feeds"
+	"github.com/sebastiansantos1986/ordinode/internal/identity"
+	"github.com/sebastiansantos1986/ordinode/internal/patching"
+	"github.com/sebastiansantos1986/ordinode/internal/pki"
+	"github.com/sebastiansantos1986/ordinode/internal/posture"
+)
+
+// Wiring of the features merged from PatchOps (docs/merge-patchops.md §4):
+// public feeds, read-only connectors, posture, patching and the Ordinode
+// Agent. Each module service is optional: a constructor that is still a stub
+// (core.ErrNotImplemented) or a store without FleetStore leaves the
+// feature off (its admin routes answer 501). Real configuration errors fail
+// the start.
+
+// DefaultFeedCheckInterval is how often the scheduler asks the feeds
+// whether a refresh is due.
+const DefaultFeedCheckInterval = 10 * time.Minute
+
+// fleet holds the module services and their background work.
+type fleet struct {
+	feeds      *feeds.Service
+	sources    *connectors.Service
+	posture    *posture.Service
+	patching   *patching.Service
+	agents     *agentapi.Service
+	connectors []core.SourceConnector
+
+	log           *slog.Logger
+	checkInterval time.Duration
+
+	refreshNow chan struct{} // manual "refresh feeds now" (buffered 1)
+	cancel     context.CancelFunc
+	wg         sync.WaitGroup
+	stopSync   func()
+	stopOnce   sync.Once
+}
+
+// lateHook lets core call the agent service's EnrollmentHook although the
+// agent service is built after core.Services (it needs the CommandService).
+type lateHook struct {
+	mu sync.RWMutex
+	h  core.EnrollmentHook
+}
+
+func (l *lateHook) set(h core.EnrollmentHook) {
+	l.mu.Lock()
+	l.h = h
+	l.mu.Unlock()
+}
+
+// DeviceEnrolled implements core.EnrollmentHook.
+func (l *lateHook) DeviceEnrolled(ctx context.Context, d *core.Device) error {
+	l.mu.RLock()
+	h := l.h
+	l.mu.RUnlock()
+	if h == nil {
+		return nil
+	}
+	return h.DeviceEnrolled(ctx, d)
+}
+
+// notReady reports whether err is a not-yet-implemented module (logged,
+// feature left off) as opposed to a real error.
+func notReady(log *slog.Logger, what string, err error) bool {
+	if errors.Is(err, core.ErrNotImplemented) {
+		log.Warn("feature not available in this build; its API answers 501", "feature", what)
+		return true
+	}
+	return false
+}
+
+// buildConnectors creates the configured read-only connectors. Credentials
+// go straight from config into the connector configs and are never logged.
+func buildConnectors(cfg *config.Config, opts Options, log *slog.Logger) ([]core.SourceConnector, error) {
+	var out []core.SourceConnector
+	add := func(name string, build func() (core.SourceConnector, error)) error {
+		c, err := build()
+		if err != nil {
+			if notReady(log, name+" connector", err) {
+				return nil
+			}
+			// Connector errors never contain credentials (M3 rule).
+			return fmt.Errorf("%s connector: %w", name, err)
+		}
+		out = append(out, c)
+		return nil
+	}
+	if cfg.CrowdStrikeConfigured() {
+		if err := add("crowdstrike", func() (core.SourceConnector, error) {
+			c, err := crowdstrike.New(crowdstrike.Config{
+				ClientID: cfg.CrowdStrikeClientID, ClientSecret: cfg.CrowdStrikeClientSecret,
+				Cloud: cfg.CrowdStrikeCloud, BaseURL: cfg.CrowdStrikeBaseURL,
+				IncludeServers: cfg.CrowdStrikeIncludeServers, CollectApps: cfg.CrowdStrikeApps,
+				CollectVulnerabilities: cfg.CrowdStrikeVulnerabilities,
+				FullSyncInterval:       time.Duration(cfg.CrowdStrikeFullSyncHours) * time.Hour,
+			})
+			if err != nil {
+				return nil, err
+			}
+			return c, nil
+		}); err != nil {
+			return nil, err
+		}
+	}
+	if cfg.JamfConfigured() {
+		if err := add("jamf", func() (core.SourceConnector, error) {
+			c, err := jamf.New(jamf.Config{
+				URL: cfg.JamfURL, ClientID: cfg.JamfClientID, ClientSecret: cfg.JamfClientSecret,
+				Username: cfg.JamfUsername, Password: cfg.JamfPassword, PageSize: cfg.JamfPageSize,
+			})
+			if err != nil {
+				return nil, err
+			}
+			return c, nil
+		}); err != nil {
+			return nil, err
+		}
+	}
+	if cfg.IntuneConfigured() {
+		if err := add("intune", func() (core.SourceConnector, error) {
+			c, err := intune.New(intune.Config{
+				TenantID: cfg.IntuneTenantID, ClientID: cfg.IntuneClientID, ClientSecret: cfg.IntuneClientSecret,
+				IncludeApps: cfg.IntuneIncludeApps, AppConcurrency: cfg.IntuneAppConcurrency, KBScriptID: cfg.IntuneKBScriptID,
+				GraphURL: opts.IntuneGraphURL, GraphBetaURL: opts.IntuneGraphBetaURL, LoginURL: opts.IntuneLoginURL,
+			})
+			if err != nil {
+				return nil, err
+			}
+			return c, nil
+		}); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
+}
+
+// fleetDeps are the inputs of newFleet.
+type fleetDeps struct {
+	cfg   *config.Config
+	opts  Options
+	log   *slog.Logger
+	store core.Store
+	ca    pki.CA
+	svcs  *core.Services
+	hook  *lateHook
+}
+
+// newFleet builds the module services and sets them on d.svcs.
+func newFleet(ctx context.Context, d fleetDeps) (*fleet, error) {
+	cfg, log := d.cfg, d.log
+	f := &fleet{log: log, checkInterval: d.opts.FeedCheckInterval, refreshNow: make(chan struct{}, 1)}
+	if f.checkInterval <= 0 {
+		f.checkInterval = DefaultFeedCheckInterval
+	}
+	fs, ok := d.store.(core.FullStore)
+	if !ok {
+		log.Warn("the store does not implement the fleet tables; posture, patching, sources and agents are off")
+		return f, nil
+	}
+	loc, err := cfg.PostureLocation()
+	if err != nil {
+		return nil, fmt.Errorf("posture_timezone: %w", err)
+	}
+
+	// Public vulnerability feeds.
+	fsvc, err := feeds.New(feeds.Config{
+		Enabled: cfg.CVEFeeds, Store: fs, HTTP: d.opts.FeedsHTTPClient, URLs: d.opts.FeedURLs,
+		MSRCMonths: cfg.CVEMSRCMonths, RefreshInterval: time.Duration(cfg.CVERefreshHours) * time.Hour,
+		Log: log.With("component", "feeds"),
+	})
+	switch {
+	case err == nil:
+		if lerr := fsvc.Load(ctx); lerr != nil && !errors.Is(lerr, core.ErrNotImplemented) {
+			log.Warn("feeds: stored state not loaded; feeds start empty", "err", lerr)
+		}
+		f.feeds = fsvc
+	case notReady(log, "vulnerability feeds", err):
+	default:
+		return nil, fmt.Errorf("feeds: %w", err)
+	}
+
+	// Read-only connectors.
+	conns, err := buildConnectors(cfg, d.opts, log.With("component", "connectors"))
+	if err != nil {
+		return nil, err
+	}
+	conns = append(conns, d.opts.ExtraConnectors...)
+	f.connectors = conns
+	ssvc, err := connectors.NewService(connectors.Config{
+		Store: fs, Connectors: conns, Interval: time.Duration(cfg.PostureSyncMinutes) * time.Minute,
+		OnSynced: func(core.SourceKind) { f.invalidatePosture() },
+		Log:      log.With("component", "connectors"),
+	})
+	switch {
+	case err == nil:
+		f.sources = ssvc
+	case notReady(log, "external sources", err):
+	default:
+		return nil, fmt.Errorf("connectors: %w", err)
+	}
+
+	// Posture.
+	pcfg := posture.Config{
+		Store: fs, Audit: d.svcs.Audit, Location: loc, Log: log.With("component", "posture"),
+		Settings: core.PostureSettings{
+			StaleDays: cfg.PostureStaleDays, SyncMinutes: cfg.PostureSyncMinutes,
+			MinMacOS: cfg.PostureMinMacOS, LatestMacOS: cfg.PostureLatestMacOS,
+			MinWindowsBuild: cfg.PostureMinWindowsBuild, LatestWindowsBuild: cfg.PostureLatestWindowsBuild,
+		},
+	}
+	if f.sources != nil {
+		pcfg.Sources = f.sources
+	}
+	if f.feeds != nil {
+		pcfg.Feeds = f.feeds
+	}
+	psvc, err := posture.NewService(pcfg)
+	switch {
+	case err == nil:
+		f.posture = psvc
+	case notReady(log, "posture", err):
+	default:
+		return nil, fmt.Errorf("posture: %w", err)
+	}
+
+	// Patching (needs posture for device data).
+	if f.posture != nil {
+		tsvc, err := patching.NewService(patching.Config{
+			Store: fs, Posture: f.posture, Audit: d.svcs.Audit, Organization: cfg.OrgName,
+			Location: loc, Log: log.With("component", "patching"),
+		})
+		switch {
+		case err == nil:
+			f.patching = tsvc
+		case notReady(log, "patching", err):
+		default:
+			return nil, fmt.Errorf("patching: %w", err)
+		}
+	}
+
+	// Ordinode Agent services.
+	if cfg.AgentAPI {
+		asvc, err := agentapi.NewService(agentapi.ServiceConfig{
+			Store: fs, CA: d.ca, Commands: d.svcs.Commands, Audit: d.svcs.Audit,
+			ServerURL: cfg.ServerURL, Organization: cfg.OrgName, Log: log.With("component", "agent"),
+		})
+		switch {
+		case err == nil:
+			f.agents = asvc
+			if d.hook != nil {
+				d.hook.set(asvc)
+			}
+		case notReady(log, "agent", err):
+		default:
+			return nil, fmt.Errorf("agent service: %w", err)
+		}
+	}
+
+	// Never store typed nil pointers in the service interfaces.
+	if f.feeds != nil {
+		d.svcs.Feeds = f.feeds
+	}
+	if f.sources != nil {
+		d.svcs.Sources = f.sources
+	}
+	if f.posture != nil {
+		d.svcs.Posture = f.posture
+	}
+	if f.patching != nil {
+		d.svcs.Patching = f.patching
+	}
+	if f.agents != nil {
+		d.svcs.Agents, d.svcs.Notifications, d.svcs.AgentDeploy = f.agents, f.agents, f.agents
+	}
+	return f, nil
+}
+
+func (f *fleet) invalidatePosture() {
+	if f != nil && f.posture != nil {
+		f.posture.Invalidate()
+	}
+}
+
+// requestFeedRefresh is api.Config.RefreshFeeds: it wakes the scheduler,
+// which runs a forced refresh within the server lifecycle.
+func (f *fleet) requestFeedRefresh() {
+	select {
+	case f.refreshNow <- struct{}{}:
+	default: // one already pending
+	}
+}
+
+// start runs the background work until stop: the connector scheduler
+// (connectors.Service.Start) and the feeds refresher (due check at start
+// and every checkInterval, forced refreshes on request; each refresh
+// invalidates the posture cache).
+func (f *fleet) start() {
+	ctx, cancel := context.WithCancel(context.Background())
+	f.cancel = cancel
+	if f.sources != nil {
+		f.stopSync = f.sources.Start(ctx)
+	}
+	if f.feeds == nil {
+		return
+	}
+	f.wg.Add(1)
+	go func() {
+		defer f.wg.Done()
+		refresh := func(force bool) {
+			if f.feeds.Refreshing() {
+				return
+			}
+			if err := f.feeds.Refresh(ctx, force); err != nil && ctx.Err() == nil && !errors.Is(err, core.ErrNotImplemented) {
+				f.log.Warn("feeds refresh failed", "err", err)
+			}
+			f.invalidatePosture()
+		}
+		if f.feeds.Due() {
+			refresh(false)
+		}
+		t := time.NewTicker(f.checkInterval)
+		defer t.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-f.refreshNow:
+				refresh(true)
+			case <-t.C:
+				if f.feeds.Due() {
+					refresh(false)
+				}
+			}
+		}
+	}()
+}
+
+// stop cancels the background work and waits for it.
+func (f *fleet) stop() {
+	if f == nil {
+		return
+	}
+	f.stopOnce.Do(func() {
+		if f.cancel != nil {
+			f.cancel()
+		}
+		if f.stopSync != nil {
+			f.stopSync()
+		}
+		f.wg.Wait()
+	})
+}
+
+// agentHandler returns the /agent/v1/ handler: the agent API, or a JSON 501
+// when the agent service is unavailable. nil when the agent API is off.
+func agentHandler(cfg *config.Config, svcs *core.Services, ca pki.CA, certs identity.Extractor, log *slog.Logger) (http.Handler, error) {
+	if !cfg.AgentAPI {
+		return nil, nil
+	}
+	if svcs.Agents != nil {
+		h, err := agentapi.NewHandler(agentapi.HandlerConfig{
+			Agents: svcs.Agents, Notifications: svcs.Notifications, CA: ca,
+			ClientCerts: certs, ClientIP: clientIPFunc(certs), Log: log.With("component", "agent-api"),
+		})
+		if err == nil {
+			return h, nil
+		}
+		if !notReady(log, "agent API handler", err) {
+			return nil, fmt.Errorf("agent api: %w", err)
+		}
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Cache-Control", "no-store")
+		w.WriteHeader(http.StatusNotImplemented)
+		_, _ = w.Write([]byte(`{"error":{"code":"not_implemented","message":"the agent API is not available on this server"}}` + "\n"))
+	}), nil
+}
+
+// agentLinks adapts agentapi's LinkApprover to api.AgentLinkService.
+type agentLinks struct {
+	svc *agentapi.Service
+}
+
+func (l agentLinks) PendingLinks(ctx context.Context) ([]api.PendingAgentLink, error) {
+	in, err := l.svc.PendingLinks(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]api.PendingAgentLink, 0, len(in))
+	for _, p := range in {
+		out = append(out, api.PendingAgentLink{
+			AgentID: p.AgentID, DeviceID: p.DeviceID, CandidateDeviceID: p.CandidateDeviceID,
+			Platform: p.Platform, ClaimedSerial: p.ClaimedSerial, Hostname: p.Hostname, CreatedAt: p.CreatedAt,
+		})
+	}
+	return out, nil
+}
+
+func (l agentLinks) ApproveLink(ctx context.Context, agentID, deviceID string) (*core.Agent, error) {
+	return l.svc.ApproveLink(ctx, agentID, deviceID)
+}
+
+// RejectLink deletes the agent registration of a pending link (its
+// certificate is revoked, its placeholder device removed; audited
+// "agent.deleted"), as agentapi/NOTES.md specifies.
+func (l agentLinks) RejectLink(ctx context.Context, agentID string) error {
+	links, err := l.PendingLinks(ctx)
+	if err != nil {
+		return err
+	}
+	for _, p := range links {
+		if p.AgentID == agentID {
+			return l.svc.Delete(ctx, agentID)
+		}
+	}
+	return fmt.Errorf("agent %s has no pending link: %w", agentID, core.ErrNotFound)
+}
+
+var _ api.AgentLinkService = agentLinks{}

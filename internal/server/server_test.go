@@ -32,6 +32,9 @@ func testConfig(t *testing.T, env map[string]string) *config.Config {
 	if env["MDM_DATA_DIR"] == "" {
 		env["MDM_DATA_DIR"] = t.TempDir()
 	}
+	if env["MDM_CVE_FEEDS"] == "" {
+		env["MDM_CVE_FEEDS"] = "false" // tests never touch the network
+	}
 	cfg, err := config.Load(func(k string) string { return env[k] })
 	if err != nil {
 		t.Fatal(err)

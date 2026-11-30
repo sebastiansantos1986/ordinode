@@ -57,6 +57,18 @@ services:
       # MDM_TRUSTED_PROXIES: 172.16.0.0/12
       # MDM_APNS_CERT: /secrets/push.pem
       # MDM_APNS_KEY: /secrets/push.key
+      # Ordinode Agent API (/agent/v1/, mTLS through the proxy) and posture:
+      # MDM_AGENT_API: "true"
+      # MDM_CVE_FEEDS: "true"                    # Apple SOFA, MSRC, CISA KEV
+      # Read-only connectors; keep secrets in files (mode 0600):
+      # MDM_INTUNE_TENANT_ID: contoso.onmicrosoft.com
+      # MDM_INTUNE_CLIENT_ID: 00000000-0000-0000-0000-000000000000
+      # MDM_INTUNE_CLIENT_SECRET_FILE: /secrets/intune-client-secret
+      # MDM_JAMF_URL: https://example.jamfcloud.com
+      # MDM_JAMF_CLIENT_ID: ordinode-reader
+      # MDM_JAMF_CLIENT_SECRET_FILE: /secrets/jamf-client-secret
+      # MDM_CROWDSTRIKE_CLIENT_ID: 0123456789abcdef
+      # MDM_CROWDSTRIKE_CLIENT_SECRET_FILE: /secrets/crowdstrike-client-secret
     volumes:
       - mdmdata:/data
       # - ./secrets:/secrets:ro

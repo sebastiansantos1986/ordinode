@@ -2381,6 +2381,2818 @@
           }
         }
       }
+    },
+    "/posture": {
+      "get": {
+        "operationId": "getPosture",
+        "summary": "Posture overview",
+        "tags": [
+          "posture"
+        ],
+        "description": "Backed by core.Services.Posture (501 not_implemented when that service is not configured). Viewers may call it.",
+        "responses": {
+          "200": {
+            "description": "Posture overview",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PostureOverview"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "501": {
+            "$ref": "#/components/responses/NotImplemented"
+          }
+        }
+      }
+    },
+    "/posture/sync": {
+      "post": {
+        "operationId": "syncPosture",
+        "summary": "Sync every source now (waits) and recompute posture",
+        "tags": [
+          "posture"
+        ],
+        "description": "Backed by core.Services.Posture+Sources (501 not_implemented when that service is not configured). Admin only (viewers: 403).",
+        "responses": {
+          "200": {
+            "description": "Sync every source now (waits) and recompute posture",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PostureOverview"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "501": {
+            "$ref": "#/components/responses/NotImplemented"
+          }
+        },
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "description": "optional",
+                "properties": {
+                  "full": {
+                    "type": "boolean"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/posture/export.csv": {
+      "get": {
+        "operationId": "exportPostureCSV",
+        "summary": "Posture CSV (attachment posture-YYYY-MM-DD.csv)",
+        "tags": [
+          "posture"
+        ],
+        "description": "Backed by core.Services.Posture (501 not_implemented when that service is not configured). Viewers may call it.",
+        "responses": {
+          "200": {
+            "description": "Posture CSV (attachment posture-YYYY-MM-DD.csv)",
+            "content": {
+              "text/csv": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "501": {
+            "$ref": "#/components/responses/NotImplemented"
+          }
+        }
+      }
+    },
+    "/posture/devices/{id}": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/id"
+        }
+      ],
+      "get": {
+        "operationId": "getPostureDevice",
+        "summary": "One merged device (FleetDevice.ID or Device.ID)",
+        "tags": [
+          "posture"
+        ],
+        "description": "Backed by core.Services.Posture (501 not_implemented when that service is not configured). Viewers may call it.",
+        "responses": {
+          "200": {
+            "description": "One merged device (FleetDevice.ID or Device.ID)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FleetDevice"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "501": {
+            "$ref": "#/components/responses/NotImplemented"
+          }
+        }
+      }
+    },
+    "/posture/vulnerabilities": {
+      "get": {
+        "operationId": "getVulnerabilities",
+        "summary": "Vulnerability report",
+        "tags": [
+          "posture"
+        ],
+        "description": "Backed by core.Services.Posture (501 not_implemented when that service is not configured). Viewers may call it.",
+        "responses": {
+          "200": {
+            "description": "Vulnerability report",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VulnerabilityReport"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "501": {
+            "$ref": "#/components/responses/NotImplemented"
+          }
+        }
+      }
+    },
+    "/posture/query": {
+      "get": {
+        "operationId": "runFleetQuery",
+        "summary": "Run a fleet query (400 with error.position on syntax errors)",
+        "tags": [
+          "posture"
+        ],
+        "description": "Backed by core.Services.Posture (501 not_implemented when that service is not configured). Viewers may call it.",
+        "responses": {
+          "200": {
+            "description": "Run a fleet query (400 with error.position on syntax errors)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/QueryResult"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "501": {
+            "$ref": "#/components/responses/NotImplemented"
+          }
+        },
+        "parameters": [
+          {
+            "name": "q",
+            "in": "query",
+            "required": false,
+            "description": "Query text (e/ f/ r/ syntax)",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "group_by",
+            "in": "query",
+            "required": false,
+            "description": "Field to group by",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "description": "Max rows (default 100, max 1000)",
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        ]
+      }
+    },
+    "/posture/query/parse": {
+      "get": {
+        "operationId": "parseFleetQuery",
+        "summary": "Parse a fleet query (always 200)",
+        "tags": [
+          "posture"
+        ],
+        "description": "Backed by core.Services.Posture (501 not_implemented when that service is not configured). Viewers may call it.",
+        "responses": {
+          "200": {
+            "description": "Parse a fleet query (always 200)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/QueryParse"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "501": {
+            "$ref": "#/components/responses/NotImplemented"
+          }
+        },
+        "parameters": [
+          {
+            "name": "q",
+            "in": "query",
+            "required": false,
+            "description": "Query text",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
+    "/posture/config": {
+      "get": {
+        "operationId": "getPostureConfig",
+        "summary": "Rules, tracked patches and the query field reference",
+        "tags": [
+          "posture"
+        ],
+        "description": "Backed by core.Services.Posture (501 not_implemented when that service is not configured). Viewers may call it.",
+        "responses": {
+          "200": {
+            "description": "Rules, tracked patches and the query field reference",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FleetConfigSummary"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "501": {
+            "$ref": "#/components/responses/NotImplemented"
+          }
+        }
+      }
+    },
+    "/posture/software-rules": {
+      "put": {
+        "operationId": "putSoftwareRules",
+        "summary": "Replace the software/OS rules",
+        "tags": [
+          "posture"
+        ],
+        "description": "Backed by core.Services.Posture (501 not_implemented when that service is not configured). Admin only (viewers: 403).",
+        "responses": {
+          "200": {
+            "description": "Replace the software/OS rules",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "items"
+                  ],
+                  "properties": {
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/SoftwareRule"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "501": {
+            "$ref": "#/components/responses/NotImplemented"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "items"
+                ],
+                "properties": {
+                  "items": {
+                    "type": "array",
+                    "items": {
+                      "$ref": "#/components/schemas/SoftwareRule"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/posture/software-rules/preview": {
+      "post": {
+        "operationId": "previewSoftwareRule",
+        "summary": "Preview one rule",
+        "tags": [
+          "posture"
+        ],
+        "description": "Backed by core.Services.Posture (501 not_implemented when that service is not configured). Admin only (viewers: 403).",
+        "responses": {
+          "200": {
+            "description": "Preview one rule",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RulePreview"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "501": {
+            "$ref": "#/components/responses/NotImplemented"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SoftwareRule"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/posture/tracked-patches": {
+      "put": {
+        "operationId": "putTrackedPatches",
+        "summary": "Replace the tracked Windows KBs",
+        "tags": [
+          "posture"
+        ],
+        "description": "Backed by core.Services.Posture (501 not_implemented when that service is not configured). Admin only (viewers: 403).",
+        "responses": {
+          "200": {
+            "description": "Replace the tracked Windows KBs",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "items"
+                  ],
+                  "properties": {
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/TrackedPatch"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "501": {
+            "$ref": "#/components/responses/NotImplemented"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "items"
+                ],
+                "properties": {
+                  "items": {
+                    "type": "array",
+                    "items": {
+                      "$ref": "#/components/schemas/TrackedPatch"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/posture/dashboards": {
+      "get": {
+        "operationId": "listDashboards",
+        "summary": "List dashboards",
+        "tags": [
+          "posture"
+        ],
+        "description": "Backed by core.Services.Posture (501 not_implemented when that service is not configured). Viewers may call it.",
+        "responses": {
+          "200": {
+            "description": "List dashboards",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "items"
+                  ],
+                  "properties": {
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/DashboardRef"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "501": {
+            "$ref": "#/components/responses/NotImplemented"
+          }
+        }
+      },
+      "post": {
+        "operationId": "createDashboard",
+        "summary": "Create a dashboard (id ignored)",
+        "tags": [
+          "posture"
+        ],
+        "description": "Backed by core.Services.Posture (501 not_implemented when that service is not configured). Admin only (viewers: 403).",
+        "responses": {
+          "201": {
+            "description": "Create a dashboard (id ignored)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Dashboard"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "501": {
+            "$ref": "#/components/responses/NotImplemented"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Dashboard"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/posture/dashboards/{id}": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/id"
+        }
+      ],
+      "get": {
+        "operationId": "getDashboardData",
+        "summary": "Dashboard with widget data",
+        "tags": [
+          "posture"
+        ],
+        "description": "Backed by core.Services.Posture (501 not_implemented when that service is not configured). Viewers may call it.",
+        "responses": {
+          "200": {
+            "description": "Dashboard with widget data",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DashboardData"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "501": {
+            "$ref": "#/components/responses/NotImplemented"
+          }
+        }
+      },
+      "put": {
+        "operationId": "updateDashboard",
+        "summary": "Replace a dashboard",
+        "tags": [
+          "posture"
+        ],
+        "description": "Backed by core.Services.Posture (501 not_implemented when that service is not configured). Admin only (viewers: 403).",
+        "responses": {
+          "200": {
+            "description": "Replace a dashboard",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Dashboard"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "501": {
+            "$ref": "#/components/responses/NotImplemented"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Dashboard"
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "operationId": "deleteDashboard",
+        "summary": "Delete a dashboard",
+        "tags": [
+          "posture"
+        ],
+        "description": "Backed by core.Services.Posture (501 not_implemented when that service is not configured). Admin only (viewers: 403).",
+        "responses": {
+          "204": {
+            "description": "Delete a dashboard"
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "501": {
+            "$ref": "#/components/responses/NotImplemented"
+          }
+        }
+      }
+    },
+    "/sources": {
+      "get": {
+        "operationId": "listSources",
+        "summary": "External sources and public feeds",
+        "tags": [
+          "sources"
+        ],
+        "description": "Backed by core.Services.Sources+Feeds (501 not_implemented when that service is not configured). Viewers may call it.",
+        "responses": {
+          "200": {
+            "description": "External sources and public feeds",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "items",
+                    "feeds"
+                  ],
+                  "properties": {
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/SourceStatus"
+                      }
+                    },
+                    "feeds": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/FeedStatus"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "501": {
+            "$ref": "#/components/responses/NotImplemented"
+          }
+        }
+      }
+    },
+    "/sources/{source}": {
+      "parameters": [
+        {
+          "name": "source",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "enum": [
+              "crowdstrike",
+              "jamf",
+              "intune",
+              "mdm",
+              "agent"
+            ]
+          }
+        }
+      ],
+      "get": {
+        "operationId": "getSource",
+        "summary": "One source with capabilities",
+        "tags": [
+          "sources"
+        ],
+        "description": "Backed by core.Services.Sources (501 not_implemented when that service is not configured). Viewers may call it.",
+        "responses": {
+          "200": {
+            "description": "One source with capabilities",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SourceStatus"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "501": {
+            "$ref": "#/components/responses/NotImplemented"
+          }
+        }
+      }
+    },
+    "/sources/sync": {
+      "post": {
+        "operationId": "syncSources",
+        "summary": "Start a background sync (Sync now)",
+        "tags": [
+          "sources"
+        ],
+        "description": "Backed by core.Services.Sources (501 not_implemented when that service is not configured). Admin only (viewers: 403).",
+        "responses": {
+          "202": {
+            "description": "Start a background sync (Sync now)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "items"
+                  ],
+                  "properties": {
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/SourceStatus"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "501": {
+            "$ref": "#/components/responses/NotImplemented"
+          }
+        },
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SyncRequest"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/feeds/refresh": {
+      "post": {
+        "operationId": "refreshFeeds",
+        "summary": "Start a background refresh of SOFA / MSRC / CISA KEV",
+        "tags": [
+          "sources"
+        ],
+        "description": "Backed by core.Services.Feeds (501 not_implemented when that service is not configured). Admin only (viewers: 403).",
+        "responses": {
+          "202": {
+            "description": "Start a background refresh of SOFA / MSRC / CISA KEV",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "items"
+                  ],
+                  "properties": {
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/FeedStatus"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "501": {
+            "$ref": "#/components/responses/NotImplemented"
+          }
+        },
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/catalog": {
+      "get": {
+        "operationId": "listCatalog",
+        "summary": "Patch catalog",
+        "tags": [
+          "patching"
+        ],
+        "description": "Backed by core.Services.Patching (501 not_implemented when that service is not configured). Viewers may call it.",
+        "responses": {
+          "200": {
+            "description": "Patch catalog",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "items"
+                  ],
+                  "properties": {
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/CatalogEntry"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "501": {
+            "$ref": "#/components/responses/NotImplemented"
+          }
+        }
+      },
+      "post": {
+        "operationId": "saveCatalogEntry",
+        "summary": "Create or update (by identity) an approved version",
+        "tags": [
+          "patching"
+        ],
+        "description": "Backed by core.Services.Patching (501 not_implemented when that service is not configured). Admin only (viewers: 403).",
+        "responses": {
+          "200": {
+            "description": "Create or update (by identity) an approved version",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CatalogEntry"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "501": {
+            "$ref": "#/components/responses/NotImplemented"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CatalogInput"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/catalog/{id}": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/id"
+        }
+      ],
+      "delete": {
+        "operationId": "deleteCatalogEntry",
+        "summary": "Delete a catalog entry",
+        "tags": [
+          "patching"
+        ],
+        "description": "Backed by core.Services.Patching (501 not_implemented when that service is not configured). Admin only (viewers: 403).",
+        "responses": {
+          "204": {
+            "description": "Delete a catalog entry"
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "501": {
+            "$ref": "#/components/responses/NotImplemented"
+          }
+        }
+      }
+    },
+    "/findings": {
+      "get": {
+        "operationId": "listFindings",
+        "summary": "Findings (installed apps vs catalog)",
+        "tags": [
+          "patching"
+        ],
+        "description": "Backed by core.Services.Patching (501 not_implemented when that service is not configured). Viewers may call it.",
+        "responses": {
+          "200": {
+            "description": "Findings (installed apps vs catalog)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "items",
+                    "next_offset"
+                  ],
+                  "properties": {
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/Finding"
+                      }
+                    },
+                    "next_offset": {
+                      "type": [
+                        "integer",
+                        "null"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "501": {
+            "$ref": "#/components/responses/NotImplemented"
+          }
+        },
+        "parameters": [
+          {
+            "name": "platform",
+            "in": "query",
+            "required": false,
+            "description": "macos | windows",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "severity",
+            "in": "query",
+            "required": false,
+            "description": "critical | high | medium | low",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "status",
+            "in": "query",
+            "required": false,
+            "description": "outdated | compliant | unmanaged",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "device_id",
+            "in": "query",
+            "required": false,
+            "description": "FleetDevice.ID or Device.ID",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "catalog_id",
+            "in": "query",
+            "required": false,
+            "description": "Catalog entry",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/limit"
+          },
+          {
+            "$ref": "#/components/parameters/offset"
+          }
+        ]
+      }
+    },
+    "/devices/{id}/patches": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/id"
+        }
+      ],
+      "get": {
+        "operationId": "getDevicePatches",
+        "summary": "Patch report of a device",
+        "tags": [
+          "patching"
+        ],
+        "description": "Backed by core.Services.Patching (501 not_implemented when that service is not configured). Viewers may call it.",
+        "responses": {
+          "200": {
+            "description": "Patch report of a device",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DevicePatchReport"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "501": {
+            "$ref": "#/components/responses/NotImplemented"
+          }
+        }
+      }
+    },
+    "/remediations": {
+      "get": {
+        "operationId": "listRemediations",
+        "summary": "Remediation drafts (simulation only)",
+        "tags": [
+          "patching"
+        ],
+        "description": "Backed by core.Services.Patching (501 not_implemented when that service is not configured). Viewers may call it.",
+        "responses": {
+          "200": {
+            "description": "Remediation drafts (simulation only)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "items",
+                    "next_offset"
+                  ],
+                  "properties": {
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/Remediation"
+                      }
+                    },
+                    "next_offset": {
+                      "type": [
+                        "integer",
+                        "null"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "501": {
+            "$ref": "#/components/responses/NotImplemented"
+          }
+        },
+        "parameters": [
+          {
+            "name": "device_id",
+            "in": "query",
+            "required": false,
+            "description": "Device",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/limit"
+          },
+          {
+            "$ref": "#/components/parameters/offset"
+          }
+        ]
+      },
+      "post": {
+        "operationId": "createRemediation",
+        "summary": "Draft a remediation (simulation only, nothing runs)",
+        "tags": [
+          "patching"
+        ],
+        "description": "Backed by core.Services.Patching (501 not_implemented when that service is not configured). Admin only (viewers: 403).",
+        "responses": {
+          "201": {
+            "description": "Draft a remediation (simulation only, nothing runs)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Remediation"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "501": {
+            "$ref": "#/components/responses/NotImplemented"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateRemediationRequest"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/update-plans": {
+      "get": {
+        "operationId": "listUpdatePlans",
+        "summary": "Update plans with progress",
+        "tags": [
+          "patching"
+        ],
+        "description": "Backed by core.Services.Patching (501 not_implemented when that service is not configured). Viewers may call it.",
+        "responses": {
+          "200": {
+            "description": "Update plans with progress",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UpdatePlansData"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "501": {
+            "$ref": "#/components/responses/NotImplemented"
+          }
+        }
+      },
+      "post": {
+        "operationId": "createUpdatePlan",
+        "summary": "Create an update plan (id ignored)",
+        "tags": [
+          "patching"
+        ],
+        "description": "Backed by core.Services.Patching (501 not_implemented when that service is not configured). Admin only (viewers: 403).",
+        "responses": {
+          "201": {
+            "description": "Create an update plan (id ignored)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UpdatePlan"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "501": {
+            "$ref": "#/components/responses/NotImplemented"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdatePlan"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/update-plans/preview": {
+      "post": {
+        "operationId": "previewUpdatePlan",
+        "summary": "Preview an update plan",
+        "tags": [
+          "patching"
+        ],
+        "description": "Backed by core.Services.Patching (501 not_implemented when that service is not configured). Admin only (viewers: 403).",
+        "responses": {
+          "200": {
+            "description": "Preview an update plan",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UpdatePlanProgress"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "501": {
+            "$ref": "#/components/responses/NotImplemented"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdatePlan"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/update-plans/{id}": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/id"
+        }
+      ],
+      "get": {
+        "operationId": "getUpdatePlan",
+        "summary": "One update plan with progress",
+        "tags": [
+          "patching"
+        ],
+        "description": "Backed by core.Services.Patching (501 not_implemented when that service is not configured). Viewers may call it.",
+        "responses": {
+          "200": {
+            "description": "One update plan with progress",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UpdatePlanProgress"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "501": {
+            "$ref": "#/components/responses/NotImplemented"
+          }
+        },
+        "parameters": [
+          {
+            "name": "members",
+            "in": "query",
+            "required": false,
+            "description": "1 to include ring members",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "0",
+                "1"
+              ]
+            }
+          }
+        ]
+      },
+      "put": {
+        "operationId": "updateUpdatePlan",
+        "summary": "Replace an update plan",
+        "tags": [
+          "patching"
+        ],
+        "description": "Backed by core.Services.Patching (501 not_implemented when that service is not configured). Admin only (viewers: 403).",
+        "responses": {
+          "200": {
+            "description": "Replace an update plan",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UpdatePlan"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "501": {
+            "$ref": "#/components/responses/NotImplemented"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdatePlan"
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "operationId": "deleteUpdatePlan",
+        "summary": "Delete an update plan",
+        "tags": [
+          "patching"
+        ],
+        "description": "Backed by core.Services.Patching (501 not_implemented when that service is not configured). Admin only (viewers: 403).",
+        "responses": {
+          "204": {
+            "description": "Delete an update plan"
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "501": {
+            "$ref": "#/components/responses/NotImplemented"
+          }
+        }
+      }
+    },
+    "/update-plans/{id}/devices.csv": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/id"
+        }
+      ],
+      "get": {
+        "operationId": "getUpdatePlanDevicesCSV",
+        "summary": "Members of every ring (CSV attachment)",
+        "tags": [
+          "patching"
+        ],
+        "description": "Backed by core.Services.Patching (501 not_implemented when that service is not configured). Viewers may call it.",
+        "responses": {
+          "200": {
+            "description": "Members of every ring (CSV attachment)",
+            "content": {
+              "text/csv": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "501": {
+            "$ref": "#/components/responses/NotImplemented"
+          }
+        }
+      }
+    },
+    "/reports/evidence": {
+      "get": {
+        "operationId": "getEvidenceReport",
+        "summary": "Evidence report (JSON or CSV attachment)",
+        "tags": [
+          "reports"
+        ],
+        "description": "Backed by core.Services.Patching (501 not_implemented when that service is not configured). Viewers may call it.",
+        "responses": {
+          "200": {
+            "description": "Evidence report (JSON or CSV attachment)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EvidenceReport"
+                }
+              },
+              "text/csv": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "501": {
+            "$ref": "#/components/responses/NotImplemented"
+          }
+        },
+        "parameters": [
+          {
+            "name": "kind",
+            "in": "query",
+            "required": false,
+            "description": "posture (default) | update_plan",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "posture",
+                "update_plan"
+              ]
+            }
+          },
+          {
+            "name": "plan_id",
+            "in": "query",
+            "required": false,
+            "description": "Required with kind=update_plan",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "format",
+            "in": "query",
+            "required": false,
+            "description": "json (default) | csv",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "json",
+                "csv"
+              ]
+            }
+          }
+        ]
+      }
+    },
+    "/agents": {
+      "get": {
+        "operationId": "listAgents",
+        "summary": "Ordinode agents",
+        "tags": [
+          "agents"
+        ],
+        "description": "Backed by core.Services.Agents (501 not_implemented when that service is not configured). Viewers may call it.",
+        "responses": {
+          "200": {
+            "description": "Ordinode agents",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "items",
+                    "next_offset"
+                  ],
+                  "properties": {
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/Agent"
+                      }
+                    },
+                    "next_offset": {
+                      "type": [
+                        "integer",
+                        "null"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "501": {
+            "$ref": "#/components/responses/NotImplemented"
+          }
+        },
+        "parameters": [
+          {
+            "name": "platform",
+            "in": "query",
+            "required": false,
+            "description": "macos | windows",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "status",
+            "in": "query",
+            "required": false,
+            "description": "active | revoked",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "device_id",
+            "in": "query",
+            "required": false,
+            "description": "Device",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "search",
+            "in": "query",
+            "required": false,
+            "description": "Hostname, serial or ID substring",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/limit"
+          },
+          {
+            "$ref": "#/components/parameters/offset"
+          }
+        ]
+      }
+    },
+    "/agents/{id}": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/id"
+        }
+      ],
+      "get": {
+        "operationId": "getAgent",
+        "summary": "One agent",
+        "tags": [
+          "agents"
+        ],
+        "description": "Backed by core.Services.Agents (501 not_implemented when that service is not configured). Viewers may call it.",
+        "responses": {
+          "200": {
+            "description": "One agent",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Agent"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "501": {
+            "$ref": "#/components/responses/NotImplemented"
+          }
+        }
+      },
+      "delete": {
+        "operationId": "deleteAgent",
+        "summary": "Revoke and delete an agent",
+        "tags": [
+          "agents"
+        ],
+        "description": "Backed by core.Services.Agents (501 not_implemented when that service is not configured). Admin only (viewers: 403).",
+        "responses": {
+          "204": {
+            "description": "Revoke and delete an agent"
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "501": {
+            "$ref": "#/components/responses/NotImplemented"
+          }
+        }
+      }
+    },
+    "/agents/{id}/revoke": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/id"
+        }
+      ],
+      "post": {
+        "operationId": "revokeAgent",
+        "summary": "Revoke an agent (its certificate is revoked)",
+        "tags": [
+          "agents"
+        ],
+        "description": "Backed by core.Services.Agents (501 not_implemented when that service is not configured). Admin only (viewers: 403).",
+        "responses": {
+          "204": {
+            "description": "Revoke an agent (its certificate is revoked)"
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "501": {
+            "$ref": "#/components/responses/NotImplemented"
+          }
+        },
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/devices/{id}/agent": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/id"
+        }
+      ],
+      "get": {
+        "operationId": "getDeviceAgent",
+        "summary": "Active agent of a device (404 if none)",
+        "tags": [
+          "agents"
+        ],
+        "description": "Backed by core.Services.Agents (501 not_implemented when that service is not configured). Viewers may call it.",
+        "responses": {
+          "200": {
+            "description": "Active agent of a device (404 if none)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Agent"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "501": {
+            "$ref": "#/components/responses/NotImplemented"
+          }
+        }
+      }
+    },
+    "/agent-tokens": {
+      "get": {
+        "operationId": "listAgentTokens",
+        "summary": "Agent enrollment tokens",
+        "tags": [
+          "agents"
+        ],
+        "description": "Backed by core.Services.Agents (501 not_implemented when that service is not configured). Viewers may call it.",
+        "responses": {
+          "200": {
+            "description": "Agent enrollment tokens",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "items",
+                    "next_offset"
+                  ],
+                  "properties": {
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/AgentEnrollmentToken"
+                      }
+                    },
+                    "next_offset": {
+                      "type": [
+                        "integer",
+                        "null"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "501": {
+            "$ref": "#/components/responses/NotImplemented"
+          }
+        },
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/limit"
+          },
+          {
+            "$ref": "#/components/parameters/offset"
+          }
+        ]
+      },
+      "post": {
+        "operationId": "createAgentToken",
+        "summary": "Create an agent enrollment token (secret and install commands shown once)",
+        "tags": [
+          "agents"
+        ],
+        "description": "Backed by core.Services.Agents (501 not_implemented when that service is not configured). Admin only (viewers: 403).",
+        "responses": {
+          "201": {
+            "description": "Create an agent enrollment token (secret and install commands shown once)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentTokenCreated"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "501": {
+            "$ref": "#/components/responses/NotImplemented"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateAgentTokenRequest"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/agent-tokens/{id}": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/id"
+        }
+      ],
+      "delete": {
+        "operationId": "revokeAgentToken",
+        "summary": "Revoke an agent enrollment token",
+        "tags": [
+          "agents"
+        ],
+        "description": "Backed by core.Services.Agents (501 not_implemented when that service is not configured). Admin only (viewers: 403).",
+        "responses": {
+          "204": {
+            "description": "Revoke an agent enrollment token"
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "501": {
+            "$ref": "#/components/responses/NotImplemented"
+          }
+        }
+      }
+    },
+    "/agent-policy": {
+      "get": {
+        "operationId": "getAgentPolicy",
+        "summary": "Agent policy",
+        "tags": [
+          "agents"
+        ],
+        "description": "Backed by core.Services.Agents (501 not_implemented when that service is not configured). Viewers may call it.",
+        "responses": {
+          "200": {
+            "description": "Agent policy",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentPolicy"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "501": {
+            "$ref": "#/components/responses/NotImplemented"
+          }
+        }
+      },
+      "put": {
+        "operationId": "putAgentPolicy",
+        "summary": "Save the agent policy",
+        "tags": [
+          "agents"
+        ],
+        "description": "Backed by core.Services.Agents (501 not_implemented when that service is not configured). Admin only (viewers: 403).",
+        "responses": {
+          "200": {
+            "description": "Save the agent policy",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentPolicy"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "501": {
+            "$ref": "#/components/responses/NotImplemented"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AgentPolicy"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/agent-deployment": {
+      "get": {
+        "operationId": "getAgentDeployment",
+        "summary": "MDM agent deployment settings",
+        "tags": [
+          "agents"
+        ],
+        "description": "Backed by core.Services.AgentDeploy (501 not_implemented when that service is not configured). Viewers may call it.",
+        "responses": {
+          "200": {
+            "description": "MDM agent deployment settings",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentDeploymentSettings"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "501": {
+            "$ref": "#/components/responses/NotImplemented"
+          }
+        }
+      },
+      "put": {
+        "operationId": "putAgentDeployment",
+        "summary": "Save the MDM agent deployment settings",
+        "tags": [
+          "agents"
+        ],
+        "description": "Backed by core.Services.AgentDeploy (501 not_implemented when that service is not configured). Admin only (viewers: 403).",
+        "responses": {
+          "200": {
+            "description": "Save the MDM agent deployment settings",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentDeploymentSettings"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "501": {
+            "$ref": "#/components/responses/NotImplemented"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AgentDeploymentSettings"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/devices/{id}/actions/install-agent": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/id"
+        }
+      ],
+      "post": {
+        "operationId": "installAgent",
+        "summary": "Install the agent through MDM (device-bound single-use token)",
+        "tags": [
+          "agents"
+        ],
+        "description": "Backed by core.Services.AgentDeploy (501 not_implemented when that service is not configured). Admin only (viewers: 403).",
+        "responses": {
+          "201": {
+            "description": "Install the agent through MDM (device-bound single-use token)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "items"
+                  ],
+                  "properties": {
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/Command"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "501": {
+            "$ref": "#/components/responses/NotImplemented"
+          }
+        },
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/notifications": {
+      "get": {
+        "operationId": "listNotifications",
+        "summary": "End-user notifications (simulation)",
+        "tags": [
+          "notifications"
+        ],
+        "description": "Backed by core.Services.Notifications (501 not_implemented when that service is not configured). Viewers may call it.",
+        "responses": {
+          "200": {
+            "description": "End-user notifications (simulation)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "items",
+                    "next_offset"
+                  ],
+                  "properties": {
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/AgentNotification"
+                      }
+                    },
+                    "next_offset": {
+                      "type": [
+                        "integer",
+                        "null"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "501": {
+            "$ref": "#/components/responses/NotImplemented"
+          }
+        },
+        "parameters": [
+          {
+            "name": "device_id",
+            "in": "query",
+            "required": false,
+            "description": "Device",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "status",
+            "in": "query",
+            "required": false,
+            "description": "queued | delivered | acknowledged; repeatable or comma-separated",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/limit"
+          },
+          {
+            "$ref": "#/components/parameters/offset"
+          }
+        ]
+      },
+      "post": {
+        "operationId": "createNotification",
+        "summary": "Queue an end-user notification (simulation)",
+        "tags": [
+          "notifications"
+        ],
+        "description": "Backed by core.Services.Notifications (501 not_implemented when that service is not configured). Admin only (viewers: 403).",
+        "responses": {
+          "201": {
+            "description": "Queue an end-user notification (simulation)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentNotification"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "501": {
+            "$ref": "#/components/responses/NotImplemented"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateNotificationRequest"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/notification-settings": {
+      "get": {
+        "operationId": "getNotificationSettings",
+        "summary": "Notification appearance",
+        "tags": [
+          "notifications"
+        ],
+        "description": "Backed by core.Services.Notifications (501 not_implemented when that service is not configured). Viewers may call it.",
+        "responses": {
+          "200": {
+            "description": "Notification appearance",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NotificationSettings"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "501": {
+            "$ref": "#/components/responses/NotImplemented"
+          }
+        }
+      },
+      "put": {
+        "operationId": "putNotificationSettings",
+        "summary": "Save the notification appearance",
+        "tags": [
+          "notifications"
+        ],
+        "description": "Backed by core.Services.Notifications (501 not_implemented when that service is not configured). Admin only (viewers: 403).",
+        "responses": {
+          "200": {
+            "description": "Save the notification appearance",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NotificationSettings"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "501": {
+            "$ref": "#/components/responses/NotImplemented"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NotificationSettings"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/notification-actions": {
+      "get": {
+        "operationId": "listNotificationActions",
+        "summary": "User actions on notifications (evidence)",
+        "tags": [
+          "notifications"
+        ],
+        "description": "Backed by core.Services.Notifications (501 not_implemented when that service is not configured). Viewers may call it.",
+        "responses": {
+          "200": {
+            "description": "User actions on notifications (evidence)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "items",
+                    "next_offset"
+                  ],
+                  "properties": {
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/NotificationAction"
+                      }
+                    },
+                    "next_offset": {
+                      "type": [
+                        "integer",
+                        "null"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "501": {
+            "$ref": "#/components/responses/NotImplemented"
+          }
+        },
+        "parameters": [
+          {
+            "name": "device_id",
+            "in": "query",
+            "required": false,
+            "description": "Device",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "notification_id",
+            "in": "query",
+            "required": false,
+            "description": "Notification",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/limit"
+          },
+          {
+            "$ref": "#/components/parameters/offset"
+          }
+        ]
+      }
+    },
+    "/agents/{id}/link": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/id"
+        }
+      ],
+      "post": {
+        "operationId": "linkAgent",
+        "summary": "Approve linking an agent to an existing device",
+        "tags": [
+          "agents"
+        ],
+        "description": "Admin only (viewers: 403). An agent with a pending link is linked through the agent service (device_id optional: empty = the candidate device; audited agent.link_approved); any other agent is moved by core to device_id (same platform; audited agent.linked).",
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [],
+                "properties": {
+                  "device_id": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Linked agent",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Agent"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "501": {
+            "$ref": "#/components/responses/NotImplemented"
+          }
+        }
+      }
+    },
+    "/agents/pending-links": {
+      "get": {
+        "operationId": "listPendingAgentLinks",
+        "summary": "Agents waiting for a link decision",
+        "tags": [
+          "agents"
+        ],
+        "description": "Admins only (viewers: 403).",
+        "responses": {
+          "200": {
+            "description": "Pending links",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "items"
+                  ],
+                  "properties": {
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/PendingAgentLink"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "501": {
+            "$ref": "#/components/responses/NotImplemented"
+          }
+        }
+      }
+    },
+    "/agents/{id}/pending-link": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/id"
+        }
+      ],
+      "delete": {
+        "operationId": "rejectPendingAgentLink",
+        "summary": "Reject a pending link (the agent registration is revoked and deleted)",
+        "tags": [
+          "agents"
+        ],
+        "responses": {
+          "204": {
+            "description": "Rejected"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "501": {
+            "$ref": "#/components/responses/NotImplemented"
+          }
+        }
+      }
     }
   },
   "components": {
@@ -2573,7 +5385,8 @@
           "pending",
           "enrolled",
           "unenrolling",
-          "unenrolled"
+          "unenrolled",
+          "unmanaged"
         ],
         "description": "unenrolling: an admin unenroll asked the device to remove management (Unenroll command queued) and the server is waiting for the device to confirm; the device then becomes unenrolled."
       },
@@ -2601,7 +5414,9 @@
           "InstalledApplicationList",
           "ProfileList",
           "WindowsRaw",
-          "Unenroll"
+          "Unenroll",
+          "InstallAgent",
+          "InstallAgentConfig"
         ]
       },
       "Error": {
@@ -2627,6 +5442,10 @@
               },
               "message": {
                 "type": "string"
+              },
+              "position": {
+                "type": "integer",
+                "description": "0-based character position of a fleet query syntax error"
               }
             },
             "required": [
@@ -3541,6 +6360,210 @@
           },
           "can_manage_users": {
             "type": "boolean"
+          }
+        }
+      },
+      "PostureOverview": {
+        "type": "object",
+        "description": "core.PostureOverview: score, trend, sources, top risks, OS and app aggregates"
+      },
+      "FleetDevice": {
+        "type": "object",
+        "description": "core.FleetDevice: one device merged from MDM, agent and external sources, with posture issues and redacted raw records"
+      },
+      "VulnerabilityReport": {
+        "type": "object",
+        "description": "core.VulnerabilityReport"
+      },
+      "QueryResult": {
+        "type": "object",
+        "description": "core.QueryResult"
+      },
+      "QueryParse": {
+        "type": "object",
+        "description": "core.QueryParse (ok, clauses, description, error, position)"
+      },
+      "FleetConfigSummary": {
+        "type": "object",
+        "description": "core.FleetConfigSummary (software rules, tracked patches, field reference)"
+      },
+      "SoftwareRule": {
+        "type": "object",
+        "description": "core.SoftwareRule"
+      },
+      "RulePreview": {
+        "type": "object",
+        "description": "core.RulePreview"
+      },
+      "TrackedPatch": {
+        "type": "object",
+        "description": "core.TrackedPatch"
+      },
+      "Dashboard": {
+        "type": "object",
+        "description": "core.Dashboard"
+      },
+      "DashboardRef": {
+        "type": "object",
+        "description": "core.DashboardRef"
+      },
+      "DashboardData": {
+        "type": "object",
+        "description": "core.DashboardData"
+      },
+      "SourceStatus": {
+        "type": "object",
+        "description": "core.SourceStatus (credentials are never returned; only configured true/false)"
+      },
+      "FeedStatus": {
+        "type": "object",
+        "description": "core.FeedStatus"
+      },
+      "CatalogEntry": {
+        "type": "object",
+        "description": "core.CatalogEntry"
+      },
+      "CatalogInput": {
+        "type": "object",
+        "description": "core.CatalogInput"
+      },
+      "Finding": {
+        "type": "object",
+        "description": "core.Finding"
+      },
+      "DevicePatchReport": {
+        "type": "object",
+        "description": "core.DevicePatchReport"
+      },
+      "Remediation": {
+        "type": "object",
+        "description": "core.Remediation (execution_mode simulation; nothing is executed)"
+      },
+      "CreateRemediationRequest": {
+        "type": "object",
+        "description": "core.CreateRemediationRequest"
+      },
+      "UpdatePlan": {
+        "type": "object",
+        "description": "core.UpdatePlan"
+      },
+      "UpdatePlanProgress": {
+        "type": "object",
+        "description": "core.UpdatePlanProgress"
+      },
+      "UpdatePlansData": {
+        "type": "object",
+        "description": "core.UpdatePlansData"
+      },
+      "EvidenceReport": {
+        "type": "object",
+        "description": "core.EvidenceReport"
+      },
+      "Agent": {
+        "type": "object",
+        "description": "core.Agent"
+      },
+      "AgentEnrollmentToken": {
+        "type": "object",
+        "description": "core.AgentEnrollmentToken (the secret is never returned after creation)"
+      },
+      "CreateAgentTokenRequest": {
+        "type": "object",
+        "description": "core.CreateAgentTokenRequest"
+      },
+      "AgentPolicy": {
+        "type": "object",
+        "description": "core.AgentPolicy"
+      },
+      "AgentDeploymentSettings": {
+        "type": "object",
+        "description": "core.AgentDeploymentSettings"
+      },
+      "AgentNotification": {
+        "type": "object",
+        "description": "core.AgentNotification"
+      },
+      "CreateNotificationRequest": {
+        "type": "object",
+        "description": "core.CreateNotificationRequest"
+      },
+      "NotificationSettings": {
+        "type": "object",
+        "description": "core.NotificationSettings"
+      },
+      "NotificationAction": {
+        "type": "object",
+        "description": "core.NotificationAction"
+      },
+      "SyncRequest": {
+        "type": "object",
+        "description": "core.SyncRequest (wait is ignored by POST /sources/sync)",
+        "properties": {
+          "source": {
+            "type": "string",
+            "enum": [
+              "",
+              "crowdstrike",
+              "jamf",
+              "intune"
+            ]
+          },
+          "full": {
+            "type": "boolean"
+          },
+          "wait": {
+            "type": "boolean"
+          }
+        }
+      },
+      "AgentTokenCreated": {
+        "type": "object",
+        "description": "POST /agent-tokens response; the secret is shown only here",
+        "properties": {
+          "token": {
+            "$ref": "#/components/schemas/AgentEnrollmentToken"
+          },
+          "secret": {
+            "type": "string"
+          },
+          "windows_command": {
+            "type": "string"
+          },
+          "macos_command": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "token",
+          "secret",
+          "windows_command",
+          "macos_command"
+        ]
+      },
+      "PendingAgentLink": {
+        "type": "object",
+        "description": "An agent that claimed the serial of an existing device without a device-bound token",
+        "properties": {
+          "agent_id": {
+            "type": "string"
+          },
+          "device_id": {
+            "type": "string"
+          },
+          "candidate_device_id": {
+            "type": "string"
+          },
+          "platform": {
+            "type": "string"
+          },
+          "claimed_serial": {
+            "type": "string"
+          },
+          "hostname": {
+            "type": "string"
+          },
+          "created_at": {
+            "type": "string"
           }
         }
       }

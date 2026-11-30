@@ -20,6 +20,7 @@ import (
 	"github.com/sebastiansantos1986/ordinode/internal/apple/mdmserver"
 	"github.com/sebastiansantos1986/ordinode/internal/config"
 	"github.com/sebastiansantos1986/ordinode/internal/core"
+	"github.com/sebastiansantos1986/ordinode/internal/feeds"
 	"github.com/sebastiansantos1986/ordinode/internal/pki"
 	"github.com/sebastiansantos1986/ordinode/internal/store/memory"
 	"github.com/sebastiansantos1986/ordinode/internal/store/postgres"
@@ -43,6 +44,22 @@ type Options struct {
 	// PasswordIterations overrides the PBKDF2 cost of new console-user
 	// password hashes (0 -> core.PasswordIterations). Tests only.
 	PasswordIterations int
+
+	// FeedCheckInterval is how often the scheduler checks whether the
+	// public feeds are due (0 -> DefaultFeedCheckInterval).
+	FeedCheckInterval time.Duration
+	// FeedURLs / FeedsHTTPClient override the public feed endpoints (tests;
+	// zero -> production URLs, default client).
+	FeedURLs        feeds.URLs
+	FeedsHTTPClient *http.Client
+	// IntuneGraphURL / IntuneGraphBetaURL / IntuneLoginURL override the
+	// Microsoft endpoints of the Intune connector (tests only).
+	IntuneGraphURL, IntuneGraphBetaURL, IntuneLoginURL string
+	// ExtraConnectors are added to the configured connectors (tests).
+	ExtraConnectors []core.SourceConnector
+	// NoBackground disables the connector scheduler and the feeds
+	// refresher (tests that drive syncs explicitly).
+	NoBackground bool
 }
 
 // DefaultSweepInterval is the Services.Sweep period.
@@ -58,6 +75,7 @@ type Server struct {
 	Topic     string // APNs topic ("" = push not configured)
 
 	stopSweep func() // stops the background sweeper and waits for it
+	fleet     *fleet // PatchOps-merge services and their scheduler
 }
 
 // Close stops the background sweeper and releases the store.
@@ -69,6 +87,7 @@ func (s *Server) Close() error {
 		s.stopSweep()
 		s.stopSweep = nil
 	}
+	s.fleet.stop()
 	if s.Store == nil {
 		return nil
 	}
@@ -106,6 +125,7 @@ func New(ctx context.Context, cfg *config.Config, opts Options) (*Server, error)
 		return nil, err
 	}
 
+	hook := &lateHook{} // agent auto-install; set once the agent service exists
 	svcs, err := core.NewServices(core.Deps{
 		Store: store,
 		Log:   log,
@@ -118,9 +138,15 @@ func New(ctx context.Context, cfg *config.Config, opts Options) (*Server, error)
 		// mdmserver (handler.go passes the same identifier).
 		AppleEnrollmentProfileIdentifier: mdmserver.DefaultProfileIdentifier,
 		PasswordIterations:               opts.PasswordIterations,
+		EnrollmentHooks:                  []core.EnrollmentHook{hook},
 	})
 	if err != nil {
 		return nil, fmt.Errorf("services: %w", err)
+	}
+
+	fl, err := newFleet(ctx, fleetDeps{cfg: cfg, opts: opts, log: log, store: store, ca: ca, svcs: svcs, hook: hook})
+	if err != nil {
+		return nil, err
 	}
 
 	signer, err := loadProfileSigner(cfg)
@@ -130,7 +156,7 @@ func New(ctx context.Context, cfg *config.Config, opts Options) (*Server, error)
 
 	handler, err := buildHandler(app{
 		cfg: cfg, log: log, store: store, ca: ca, svcs: svcs,
-		topic: topic, signer: signer, version: opts.Version,
+		topic: topic, signer: signer, version: opts.Version, fleet: fl,
 	})
 	if err != nil {
 		return nil, err
@@ -141,7 +167,10 @@ func New(ctx context.Context, cfg *config.Config, opts Options) (*Server, error)
 		return nil, err
 	}
 	ok = true
-	srv := &Server{Handler: handler, TLSConfig: tlsCfg, Store: store, CA: ca, Services: svcs, Topic: topic}
+	srv := &Server{Handler: handler, TLSConfig: tlsCfg, Store: store, CA: ca, Services: svcs, Topic: topic, fleet: fl}
+	if !opts.NoBackground {
+		fl.start()
+	}
 	if opts.SweepInterval >= 0 {
 		interval := opts.SweepInterval
 		if interval == 0 {

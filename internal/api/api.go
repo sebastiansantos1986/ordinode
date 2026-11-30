@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"crypto/sha256"
 	"errors"
 	"fmt"
@@ -9,6 +10,7 @@ import (
 	"net/url"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/sebastiansantos1986/ordinode/internal/core"
 )
@@ -32,6 +34,45 @@ type Config struct {
 	// LoginRateLimit is the number of sign-in attempts allowed per minute
 	// per client IP (0 -> DefaultLoginRateLimit).
 	LoginRateLimit int
+
+	// RefreshFeeds, if set, asks the server's background scheduler to
+	// refresh the public vulnerability feeds now (POST /feeds/refresh).
+	// nil -> the API runs Services.Feeds.Refresh in its own goroutine.
+	RefreshFeeds func()
+
+	// AgentLinks, if set, serves the pending agent-to-device links of the
+	// agent service (serial-spoofing protection): GET agents/pending-links,
+	// approval through POST agents/{id}/link and DELETE
+	// agents/{id}/pending-link. internal/server adapts agentapi's
+	// LinkApprover (the API may only import core).
+	AgentLinks AgentLinkService
+}
+
+// PendingAgentLink is an agent that claimed the serial number of an
+// existing device without a device-bound token and waits for an admin
+// decision (mirrors agentapi.PendingLink).
+type PendingAgentLink struct {
+	AgentID string `json:"agent_id"`
+	// DeviceID is the placeholder (agent-only) device the agent reports to
+	// meanwhile; CandidateDeviceID the existing device with that serial.
+	DeviceID          string        `json:"device_id"`
+	CandidateDeviceID string        `json:"candidate_device_id"`
+	Platform          core.Platform `json:"platform"`
+	ClaimedSerial     string        `json:"claimed_serial"`
+	Hostname          string        `json:"hostname"`
+	CreatedAt         time.Time     `json:"created_at"`
+}
+
+// AgentLinkService is the admin side of pending agent links.
+type AgentLinkService interface {
+	PendingLinks(ctx context.Context) ([]PendingAgentLink, error)
+	// ApproveLink links a pending agent to deviceID ("" = the candidate);
+	// ErrNotFound when the agent has no pending link. Audited by the agent
+	// service ("agent.link_approved").
+	ApproveLink(ctx context.Context, agentID, deviceID string) (*core.Agent, error)
+	// RejectLink refuses a pending link (the agent registration is revoked
+	// and deleted; audited). ErrNotFound when the agent has no pending link.
+	RejectLink(ctx context.Context, agentID string) error
 }
 
 // Info describes the server for the UI.
@@ -286,6 +327,8 @@ func (a *API) routes() {
 	a.handle(p+"users/{id}/password", route{post: a.adminOnly(a.resetUserPassword)})
 
 	a.handle(p+"audit", route{get: a.listAudit})
+
+	a.fleetRoutes() // handlers_fleet.go
 
 	// Everything else below the prefix.
 	a.mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {

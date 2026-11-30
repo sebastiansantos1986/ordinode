@@ -23,6 +23,16 @@
 	request_header -X-SSL-Client-Cert
 	request_header -X-MDM-Proxy-Secret
 
+	# Ordinode Agent API (/agent/v1/*): agents present their agent-identity
+	# client certificate at the TLS handshake ("mode request" above, so
+	# POST /agent/v1/enroll still works without one) and it is forwarded in
+	# the same header; Ordinode verifies it against its CA and the agent
+	# template. Agent bodies are limited to 8 MiB.
+	@agent path /agent/v1/*
+	request_body @agent {
+		max_size 8MB
+	}
+
 	reverse_proxy mdm:8080 {
 		# Overwrite (not append) both headers on every proxied request; the
 		# certificate placeholder is empty when no certificate was sent.

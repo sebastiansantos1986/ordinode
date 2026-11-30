@@ -133,3 +133,77 @@ Required by the changes above:
 * Client IP: `Config.ClientIP` (internal/server passes one that uses the
   last `X-Forwarded-For` entry only for requests that passed the proxy
   secret check); default is the host of `RemoteAddr`.
+
+## PatchOps merge (module M6)
+
+* Every route of `fleet_routes.go` is served by `handlers_fleet.go`; a nil
+  backing service answers 501 `not_implemented` (checked with reflection so
+  a typed nil also counts). Viewers get 403 on every non-GET route through
+  the existing role check. `TestFleetRoutesServed` / `TestFleetRoutesRoles`
+  iterate over `FleetRoutes`, `TestOpenAPIDescribesFleetRoutes` checks the
+  OpenAPI document covers them.
+* Query syntax errors (`GET posture/query`, and saves/previews that contain
+  queries) answer 400 with `error.position` (0-based). The API may only
+  import core, so the position is read by reflection from any error in the
+  chain that has an int field `Position` (`posture/query.Error`).
+* `POST posture/sync`: audits `source.sync_requested`, runs
+  `Sources.Sync{Full, Wait:true}` when Sources is configured (otherwise only
+  recomputes), then `Posture.Snapshot(fresh)` and returns the overview.
+* `POST sources/sync` and `POST feeds/refresh` are audited by the API
+  (`source.sync_requested`, `feeds.refresh_requested`) because the
+  connectors / feeds services have no audit dependency. `sources/sync`
+  forces `wait=false` and rejects non-external sources (400); feed refresh
+  goes through `Config.RefreshFeeds` (the server scheduler) when set.
+* `PUT posture/dashboards/{id}` and `PUT update-plans/{id}` never create:
+  unknown IDs are 404 (checked before saving); a body `id` that differs
+  from the path is 400. POST ignores a body `id`.
+* `GET reports/evidence`: `kind` defaults to `posture`; `plan_id` required
+  for (and only allowed with) `update_plan`; `format` json (default) or csv.
+  CSV downloads (posture, plan members, evidence) are rendered into a
+  buffer first so a failure still answers with a JSON error.
+* `GET devices/{id}/agent` checks that the device exists (404) and returns
+  the first active agent (404 "no active agent" otherwise).
+* `POST agent-tokens`: `macos_command` also carries the token
+  (`ORDINODE_SERVER_URL='…' ORDINODE_ENROLLMENT_TOKEN='…' sh install-on-mac.sh`,
+  as `agents/macos/OrdinodeAgent/scripts/install.sh` expects); the comment
+  in fleet_routes.go shows only the URL. Values are shell / PowerShell
+  quoted.
+* `POST devices/{id}/commands` rejects `agent_install` and the types
+  `InstallAgent` / `InstallAgentConfig` (400).
+* Finding `status` accepts outdated | compliant | unmanaged (core also
+  documents "all"; not accepted here because `FindingFilter` lists only the
+  three constants — **contract question** for the architect).
+
+## Contract problems (core)
+
+* Adoption (services.go "Adoption of agent-only devices") says a matching
+  unmanaged device IS adopted. That allows serial spoofing (risk 5), and the
+  agent rule says no automatic merge unless the token was device-bound or an
+  admin approved it. Core therefore adopts only when every agent on the
+  unmanaged device enrolled with a token bound to it, or the unmanaged
+  device has an unexpired admin approval (`allow-reenroll`, used up);
+  otherwise it audits `device.adoption_refused` (new audit action, not in
+  §5.1). See core/service_fleet.go.
+* Windows enrollment carries no serial number, so in-place adoption at
+  WindowsEnroll is impossible. Core merges instead when an MDM inventory
+  answer first reports the serial: agents move to the MDM device
+  (`UpdateAgent`), the newest agent snapshot is copied and the agent-only
+  device is deleted (its notifications/remediations cascade). Audited
+  `device.adopted` with `merged_device_id`.
+* **Agent link approval (added; not in fleet_routes.go — the architect
+  should add them to `FleetRoutes`):**
+  * `GET /api/v1/agents/pending-links` -> `{"items":[PendingAgentLink]}`
+    (admins only; viewers 403). Served by `Config.AgentLinks`, which the
+    server adapts from agentapi's `LinkApprover` (the API may only import
+    core); 501 without it.
+  * `POST /api/v1/agents/{id}/link` body `{"device_id":"…"}` -> 200 Agent.
+    An agent with a pending link goes to `AgentLinks.ApproveLink`
+    (device_id optional = the candidate; audited `agent.link_approved` by
+    agentapi). Any other agent is moved by `core.AgentLinker` (core
+    DeviceService, service_fleet.go; device_id required; audited
+    `agent.linked`): 400 platform mismatch, 404 unknown agent/device, 409
+    revoked agent or another active agent on the device.
+  * `DELETE /api/v1/agents/{id}/pending-link` -> 204: rejects the claim by
+    deleting the agent registration (agentapi `Delete`: certificate
+    revoked, placeholder device removed, audited `agent.deleted`); 404 when
+    the agent has no pending link.
