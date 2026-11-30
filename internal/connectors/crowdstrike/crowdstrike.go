@@ -107,7 +107,15 @@ type vulnEntry struct {
 type appsPlan struct {
 	ExcludePackages bool `json:"exclude_packages"`
 	Facet           bool `json:"facet"`
+	// V is bumped when planning rules change; older plans are discarded
+	// and the next run is a full refresh.
+	V int `json:"v,omitempty"`
 }
+
+// appsPlanVersion 2: host.id (Discover's "<cid>_<host>" key) is not the
+// Falcon AID, so a plan that skipped the host_info facet because host.id
+// was present must be redone.
+const appsPlanVersion = 2
 
 type appsSync struct {
 	At     string    `json:"apps_at,omitempty"`
@@ -501,7 +509,7 @@ func stamp(t time.Time) string { return t.UTC().Format(time.RFC3339) }
 
 // planApps probes once for the lightest query this tenant supports.
 func (c *Connector) planApps(ctx context.Context) (appsPlan, error) {
-	plan := appsPlan{ExcludePackages: true}
+	plan := appsPlan{ExcludePackages: true, V: appsPlanVersion}
 	var p page
 	err := c.get(ctx, "/discover/combined/applications/v1", url.Values{"limit": {"5"}, "filter": {"category:!'Software Packages'"}}, &p)
 	if err != nil {
@@ -530,6 +538,10 @@ func (c *Connector) collectApps(ctx context.Context, full bool, prog *connectors
 	}
 	capab := c.appsCap
 	started := c.now()
+	if c.appsSync.Plan != nil && c.appsSync.Plan.V < appsPlanVersion {
+		c.appsSync.Plan = nil
+		full = true
+	}
 	since := c.incrementalSince(c.appsSync.At, c.appsSync.FullAt, full)
 	if c.appIndex == nil {
 		c.appIndex = map[string]appEntry{}
@@ -647,7 +659,7 @@ func (c *Connector) collectApps(ctx context.Context, full bool, prog *connectors
 		}
 		if connectors.StatusOf(err) == http.StatusBadRequest && plan != nil && plan.ExcludePackages && allowReplan {
 			// The package filter isn't accepted by this tenant: plan again without it.
-			c.appsSync.Plan = &appsPlan{ExcludePackages: false, Facet: plan.Facet}
+			c.appsSync.Plan = &appsPlan{ExcludePackages: false, Facet: plan.Facet, V: appsPlanVersion}
 			return c.collectApps(ctx, true, prog, false)
 		}
 		c.capabilityError(capab, err)
@@ -980,10 +992,12 @@ func appKind(a any) string {
 	return "application"
 }
 
+// appHostID returns the Falcon AID (the hosts' device_id) of a Discover
+// application. host.id is Discover's own "<cid>_<host>" key and never
+// matches a device_id, so it is deliberately not used.
 func appHostID(a any) string {
 	return connectors.Str(connectors.Coalesce(
-		connectors.Get(a, "host", "aid"), connectors.Get(a, "host", "id"),
-		connectors.Get(a, "host", "device_id"), connectors.Get(a, "aid")))
+		connectors.Get(a, "host", "aid"), connectors.Get(a, "host", "device_id"), connectors.Get(a, "aid")))
 }
 
 func normalizeApp(a any) core.SourceApp {

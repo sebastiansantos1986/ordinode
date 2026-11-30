@@ -573,3 +573,13 @@ func TestNewValidation(t *testing.T) {
 		t.Fatal("kind/label")
 	}
 }
+
+func TestAppHostIDIgnoresDiscoverHostID(t *testing.T) {
+	// Real tenants return host.id as "<cid>_<host>", which is not the AID.
+	if got := appHostID(map[string]any{"host": map[string]any{"id": "f8cf_ATAJRZJ"}}); got != "" {
+		t.Fatalf("host.id must not be used as the AID, got %q", got)
+	}
+	if got := appHostID(map[string]any{"host": map[string]any{"id": "f8cf_ATAJRZJ", "aid": "aid-1"}}); got != "aid-1" {
+		t.Fatalf("want host.aid, got %q", got)
+	}
+}
