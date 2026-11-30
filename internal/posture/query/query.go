@@ -2,7 +2,6 @@ package query
 
 import (
 	"fmt"
-	"time"
 
 	"github.com/sebastiansantos1986/ordinode/internal/core"
 )
@@ -42,6 +41,17 @@ type Node struct {
 	Items  []Node   `json:"items,omitempty"`
 }
 
+// isList reports whether the filter value was a parenthesised list.
+func (n *Node) isList() bool { return n.Value == nil && n.Values != nil }
+
+// expected returns the filter's value(s) as PatchOps passes them to compare.
+func (n *Node) expected() []string {
+	if n.Value != nil {
+		return []string{*n.Value}
+	}
+	return n.Values
+}
+
 // Clause is "e/ <Entity> <expr>". Expr nil = match everything.
 type Clause struct {
 	Entity string `json:"entity"` // canonical entity name
@@ -70,45 +80,3 @@ const (
 	EntitySoftwareRule       = "SoftwareRule"
 	EntityIssue              = "Issue"
 )
-
-// Parse parses a top-level query.
-func Parse(src string) (Query, error) { return nil, core.ErrNotImplemented }
-
-// ParseEntityClause parses a clause on a non-device entity (e.g. a rule's
-// detection "e/ Software f/ Name contains Forcepoint"); entity "" accepts
-// any related entity, otherwise the clause must be on that entity.
-func ParseEntityClause(src, entity string) (*Clause, error) { return nil, core.ErrNotImplemented }
-
-// Run returns the indexes of the devices matching q (in input order).
-func Run(q Query, devices []core.FleetDevice, now time.Time) []int { return nil }
-
-// MatchDevice reports whether one device matches q.
-func MatchDevice(q Query, d *core.FleetDevice, now time.Time) bool { return false }
-
-// MatchApp reports whether an app matches an App clause.
-func MatchApp(c *Clause, app core.SourceApp, now time.Time) bool { return false }
-
-// GroupValue is the breakdown bucket of a Device field: bools Yes/No/Unknown,
-// dates "≤ 1 day" / "≤ 7 days" / "≤ 30 days" / "> 30 days" / "Never",
-// empty -> "Unknown". Unknown field -> *Error.
-func GroupValue(d *core.FleetDevice, field string, now time.Time) (string, error) {
-	return "", core.ErrNotImplemented
-}
-
-// Describe renders a plain-English summary ("Windows devices, seen in the
-// last 7 days, with software whose name contains “chrome”.").
-func Describe(q Query) string { return "" }
-
-// DescribeClause renders one clause.
-func DescribeClause(c *Clause) string { return "" }
-
-// Reference documents every entity, field, operator and suggestion
-// (GET /api/v1/posture/config "reference").
-func Reference() map[string]core.QueryEntity { return nil }
-
-// ReferencedGroups extracts the Group conditions of the sources (queries
-// that fail to parse are ignored), deduplicated.
-func ReferencedGroups(sources []string) []core.GroupCondition { return nil }
-
-// Normalize collapses whitespace (the key of query metric series).
-func Normalize(src string) string { return "" }

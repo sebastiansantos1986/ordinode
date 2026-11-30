@@ -2,11 +2,23 @@ package posture
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/csv"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
 	"io"
 	"log/slog"
+	"regexp"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
 	"time"
 
 	"github.com/sebastiansantos1986/ordinode/internal/core"
+	"github.com/sebastiansantos1986/ordinode/internal/posture/query"
 )
 
 // Store is the subset of core.FullStore the posture service reads/writes.
@@ -36,89 +48,1091 @@ type Config struct {
 	Log      *slog.Logger
 }
 
+// Limits and cache tuning.
+const (
+	cacheTTL         = 5 * time.Minute
+	historyKeep      = 180
+	maxRules         = 50
+	maxPatches       = 100
+	maxDashboards    = 50
+	maxQueryLimit    = 1000
+	defaultLimit     = 100
+	maxVulnList      = 5000
+	overviewApps     = 200
+	appNamesPerOS    = 1500
+	inventoryPerDev  = 100
+	listPageSize     = core.MaxPageLimit
+	maxAdhocGroupSrc = 20
+)
+
 // Service implements core.PostureService.
 type Service struct {
 	cfg Config
+
+	computeMu sync.Mutex // one computation at a time
+
+	mu          sync.Mutex
+	snap        *core.PostureSnapshot
+	snapAt      time.Time
+	fingerprint string
+	generation  int // bumped by Invalidate and every save
+	connected   map[core.SourceKind]bool
+	adhocGroups []string
+	knownGroups map[string]bool
 }
 
 var _ core.PostureService = (*Service)(nil)
 
 // NewService validates cfg (Store required -> ErrInvalid).
-func NewService(cfg Config) (*Service, error) { return nil, core.ErrNotImplemented }
+func NewService(cfg Config) (*Service, error) {
+	if cfg.Store == nil {
+		return nil, fmt.Errorf("%w: posture: store is required", core.ErrInvalid)
+	}
+	if cfg.Settings.StaleDays <= 0 {
+		cfg.Settings.StaleDays = 14
+	}
+	if cfg.Settings.SyncMinutes <= 0 {
+		cfg.Settings.SyncMinutes = 30
+	}
+	if cfg.Settings.SyncMinutes < 5 {
+		cfg.Settings.SyncMinutes = 5
+	}
+	if cfg.Settings.MinWindowsBuild <= 0 {
+		cfg.Settings.MinWindowsBuild = 22000
+	}
+	if cfg.Location == nil {
+		cfg.Location = time.Local
+	}
+	if cfg.Clock == nil {
+		cfg.Clock = core.SystemClock{}
+	}
+	if cfg.IDs == nil {
+		cfg.IDs = core.RandomIDs{}
+	}
+	if cfg.Log == nil {
+		cfg.Log = slog.New(slog.NewTextHandler(io.Discard, nil))
+	}
+	return &Service{cfg: cfg, knownGroups: map[string]bool{}}, nil
+}
 
 // Invalidate drops the cached snapshot (called by the server after a source
 // sync or feed refresh finishes).
-func (s *Service) Invalidate() {}
+func (s *Service) Invalidate() {
+	s.mu.Lock()
+	s.snap = nil
+	s.generation++
+	s.mu.Unlock()
+}
+
+func (s *Service) now() time.Time { return s.cfg.Clock.Now() }
+
+func (s *Service) day(t time.Time) string { return t.In(s.cfg.Location).Format("2006-01-02") }
+
+func (s *Service) audit(ctx context.Context, action, targetType, targetID string, details map[string]string) {
+	if s.cfg.Audit == nil {
+		return
+	}
+	if err := s.cfg.Audit.Record(ctx, core.AuditEvent{Action: action, TargetType: targetType, TargetID: targetID, Details: details}); err != nil {
+		s.cfg.Log.Warn("posture: audit failed", "action", action, "err", err)
+	}
+}
+
+// ---------------------------------------------------------------------------
+// Configuration (rules, tracked patches, dashboards)
+
+type fleetConfig struct {
+	rules      []core.SoftwareRule
+	patches    []core.TrackedPatch
+	dashboards []core.Dashboard
+}
+
+func (s *Service) getSetting(ctx context.Context, key string) ([]byte, bool, error) {
+	b, err := s.cfg.Store.GetSetting(ctx, key)
+	if errors.Is(err, core.ErrNotFound) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	return b, true, nil
+}
+
+func (s *Service) loadConfig(ctx context.Context) (*fleetConfig, error) {
+	c := &fleetConfig{}
+	b, ok, err := s.getSetting(ctx, core.SettingSoftwareRules)
+	if err != nil {
+		return nil, err
+	}
+	if ok {
+		if c.rules, err = DecodeSoftwareRules(b); err != nil {
+			s.cfg.Log.Warn("posture: stored software rules unreadable, using defaults", "err", err)
+			c.rules = DefaultSoftwareRules()
+		}
+	} else {
+		c.rules = DefaultSoftwareRules()
+	}
+	c.patches = []core.TrackedPatch{}
+	if b, ok, err = s.getSetting(ctx, core.SettingTrackedPatches); err != nil {
+		return nil, err
+	} else if ok {
+		var list []core.TrackedPatch
+		if json.Unmarshal(b, &list) == nil {
+			for _, p := range list {
+				if p, err := SanitizeTrackedPatch(p); err == nil {
+					c.patches = append(c.patches, p)
+				}
+			}
+		}
+	}
+	if b, ok, err = s.getSetting(ctx, core.SettingDashboards); err != nil {
+		return nil, err
+	} else if ok && json.Unmarshal(b, &c.dashboards) == nil {
+		if c.dashboards == nil {
+			c.dashboards = []core.Dashboard{}
+		}
+	} else {
+		c.dashboards = DefaultDashboards(c.rules)
+	}
+	return c, nil
+}
+
+func (s *Service) putSetting(ctx context.Context, key string, v any) error {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+	if err := s.cfg.Store.PutSetting(ctx, key, b, s.now()); err != nil {
+		return err
+	}
+	s.Invalidate()
+	return nil
+}
+
+// ---------------------------------------------------------------------------
+// Snapshot
+
+func (s *Service) listDevices(ctx context.Context) ([]core.Device, error) {
+	var out []core.Device
+	for offset := 0; ; offset += listPageSize {
+		page, err := s.cfg.Store.ListDevices(ctx, core.DeviceFilter{Page: core.Page{Limit: listPageSize, Offset: offset}})
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, page...)
+		if len(page) < listPageSize {
+			return out, nil
+		}
+	}
+}
+
+func (s *Service) listAgents(ctx context.Context) ([]core.Agent, error) {
+	var out []core.Agent
+	for offset := 0; ; offset += listPageSize {
+		page, err := s.cfg.Store.ListAgents(ctx, core.AgentFilter{Status: core.AgentStatusActive, Page: core.Page{Limit: listPageSize, Offset: offset}})
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, page...)
+		if len(page) < listPageSize {
+			return out, nil
+		}
+	}
+}
+
+func newestSeen(list []*time.Time) string {
+	var best time.Time
+	for _, t := range list {
+		if t != nil && t.After(best) {
+			best = *t
+		}
+	}
+	return best.UTC().Format(time.RFC3339Nano)
+}
 
 // Snapshot implements core.PostureService.
 func (s *Service) Snapshot(ctx context.Context, fresh bool) (*core.PostureSnapshot, error) {
-	return nil, core.ErrNotImplemented
+	s.computeMu.Lock()
+	defer s.computeMu.Unlock()
+
+	devices, err := s.listDevices(ctx)
+	if err != nil {
+		return nil, err
+	}
+	agents, err := s.listAgents(ctx)
+	if err != nil {
+		return nil, err
+	}
+	catalog, err := s.cfg.Store.ListCatalogEntries(ctx)
+	if err != nil {
+		return nil, err
+	}
+	seen := make([]*time.Time, 0, len(devices)+len(agents))
+	for i := range devices {
+		seen = append(seen, devices[i].LastSeenAt)
+	}
+	agentSeen := make([]*time.Time, 0, len(agents))
+	for i := range agents {
+		agentSeen = append(agentSeen, agents[i].LastSeenAt)
+	}
+	var cat []string
+	for _, e := range catalog {
+		cat = append(cat, e.Identity+"="+e.ApprovedVersion+"/"+e.Severity)
+	}
+	now := s.now()
+	s.mu.Lock()
+	fp := fmt.Sprintf("%d|%s|%d|%s|%s|%d", len(devices), newestSeen(seen), len(agents), newestSeen(agentSeen), strings.Join(cat, ","), s.generation)
+	if !fresh && s.snap != nil && s.fingerprint == fp && now.Sub(s.snapAt) < cacheTTL {
+		snap := s.snap
+		s.mu.Unlock()
+		return snap, nil
+	}
+	adhoc := append([]string(nil), s.adhocGroups...)
+	s.mu.Unlock()
+
+	cfg, err := s.loadConfig(ctx)
+	if err != nil {
+		return nil, err
+	}
+	in := Input{Now: now, Settings: s.cfg.Settings, Catalog: catalog, Rules: cfg.rules, Patches: cfg.patches,
+		DeviceIDs: map[string]string{}, DeviceStatuses: map[string]core.DeviceStatus{}, Connected: map[core.SourceKind]bool{}}
+
+	inventory := map[string][]core.InventorySnapshot{}
+	agentInv := map[string]*core.InventorySnapshot{}
+	for _, d := range devices {
+		in.DeviceStatuses[d.ID] = d.Status
+		if d.Status == core.DeviceStatusUnenrolled {
+			continue
+		}
+		snaps, err := s.cfg.Store.ListInventorySnapshots(ctx, d.ID, core.Page{Limit: inventoryPerDev})
+		if err != nil {
+			return nil, err
+		}
+		inventory[d.ID] = snaps
+		in.DeviceIDs["mdm:"+d.ID] = d.ID
+	}
+	for _, a := range agents {
+		in.DeviceIDs["agent:"+a.ID] = a.DeviceID
+		if _, done := agentInv[a.DeviceID]; done {
+			continue
+		}
+		snaps, ok := inventory[a.DeviceID]
+		if !ok {
+			if snaps, err = s.cfg.Store.ListInventorySnapshots(ctx, a.DeviceID, core.Page{Limit: inventoryPerDev}); err != nil {
+				return nil, err
+			}
+		}
+		for i := range snaps {
+			if snaps[i].Source == core.InventorySourceAgent {
+				snap := snaps[i]
+				agentInv[a.DeviceID] = &snap
+				break
+			}
+		}
+	}
+	records := append(MDMRecords(devices, inventory), AgentRecords(agents, agentInv)...)
+
+	if s.cfg.Sources != nil {
+		ext, err := s.cfg.Sources.Records(ctx)
+		if err != nil {
+			return nil, err
+		}
+		for _, r := range ext {
+			if r.Source.External() {
+				records = append(records, r)
+				in.Connected[r.Source] = true
+			}
+		}
+		if statuses, err := s.cfg.Sources.Statuses(ctx); err == nil {
+			for _, st := range statuses {
+				if st.SyncedAt != nil {
+					in.Connected[st.Source] = true
+				}
+			}
+		}
+		var sources []string
+		for _, d := range cfg.dashboards {
+			for _, w := range d.Widgets {
+				for _, se := range w.Series {
+					sources = append(sources, se.Query)
+				}
+			}
+		}
+		for _, r := range cfg.rules {
+			sources = append(sources, r.Scope)
+		}
+		wanted := query.ReferencedGroups(append(sources, adhoc...))
+		if len(wanted) > 0 {
+			groups, err := s.cfg.Sources.UserGroups(ctx, wanted)
+			if err != nil {
+				s.cfg.Log.Warn("posture: group membership unavailable", "err", err)
+			}
+			in.UserGroups = groups
+		}
+		s.mu.Lock()
+		s.knownGroups = map[string]bool{}
+		for _, w := range wanted {
+			s.knownGroups[w.Op+"|"+strings.ToLower(w.Value)] = true
+		}
+		s.mu.Unlock()
+	}
+	if s.cfg.Feeds != nil && s.cfg.Feeds.Ready() {
+		in.Feeds = s.cfg.Feeds
+		in.Published = s.cfg.Feeds.Baselines()
+	}
+	in.AgentStaleAfter = 3 * 900 * time.Second
+	if b, ok, err := s.getSetting(ctx, core.SettingAgentPolicy); err == nil && ok {
+		var p core.AgentPolicy
+		if json.Unmarshal(b, &p) == nil && p.InventoryIntervalSeconds > 0 {
+			in.AgentStaleAfter = 3 * time.Duration(p.InventoryIntervalSeconds) * time.Second
+		}
+	}
+
+	snap, err := Compute(records, in)
+	if err != nil {
+		return nil, err
+	}
+	s.recordHistory(ctx, snap)
+	s.recordQueryHistory(ctx, snap, cfg)
+
+	s.mu.Lock()
+	s.snap, s.snapAt, s.fingerprint, s.connected = snap, now, fp, in.Connected
+	s.mu.Unlock()
+	return snap, nil
+}
+
+func (s *Service) recordHistory(ctx context.Context, snap *core.PostureSnapshot) {
+	if snap.Summary.Devices == 0 || snap.Summary.Score == nil {
+		return
+	}
+	day := s.day(snap.GeneratedAt)
+	point := core.PostureHistoryPoint{Date: day, Score: *snap.Summary.Score, Devices: snap.Summary.Devices,
+		Critical: snap.Summary.ByRisk["critical"], High: snap.Summary.ByRisk["high"]}
+	value, _ := json.Marshal(point)
+	s.putPoint(ctx, core.MetricSeriesPosture, day, value)
+}
+
+// putPoint upserts today's point unless it is unchanged, then prunes.
+func (s *Service) putPoint(ctx context.Context, series, day string, value []byte) {
+	existing, err := s.cfg.Store.ListMetricPoints(ctx, series, day)
+	if err == nil {
+		for _, p := range existing {
+			if p.Date == day && jsonEqual(p.Value, value) {
+				return
+			}
+		}
+	}
+	if err := s.cfg.Store.PutMetricPoint(ctx, core.MetricPoint{Series: series, Date: day, Value: value}); err != nil {
+		s.cfg.Log.Warn("posture: history write failed", "series", series, "err", err)
+		return
+	}
+	if err := s.cfg.Store.PruneMetricPoints(ctx, series, historyKeep); err != nil {
+		s.cfg.Log.Warn("posture: history prune failed", "series", series, "err", err)
+	}
+}
+
+func jsonEqual(a, b []byte) bool {
+	var x, y any
+	if json.Unmarshal(a, &x) != nil || json.Unmarshal(b, &y) != nil {
+		return false
+	}
+	xb, _ := json.Marshal(x)
+	yb, _ := json.Marshal(y)
+	return string(xb) == string(yb)
+}
+
+// QuerySeries is the metric series name of a dashboard query.
+func QuerySeries(q string) string {
+	sum := sha256.Sum256([]byte(query.Normalize(q)))
+	return core.MetricSeriesQueryPrefix + hex.EncodeToString(sum[:])
+}
+
+func (s *Service) recordQueryHistory(ctx context.Context, snap *core.PostureSnapshot, cfg *fleetConfig) {
+	day := s.day(snap.GeneratedAt)
+	done := map[string]bool{}
+	for _, d := range cfg.dashboards {
+		for _, w := range d.Widgets {
+			for _, se := range w.Series {
+				key := query.Normalize(se.Query)
+				if done[key] {
+					continue
+				}
+				done[key] = true
+				q, err := query.Parse(key)
+				if err != nil {
+					continue // shown as an error on its widget
+				}
+				value, _ := json.Marshal(map[string]int{"count": len(query.Run(q, snap.Devices, snap.GeneratedAt))})
+				s.putPoint(ctx, QuerySeries(key), day, value)
+			}
+		}
+	}
+}
+
+func (s *Service) trend(ctx context.Context, q string) []core.TrendPoint {
+	points, err := s.cfg.Store.ListMetricPoints(ctx, QuerySeries(q), "")
+	if err != nil {
+		return nil
+	}
+	out := []core.TrendPoint{}
+	for _, p := range points {
+		var v struct {
+			Count int `json:"count"`
+		}
+		if json.Unmarshal(p.Value, &v) == nil {
+			out = append(out, core.TrendPoint{Date: p.Date, Count: v.Count})
+		}
+	}
+	return out
+}
+
+// ---------------------------------------------------------------------------
+// Overview, device, CSV, vulnerabilities
+
+func (s *Service) history(ctx context.Context) []core.PostureHistoryPoint {
+	out := []core.PostureHistoryPoint{}
+	points, err := s.cfg.Store.ListMetricPoints(ctx, core.MetricSeriesPosture, "")
+	if err != nil {
+		return out
+	}
+	for _, p := range points {
+		var h core.PostureHistoryPoint
+		if json.Unmarshal(p.Value, &h) == nil {
+			out = append(out, h)
+		}
+	}
+	return out
 }
 
 // Overview implements core.PostureService.
 func (s *Service) Overview(ctx context.Context) (*core.PostureOverview, error) {
-	return nil, core.ErrNotImplemented
+	snap, err := s.Snapshot(ctx, false)
+	if err != nil {
+		return nil, err
+	}
+	o := &core.PostureOverview{GeneratedAt: snap.GeneratedAt, Settings: s.cfg.Settings, Summary: snap.Summary, Coverage: snap.Coverage,
+		Baselines: snap.Baselines, TopRisks: snap.TopRisks, OS: snap.OS, Trend: s.history(ctx), Sources: []core.SourceStatus{}}
+	o.Apps = snap.Apps[:min(overviewApps, len(snap.Apps))]
+	if s.cfg.Sources != nil {
+		o.Syncing = s.cfg.Sources.Syncing()
+		if st, err := s.cfg.Sources.Statuses(ctx); err == nil {
+			o.Sources = append(o.Sources, st...)
+		}
+	}
+	if s.cfg.Feeds != nil && s.cfg.Feeds.Refreshing() {
+		o.FeedsProgress = s.cfg.Feeds.Progress()
+	}
+	generated := snap.GeneratedAt
+	o.Sources = append(o.Sources,
+		core.SourceStatus{Source: core.SourceMDM, Label: "Ordinode MDM", Configured: true, State: core.SourceStateOK, DeviceCount: snap.Coverage.InMDM, SyncedAt: &generated},
+		core.SourceStatus{Source: core.SourceAgent, Label: "Ordinode Agent", Configured: true, State: core.SourceStateOK, DeviceCount: snap.Coverage.WithAgent, SyncedAt: &generated})
+	o.Devices = make([]core.FleetDeviceSummary, len(snap.Devices))
+	for i := range snap.Devices {
+		o.Devices[i] = Summarize(&snap.Devices[i])
+	}
+	return o, nil
 }
 
 // Device implements core.PostureService.
 func (s *Service) Device(ctx context.Context, id string) (*core.FleetDevice, error) {
-	return nil, core.ErrNotImplemented
+	snap, err := s.Snapshot(ctx, false)
+	if err != nil {
+		return nil, err
+	}
+	for i := range snap.Devices {
+		d := snap.Devices[i]
+		if d.ID != id && (d.DeviceID == "" || d.DeviceID != id) {
+			continue
+		}
+		if d.Raw != nil {
+			raw := make(map[core.SourceKind]json.RawMessage, len(d.Raw))
+			for k, v := range d.Raw {
+				raw[k] = RedactJSON(v)
+			}
+			d.Raw = raw
+		}
+		return &d, nil
+	}
+	return nil, fmt.Errorf("%w: posture device %q", core.ErrNotFound, id)
+}
+
+var reSecretKey = regexp.MustCompile(`(?i)secret|password|token|recovery_?key|private`)
+
+func redact(v any) any {
+	switch x := v.(type) {
+	case []any:
+		if len(x) > 15 {
+			out := make([]any, 0, 16)
+			for _, item := range x[:15] {
+				out = append(out, redact(item))
+			}
+			return append(out, fmt.Sprintf("… %d more", len(x)-15))
+		}
+		out := make([]any, len(x))
+		for i, item := range x {
+			out[i] = redact(item)
+		}
+		return out
+	case map[string]any:
+		out := make(map[string]any, len(x))
+		for k, child := range x {
+			if reSecretKey.MatchString(k) {
+				out[k] = "[redacted]"
+			} else {
+				out[k] = redact(child)
+			}
+		}
+		return out
+	}
+	return v
+}
+
+// RedactJSON removes values whose key looks like a secret and shortens long
+// lists (PatchOps redact()); invalid JSON is dropped.
+func RedactJSON(raw json.RawMessage) json.RawMessage {
+	var v any
+	if json.Unmarshal(raw, &v) != nil {
+		return nil
+	}
+	b, _ := json.Marshal(redact(v))
+	return b
+}
+
+// NeutralizeCSVCell prefixes cells that a spreadsheet would run as a
+// formula (= + - @ TAB CR) with '.
+func NeutralizeCSVCell(s string) string {
+	if s != "" && strings.ContainsRune("=+-@\t\r", rune(s[0])) {
+		return "'" + s
+	}
+	return s
 }
 
 // ExportCSV implements core.PostureService.
-func (s *Service) ExportCSV(ctx context.Context, w io.Writer) error { return core.ErrNotImplemented }
+func (s *Service) ExportCSV(ctx context.Context, w io.Writer) error {
+	snap, err := s.Snapshot(ctx, false)
+	if err != nil {
+		return err
+	}
+	cw := csv.NewWriter(w)
+	if err := cw.Write([]string{"hostname", "serial_number", "platform", "os_version", "user", "email", "sources", "last_check_in",
+		"encrypted", "intune_compliance", "risk_level", "risk_score", "issues"}); err != nil {
+		return err
+	}
+	order := []core.SourceKind{core.SourceMDM, core.SourceAgent, core.SourceIntune, core.SourceJamf, core.SourceCrowdStrike}
+	for _, d := range snap.Devices {
+		var srcs, issues []string
+		for _, k := range order {
+			if _, ok := d.Sources[k]; ok {
+				srcs = append(srcs, string(k))
+			}
+		}
+		for _, is := range d.Issues {
+			issues = append(issues, is.Title)
+		}
+		seen, enc := "", "unknown"
+		if d.LastCheckIn != nil {
+			seen = d.LastCheckIn.UTC().Format(time.RFC3339)
+		}
+		if d.Encrypted != nil {
+			enc = strconv.FormatBool(*d.Encrypted)
+		}
+		row := []string{d.Hostname, d.SerialNumber, d.Platform, d.OS.Version, d.User.Name, d.User.Email, strings.Join(srcs, " + "), seen,
+			enc, d.Compliance, d.RiskLevel, strconv.Itoa(d.RiskScore), strings.Join(issues, "; ")}
+		for i := range row {
+			row[i] = NeutralizeCSVCell(row[i])
+		}
+		if err := cw.Write(row); err != nil {
+			return err
+		}
+	}
+	cw.Flush()
+	return cw.Error()
+}
+
+func capabilityOf(st *core.SourceStatus, name string) *core.SourceCapability {
+	if st == nil {
+		return nil
+	}
+	for i := range st.Capabilities {
+		if st.Capabilities[i].Name == name {
+			return &st.Capabilities[i]
+		}
+	}
+	return nil
+}
+
+func (s *Service) sourceStatus(ctx context.Context, kind core.SourceKind) *core.SourceStatus {
+	if s.cfg.Sources == nil {
+		return nil
+	}
+	st, err := s.cfg.Sources.Status(ctx, kind)
+	if err != nil {
+		return nil
+	}
+	return st
+}
 
 // Vulnerabilities implements core.PostureService.
 func (s *Service) Vulnerabilities(ctx context.Context) (*core.VulnerabilityReport, error) {
-	return nil, core.ErrNotImplemented
+	snap, err := s.Snapshot(ctx, false)
+	if err != nil {
+		return nil, err
+	}
+	r := &core.VulnerabilityReport{GeneratedAt: snap.GeneratedAt, Summary: snap.Vulnerabilities, Feeds: []core.FeedStatus{}}
+	r.Summary.List = r.Summary.List[:min(maxVulnList, len(r.Summary.List))]
+	r.Source = core.SourceCapability{Name: "vulnerabilities", Label: "CrowdStrike Spotlight", State: core.SourceStateNotConfigured}
+	if c := capabilityOf(s.sourceStatus(ctx, core.SourceCrowdStrike), "vulnerabilities"); c != nil {
+		r.Source = *c
+	}
+	r.Source.Scope = "Vulnerabilities: Read"
+	if s.cfg.Feeds != nil {
+		if st, err := s.cfg.Feeds.Statuses(ctx); err == nil {
+			r.Feeds = st
+		}
+		r.FeedsLoading = s.cfg.Feeds.Refreshing()
+	}
+	return r, nil
+}
+
+// ---------------------------------------------------------------------------
+// Explore
+
+func groupCounts(devices []*core.FleetDevice, field string, now time.Time) ([]core.GroupCount, error) {
+	var order []string
+	counts := map[string]int{}
+	for _, d := range devices {
+		v, err := query.GroupValue(d, field, now)
+		if err != nil {
+			return nil, err
+		}
+		if _, ok := counts[v]; !ok {
+			order = append(order, v)
+		}
+		counts[v]++
+	}
+	out := make([]core.GroupCount, 0, len(order))
+	for _, l := range order {
+		out = append(out, core.GroupCount{Label: l, Count: counts[l]})
+	}
+	sort.SliceStable(out, func(i, j int) bool { return out[i].Count > out[j].Count })
+	return out, nil
+}
+
+// groupWarning explains why group conditions cannot be evaluated.
+func (s *Service) groupWarning(ctx context.Context, wanted []core.GroupCondition) string {
+	if len(wanted) == 0 {
+		return ""
+	}
+	const needIntune = "Group conditions need Microsoft Intune connected (group membership comes from Entra ID)."
+	st := s.sourceStatus(ctx, core.SourceIntune)
+	if st == nil || !st.Configured {
+		return needIntune
+	}
+	if c := capabilityOf(st, "groups"); c != nil && c.State == core.SourceStateNoPermission {
+		return "Group membership can't be read: grant the Intune app GroupMember.Read.All and User.Read.All (application permissions), then resync."
+	}
+	return ""
 }
 
 // Query implements core.PostureService.
 func (s *Service) Query(ctx context.Context, req core.QueryRequest) (*core.QueryResult, error) {
-	return nil, core.ErrNotImplemented
+	q, err := query.Parse(req.Query)
+	if err != nil {
+		return nil, err
+	}
+	if req.GroupBy != "" {
+		if _, err := query.GroupValue(&core.FleetDevice{}, req.GroupBy, s.now()); err != nil {
+			return nil, err
+		}
+	}
+	wanted := query.ReferencedGroups([]string{req.Query})
+	fresh := false
+	if len(wanted) > 0 && s.cfg.Sources != nil {
+		s.mu.Lock()
+		for _, w := range wanted {
+			if !s.knownGroups[w.Op+"|"+strings.ToLower(w.Value)] {
+				fresh = true
+			}
+		}
+		if fresh {
+			s.adhocGroups = append(s.adhocGroups, req.Query)
+			if len(s.adhocGroups) > maxAdhocGroupSrc {
+				s.adhocGroups = s.adhocGroups[len(s.adhocGroups)-maxAdhocGroupSrc:]
+			}
+		}
+		s.mu.Unlock()
+	}
+	snap, err := s.Snapshot(ctx, fresh)
+	if err != nil {
+		return nil, err
+	}
+	limit := req.Limit
+	if limit <= 0 {
+		limit = defaultLimit
+	}
+	limit = min(limit, maxQueryLimit)
+	var matches []*core.FleetDevice
+	for _, i := range query.Run(q, snap.Devices, snap.GeneratedAt) {
+		matches = append(matches, &snap.Devices[i])
+	}
+	res := &core.QueryResult{Count: len(matches), Total: len(snap.Devices), Devices: []core.FleetDeviceSummary{},
+		Description: query.Describe(q), Warning: s.groupWarning(ctx, wanted)}
+	for _, d := range matches[:min(limit, len(matches))] {
+		res.Devices = append(res.Devices, Summarize(d))
+	}
+	if req.GroupBy != "" {
+		if res.Groups, err = groupCounts(matches, req.GroupBy, snap.GeneratedAt); err != nil {
+			return nil, err
+		}
+	}
+	return res, nil
 }
 
 // Parse implements core.PostureService.
-func (s *Service) Parse(ctx context.Context, q string) (*core.QueryParse, error) {
-	return nil, core.ErrNotImplemented
+func (s *Service) Parse(ctx context.Context, src string) (*core.QueryParse, error) {
+	q, err := query.Parse(src)
+	if err != nil {
+		var qe *query.Error
+		out := &core.QueryParse{OK: false, Error: err.Error()}
+		if errors.As(err, &qe) && qe.Position >= 0 {
+			p := qe.Position
+			out.Position = &p
+		}
+		return out, nil
+	}
+	b, err := json.Marshal(q)
+	if err != nil {
+		return nil, err
+	}
+	return &core.QueryParse{OK: true, Clauses: b, Description: query.Describe(q)}, nil
+}
+
+// ---------------------------------------------------------------------------
+// Device rules
+
+func (s *Service) appNames(snap *core.PostureSnapshot) map[string][]core.AppNameCount {
+	out := map[string][]core.AppNameCount{"windows": {}, "macos": {}}
+	for _, platform := range []string{"windows", "macos"} {
+		counts := map[string]int{}
+		for _, d := range snap.Devices {
+			if d.Platform != platform {
+				continue
+			}
+			seen := map[string]bool{}
+			for _, a := range d.Apps {
+				if a.Name != "" && !seen[a.Name] {
+					seen[a.Name] = true
+					counts[a.Name]++
+				}
+			}
+		}
+		list := make([]core.AppNameCount, 0, len(counts))
+		for n, c := range counts {
+			list = append(list, core.AppNameCount{Name: n, Devices: c})
+		}
+		sort.Slice(list, func(i, j int) bool {
+			if list[i].Devices != list[j].Devices {
+				return list[i].Devices > list[j].Devices
+			}
+			return localeLess(list[i].Name, list[j].Name)
+		})
+		out[platform] = list[:min(appNamesPerOS, len(list))]
+	}
+	return out
 }
 
 // Config implements core.PostureService.
 func (s *Service) Config(ctx context.Context) (*core.FleetConfigSummary, error) {
-	return nil, core.ErrNotImplemented
+	snap, err := s.Snapshot(ctx, false)
+	if err != nil {
+		return nil, err
+	}
+	cfg, err := s.loadConfig(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := &core.FleetConfigSummary{SoftwareRules: snap.Rules, AppNames: s.appNames(snap), TrackedPatches: snap.Patches,
+		KBReporting: core.KBReporting{Devices: snap.KBReportingDevices}, Dashboards: refs(cfg.dashboards), Reference: query.Reference()}
+	if c := capabilityOf(s.sourceStatus(ctx, core.SourceIntune), "kb_reports"); c != nil {
+		out.KBReporting.Configured = c.State != core.SourceStateNotConfigured && c.State != core.SourceStateDisabled && c.State != ""
+		out.KBReporting.Error = c.Error
+	}
+	cs := false
+	if st := s.sourceStatus(ctx, core.SourceCrowdStrike); st != nil {
+		cs = st.Configured
+	}
+	out.SuggestedWidgets = SuggestedWidgets(cfg.rules, cs)
+	return out, nil
 }
 
-// SaveSoftwareRules implements core.PostureService.
+func refs(ds []core.Dashboard) []core.DashboardRef {
+	out := make([]core.DashboardRef, 0, len(ds))
+	for _, d := range ds {
+		out = append(out, core.DashboardRef{ID: d.ID, Name: d.Name, WidgetCount: len(d.Widgets)})
+	}
+	return out
+}
+
+// SaveSoftwareRules implements core.PostureService. Rules without a name or
+// detection are skipped (as in PatchOps); invalid conditions and duplicate
+// names are ErrInvalid.
 func (s *Service) SaveSoftwareRules(ctx context.Context, rules []core.SoftwareRule) ([]core.SoftwareRule, error) {
-	return nil, core.ErrNotImplemented
+	if len(rules) > maxRules {
+		rules = rules[:maxRules]
+	}
+	out := []core.SoftwareRule{}
+	names := map[string]bool{}
+	for _, in := range rules {
+		r, err := SanitizeSoftwareRule(in)
+		if isIncomplete(err) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		if names[strings.ToLower(r.Name)] {
+			return nil, invalidf("Two rules are named %q", r.Name)
+		}
+		names[strings.ToLower(r.Name)] = true
+		out = append(out, r)
+	}
+	if err := s.putSetting(ctx, core.SettingSoftwareRules, out); err != nil {
+		return nil, err
+	}
+	s.audit(ctx, "posture.rules_saved", "settings", core.SettingSoftwareRules, map[string]string{"count": strconv.Itoa(len(out))})
+	return out, nil
 }
 
 // PreviewSoftwareRule implements core.PostureService.
 func (s *Service) PreviewSoftwareRule(ctx context.Context, rule core.SoftwareRule) (*core.RulePreview, error) {
-	return nil, core.ErrNotImplemented
+	r, err := SanitizeSoftwareRule(rule)
+	if isIncomplete(err) {
+		return nil, invalidf("Give the rule a name and say how to detect it")
+	}
+	if err != nil {
+		return nil, err
+	}
+	cr, err := compileRule(r)
+	if err != nil {
+		return nil, invalidf("%s", err.Error())
+	}
+	snap, err := s.Snapshot(ctx, false)
+	if err != nil {
+		return nil, err
+	}
+	s.mu.Lock()
+	cs := s.connected[core.SourceCrowdStrike]
+	s.mu.Unlock()
+	p := &core.RulePreview{Rule: r,
+		Tally:    core.RuleTally{"macos": {"installed": 0, "missing": 0, "unknown": 0}, "windows": {"installed": 0, "missing": 0, "unknown": 0}},
+		Examples: map[string][]core.RulePreviewExample{"installed": {}, "missing": {}, "unknown": {}}}
+	for i := range snap.Devices {
+		d := &snap.Devices[i]
+		res := evalRule(cr, d, snap.GeneratedAt, cs)
+		if p.Tally[d.Platform] == nil || res.Status == "not_applicable" {
+			continue
+		}
+		p.Tally[d.Platform][res.Status]++
+		if len(p.Examples[res.Status]) < 5 {
+			p.Examples[res.Status] = append(p.Examples[res.Status], core.RulePreviewExample{ID: d.ID, Hostname: d.Hostname, Platform: d.Platform, Match: res.Match})
+		}
+	}
+	return p, nil
 }
 
-// SaveTrackedPatches implements core.PostureService.
-func (s *Service) SaveTrackedPatches(ctx context.Context, p []core.TrackedPatch) ([]core.TrackedPatch, error) {
-	return nil, core.ErrNotImplemented
+// SaveTrackedPatches implements core.PostureService. Invalid KBs are
+// skipped (as in PatchOps); a repeated KB keeps the last definition.
+func (s *Service) SaveTrackedPatches(ctx context.Context, patches []core.TrackedPatch) ([]core.TrackedPatch, error) {
+	if len(patches) > maxPatches {
+		patches = patches[:maxPatches]
+	}
+	out := []core.TrackedPatch{}
+	index := map[string]int{}
+	for _, in := range patches {
+		p, err := SanitizeTrackedPatch(in)
+		if err != nil {
+			continue
+		}
+		if i, ok := index[p.KB]; ok {
+			out[i] = p
+			continue
+		}
+		index[p.KB] = len(out)
+		out = append(out, p)
+	}
+	if err := s.putSetting(ctx, core.SettingTrackedPatches, out); err != nil {
+		return nil, err
+	}
+	s.audit(ctx, "posture.patches_saved", "settings", core.SettingTrackedPatches, map[string]string{"count": strconv.Itoa(len(out))})
+	return out, nil
 }
+
+// ---------------------------------------------------------------------------
+// Dashboards
 
 // ListDashboards implements core.PostureService.
 func (s *Service) ListDashboards(ctx context.Context) ([]core.DashboardRef, error) {
-	return nil, core.ErrNotImplemented
+	cfg, err := s.loadConfig(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return refs(cfg.dashboards), nil
 }
 
 // SaveDashboard implements core.PostureService.
-func (s *Service) SaveDashboard(ctx context.Context, d core.Dashboard) (*core.Dashboard, error) {
-	return nil, core.ErrNotImplemented
+func (s *Service) SaveDashboard(ctx context.Context, in core.Dashboard) (*core.Dashboard, error) {
+	d, err := SanitizeDashboard(in)
+	if err != nil {
+		return nil, err
+	}
+	for _, w := range d.Widgets {
+		for _, se := range w.Series {
+			if _, err := query.Parse(se.Query); err != nil {
+				return nil, invalidf("Widget %q, series %q: %s", w.Title, se.Label, err.Error())
+			}
+		}
+	}
+	cfg, err := s.loadConfig(ctx)
+	if err != nil {
+		return nil, err
+	}
+	next := append([]core.Dashboard(nil), cfg.dashboards...)
+	replaced := false
+	for i := range next {
+		if next[i].ID == d.ID {
+			next[i], replaced = d, true
+		}
+	}
+	if !replaced {
+		if len(next) >= maxDashboards {
+			return nil, invalidf("At most %d dashboards can be saved", maxDashboards)
+		}
+		next = append(next, d)
+	}
+	if err := s.putSetting(ctx, core.SettingDashboards, next); err != nil {
+		return nil, err
+	}
+	s.audit(ctx, "dashboard.saved", "dashboard", d.ID, map[string]string{"name": d.Name})
+	return &d, nil
 }
 
 // DeleteDashboard implements core.PostureService.
 func (s *Service) DeleteDashboard(ctx context.Context, id string) error {
-	return core.ErrNotImplemented
+	cfg, err := s.loadConfig(ctx)
+	if err != nil {
+		return err
+	}
+	next := []core.Dashboard{}
+	found := false
+	for _, d := range cfg.dashboards {
+		if d.ID == id {
+			found = true
+			continue
+		}
+		next = append(next, d)
+	}
+	if !found {
+		return fmt.Errorf("%w: dashboard %q", core.ErrNotFound, id)
+	}
+	if err := s.putSetting(ctx, core.SettingDashboards, next); err != nil {
+		return err
+	}
+	s.audit(ctx, "dashboard.deleted", "dashboard", id, nil)
+	return nil
+}
+
+var reRuleRef = regexp.MustCompile(`(?i)SoftwareRule\s+f/\s*(?:Name|Rule)\s*=\s*(?:"([^"]+)"|'([^']+)'|([^\s)]+))`)
+
+// unknownRuleWarning calls out queries that name a software rule that does
+// not exist (they would silently match nothing).
+func unknownRuleWarning(w core.Widget, rules []core.SoftwareRule) string {
+	names := map[string]bool{}
+	for _, r := range rules {
+		names[strings.ToLower(r.Name)] = true
+	}
+	var missing []string
+	seen := map[string]bool{}
+	for _, se := range w.Series {
+		for _, m := range reRuleRef.FindAllStringSubmatch(se.Query, -1) {
+			name := strings.TrimSpace(firstNonEmpty(m[1], m[2], m[3]))
+			if !names[strings.ToLower(name)] && !seen[name] {
+				seen[name] = true
+				missing = append(missing, `"`+name+`"`)
+			}
+		}
+	}
+	if len(missing) == 0 {
+		return ""
+	}
+	return "No software rule named " + strings.Join(missing, ", ") + ". Create it in Device rules (same spelling) or fix the name in this widget's queries."
 }
 
 // DashboardData implements core.PostureService.
 func (s *Service) DashboardData(ctx context.Context, id string) (*core.DashboardData, error) {
-	return nil, core.ErrNotImplemented
+	cfg, err := s.loadConfig(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var dash *core.Dashboard
+	for i := range cfg.dashboards {
+		if cfg.dashboards[i].ID == id {
+			dash = &cfg.dashboards[i]
+		}
+	}
+	if dash == nil {
+		return nil, fmt.Errorf("%w: dashboard %q", core.ErrNotFound, id)
+	}
+	snap, err := s.Snapshot(ctx, false)
+	if err != nil {
+		return nil, err
+	}
+	now := snap.GeneratedAt
+	today, weekAgo := s.day(now), s.day(now.Add(-7*day))
+	out := &core.DashboardData{GeneratedAt: snap.GeneratedAt, Dashboard: core.DashboardRef{ID: dash.ID, Name: dash.Name, WidgetCount: len(dash.Widgets)},
+		Widgets: []core.WidgetData{}}
+	for _, w := range dash.Widgets {
+		wd := core.WidgetData{Widget: w, Series: []core.SeriesData{}}
+		for i, se := range w.Series {
+			q, err := query.Parse(se.Query)
+			if err != nil {
+				wd.Error = err.Error()
+				break
+			}
+			var matches []*core.FleetDevice
+			for _, k := range query.Run(q, snap.Devices, now) {
+				matches = append(matches, &snap.Devices[k])
+			}
+			sd := core.SeriesData{WidgetSeries: se, Count: len(matches), Description: query.Describe(q)}
+			history := s.trend(ctx, se.Query)
+			if w.Type == "trend" {
+				sd.Trend = history
+			}
+			for _, p := range history {
+				if p.Date >= weekAgo && p.Date < today {
+					change := len(matches) - p.Count
+					sd.Change, sd.ChangeSince = &change, p.Date
+					break
+				}
+			}
+			if i == 0 && w.Type == "table" {
+				sd.Devices = []core.FleetDeviceSummary{}
+				for _, d := range matches[:min(50, len(matches))] {
+					sd.Devices = append(sd.Devices, Summarize(d))
+				}
+			}
+			if i == 0 && w.Type == "breakdown" {
+				if sd.Groups, err = groupCounts(matches, w.GroupBy, now); err != nil {
+					wd.Error = err.Error()
+					break
+				}
+			}
+			wd.Series = append(wd.Series, sd)
+		}
+		if wd.Error != "" {
+			wd.Series = []core.SeriesData{}
+		} else {
+			wd.Warning = unknownRuleWarning(w, cfg.rules)
+		}
+		out.Widgets = append(out.Widgets, wd)
+	}
+	return out, nil
 }
