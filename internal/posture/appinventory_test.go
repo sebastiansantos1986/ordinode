@@ -35,6 +35,10 @@ func TestAppInventoryFilters(t *testing.T) {
 	if r.Total != 3 || len(r.Rows) != 1 || r.SingleApp {
 		t.Fatalf("paging %+v", r)
 	}
+	r, _ = AppInventory(devs, AppInventoryQuery{Names: []string{"okta verify", "Zoom"}, App: "ignored"})
+	if r.Total != 4 || !r.SingleApp || r.Computers != 3 {
+		t.Fatalf("names %+v", r)
+	}
 	var buf bytes.Buffer
 	if err := WriteAppInventoryCSV(devs, AppInventoryQuery{App: "zoom"}, nil, &buf); err != nil || strings.Count(buf.String(), "\n") != 2 {
 		t.Fatalf("csv %q %v", buf.String(), err)

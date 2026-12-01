@@ -337,7 +337,7 @@ func appInventoryQuery(r *http.Request) posture.AppInventoryQuery {
 		}
 		return n
 	}
-	return posture.AppInventoryQuery{App: q.Get("app"), Version: q.Get("version"), Platform: q.Get("platform"), Sort: q.Get("sort"),
+	return posture.AppInventoryQuery{App: q.Get("app"), Names: q["name"], Version: q.Get("version"), Platform: q.Get("platform"), Sort: q.Get("sort"),
 		Offset: atoi(q.Get("offset")), Limit: atoi(q.Get("limit"))}
 }
 
@@ -385,7 +385,12 @@ func (a *API) postureAppInventoryCSV(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	label := "all"
-	if q.App != "" {
+	if len(q.Names) > 0 {
+		label = safeFilename(strings.ReplaceAll(strings.TrimSpace(q.Names[0]), " ", "-"))
+		if len(q.Names) > 1 {
+			label += "-and-more"
+		}
+	} else if q.App != "" {
 		label = safeFilename(strings.ReplaceAll(strings.TrimSpace(q.App), " ", "-"))
 	}
 	a.writeCSV(w, r, "ordinode-app-inventory-"+label+"-"+time.Now().Format("2006-01-02")+".csv", func(out io.Writer) error { _, err := out.Write(buf.Bytes()); return err })

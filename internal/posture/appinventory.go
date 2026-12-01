@@ -14,10 +14,11 @@ import (
 
 // AppInventoryQuery filters the fleet-wide app inventory.
 type AppInventoryQuery struct {
-	App      string // case-insensitive substring of the app name ("" = every app)
-	Version  string // "24.3" (starts with), "=24.3.1" (exact), or "<24.3" / "<=" / ">" / ">=" (compare)
-	Platform string // "" | windows | macos
-	Sort     string // computer (default) | app | version
+	App      string   // case-insensitive substring of the app name ("" = every app)
+	Names    []string // exact app names, any of them (case-insensitive); when set, App is ignored
+	Version  string   // "24.3" (starts with), "=24.3.1" (exact), or "<24.3" / "<=" / ">" / ">=" (compare)
+	Platform string   // "" | windows | macos
+	Sort     string   // computer (default) | app | version
 	Offset   int
 	Limit    int // 0 -> 100, max 1000
 }
@@ -121,6 +122,15 @@ func appInventoryRows(devices []core.FleetDevice, q AppInventoryQuery) ([]AppInv
 	if len(q.App) > 200 {
 		return nil, nil, fmt.Errorf("%w: application filter is too long", core.ErrInvalid)
 	}
+	if len(q.Names) > 50 {
+		return nil, nil, fmt.Errorf("%w: choose at most 50 applications", core.ErrInvalid)
+	}
+	wanted := map[string]bool{}
+	for _, n := range q.Names {
+		if n = strings.ToLower(strings.TrimSpace(n)); n != "" && len(n) <= 200 {
+			wanted[n] = true
+		}
+	}
 	vm, err := versionMatcher(q.Version)
 	if err != nil {
 		return nil, nil, err
@@ -152,7 +162,11 @@ func appInventoryRows(devices []core.FleetDevice, q AppInventoryQuery) ([]AppInv
 		}
 		hit := false
 		for _, a := range d.Apps {
-			if needle != "" && !strings.Contains(strings.ToLower(a.Name), needle) {
+			if len(wanted) > 0 {
+				if !wanted[strings.ToLower(a.Name)] {
+					continue
+				}
+			} else if needle != "" && !strings.Contains(strings.ToLower(a.Name), needle) {
 				continue
 			}
 			if !vm(a.Version) {
@@ -206,7 +220,7 @@ func appInventoryRows(devices []core.FleetDevice, q AppInventoryQuery) ([]AppInv
 	for k := range names {
 		distinct[strings.ToLower(k.v)] = true
 	}
-	res.SingleApp = len(distinct) == 1
+	res.SingleApp = len(distinct) == 1 || len(wanted) > 0
 	res.Versions = []AppInventoryCount{}
 	if res.SingleApp || needle != "" {
 		res.Versions = tally(versions, true)

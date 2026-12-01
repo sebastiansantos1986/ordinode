@@ -492,3 +492,6 @@ textarea.input { width: 100%; height: auto; padding: 8px 10px; resize: vertical;
 .ver-count { text-align: right; font-variant-numeric: tabular-nums; }
 .chip-list { display: flex; flex-wrap: wrap; gap: 6px; }
 .input-narrow { width: 200px; }
+.selected-apps { padding: 0 16px 10px; align-items: center; }
+.selected-apps:empty { display: none; }
+.chip-on { background: var(--blue-bg); border-color: var(--blue); color: var(--blue); }
