@@ -100,6 +100,9 @@ New calls in **app.js**:
 * `GET /posture`
 * `POST /posture/sync` body `{"full":false}`
 * `GET /posture/export.csv` (download)
+* `GET /posture/apps` (App inventory page: `app`, `version`, `platform`, `sort`, `offset`, `limit`)
+* `GET /posture/apps.csv?` (download, same filters plus `tz`)
+* `GET /posture/app-paths.csv?` (download: `app` or `rule`, `platform`, `show`, `tz`)
 * `GET /posture/devices/{id}` (id = Device.ID or FleetDevice.ID)
 * `GET /posture/config`
 * `GET /posture/query` `?q=&group_by=&limit=500`
