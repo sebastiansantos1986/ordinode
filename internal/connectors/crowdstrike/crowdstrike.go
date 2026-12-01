@@ -115,7 +115,7 @@ type appsPlan struct {
 // appsPlanVersion 2: host.id (Discover's "<cid>_<host>" key) is not the
 // Falcon AID, so a plan that skipped the host_info facet because host.id
 // was present must be redone.
-const appsPlanVersion = 2
+const appsPlanVersion = 3 // 3: refetch to pick up installation paths
 
 type appsSync struct {
 	At     string    `json:"apps_at,omitempty"`
@@ -1005,7 +1005,35 @@ func normalizeApp(a any) core.SourceApp {
 		Name:      dotAppRE.ReplaceAllString(connectors.StrAt(a, "name"), ""),
 		Version:   connectors.StrAt(a, "version"),
 		Publisher: connectors.StrAt(a, "vendor"),
+		Path:      appPath(a),
 	}
+}
+
+// appPath reads Discover's installation_paths (or a single path field).
+func appPath(a any) string {
+	var out []string
+	seen := map[string]bool{}
+	add := func(v any) {
+		if s := strings.TrimSpace(connectors.Str(v)); s != "" && !seen[s] && len(out) < 5 {
+			seen[s] = true
+			out = append(out, s)
+		}
+	}
+	for _, k := range []string{"installation_paths", "installation_path", "install_path", "path"} {
+		switch v := connectors.Get(a, k).(type) {
+		case []any:
+			for _, x := range v {
+				add(x)
+			}
+		case nil:
+		default:
+			add(v)
+		}
+		if len(out) > 0 {
+			break
+		}
+	}
+	return strings.Join(out, "; ")
 }
 
 // NormalizeVulnerability converts one Spotlight vulnerability (exploit

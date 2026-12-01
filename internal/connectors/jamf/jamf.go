@@ -303,7 +303,7 @@ func normalize(raw json.RawMessage) (core.SourceRecord, any, error) {
 			if name == "" {
 				continue
 			}
-			rec.Apps = append(rec.Apps, core.SourceApp{Name: name, Version: connectors.StrAt(a, "version"), BundleID: connectors.StrAt(a, "bundleId")})
+			rec.Apps = append(rec.Apps, core.SourceApp{Name: name, Version: connectors.StrAt(a, "version"), BundleID: connectors.StrAt(a, "bundleId"), Path: connectors.StrAt(a, "path")})
 		}
 	}
 	// The raw copy leaves out the (large) application list.

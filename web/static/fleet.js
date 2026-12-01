@@ -179,6 +179,39 @@
     return null;
   }
 
+  // App paths CSV: computer, app path, and Jamf / Intune / CrowdStrike check-ins.
+  function appPathsURL(params) {
+    var tz = '';
+    try { tz = Intl.DateTimeFormat().resolvedOptions().timeZone || ''; } catch (e) { tz = ''; }
+    var q = new URLSearchParams();
+    Object.keys(params).forEach(function (k) { if (params[k]) q.set(k, params[k]); });
+    if (tz) q.set('tz', tz);
+    return '/posture/app-paths.csv?' + q.toString();
+  }
+
+  function appPathsCard(names) {
+    var listId = 'app-paths-names';
+    var appIn = h('input', { type: 'text', list: listId, placeholder: 'BeyondTrust', autocomplete: 'off', 'aria-label': 'Application name' });
+    var dl = h('datalist', { id: listId }, (names || []).slice(0, 1500).map(function (n) { return h('option', { value: n }); }));
+    var plat = select([['', 'All platforms'], ['windows', 'Windows'], ['macos', 'macOS']], '');
+    var show = select([['all', 'All computers'], ['installed', 'Installed only'], ['missing', 'Missing only']], 'all');
+    var err = h('p', { class: 'form-error', role: 'alert' });
+    appIn.addEventListener('input', function () { err.textContent = ''; });
+    var btn = button('Download CSV', null, 'btn-primary');
+    btn.addEventListener('click', O.busy(btn, function () {
+      var app = appIn.value.trim();
+      if (!app) { err.textContent = 'Enter an application name.'; appIn.focus(); return null; }
+      return O.download(appPathsURL({ app: app, platform: plat.value, show: show.value }), 'app-paths.csv')
+        .catch(function (e) { err.textContent = errMsg(e); });
+    }));
+    return h('section', { class: 'card', 'aria-labelledby': 'pst-paths' },
+      h('div', { class: 'card-head' }, h('h2', { id: 'pst-paths', text: 'Export app paths' })),
+      h('p', { class: 'card-note', text: 'One row per computer: where the app is installed, and when the computer last checked in to Jamf, Intune and CrowdStrike.' }),
+      h('div', { class: 'form-row' }, field('Application', appIn), field('Platform', plat), field('Computers', show)),
+      dl, err,
+      h('div', { class: 'form-actions' }, btn));
+  }
+
   function viewPosture(ctx) {
     var q = ctx.query;
     return get('/posture').then(function (data) {
@@ -398,6 +431,7 @@
         kpiRow,
         h('div', { class: 'dash-grid' }, risksCard, covCard),
         h('div', { class: 'dash-grid' }, osCard, appsCard),
+        appPathsCard(Array.from(new Set((data.apps || []).map(function (a) { return a.name; }))).sort()),
         listCard);
       if (filt.issue || filt.app || filt.risk) listCard.scrollIntoView({ block: 'start' });
 
@@ -998,6 +1032,14 @@
             r.scope_text || r.scope ? h('div', { class: 'cell-sub', text: 'Scope: ' + (r.scope_text || r.scope) }) : null),
           tallyCell(r.tally, 'macos', r.mode), tallyCell(r.tally, 'windows', r.mode),
           h('td', { class: 'right nowrap' },
+            r.kind === 'os' ? null : (function () {
+              var b = button('Paths CSV', null, 'btn-link', { 'aria-label': 'Download app paths CSV for ' + r.name, title: 'Computer, app path, and Jamf / Intune / CrowdStrike check-ins' });
+              b.addEventListener('click', O.busy(b, function () {
+                return O.download(appPathsURL({ rule: r.id }), 'app-paths.csv').catch(function (e) { toast(errMsg(e)); });
+              }));
+              return b;
+            })(),
+            r.kind === 'os' ? null : ' ',
             button('Edit', function () { ruleForm(editSlot, r, function (nr) { var list = rules.slice(); list[i] = nr; return saveRules(list, 'Rule saved'); }); }, 'btn-link', { 'data-write': true, 'aria-label': 'Edit ' + r.name }),
             ' ',
             actionButton('Delete', 'btn-link', function () {

@@ -475,7 +475,7 @@ func TestIncrementalAppsAndPackageFilterReplan(t *testing.T) {
 	}
 	now = now.Add(time.Hour)
 	recs, _ = c.Collect(context.Background(), false, nil)
-	if fmt.Sprint(recs[0].Apps) != "[{Slack 4   } {Zoom 6.1   }]" {
+	if fmt.Sprint(recs[0].Apps) != "[{Slack 4    } {Zoom 6.1    }]" {
 		t.Fatalf("upgraded app replaces the old record: %v", recs[0].Apps)
 	}
 	if !strings.HasPrefix(c.Capabilities()[1].SyncMode, "incremental") {

@@ -14,6 +14,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/sebastiansantos1986/ordinode/internal/core"
+	"github.com/sebastiansantos1986/ordinode/internal/posture"
 )
 
 // Routes added by the PatchOps merge (fleet_routes.go is the contract).
@@ -29,6 +30,7 @@ func (a *API) fleetRoutes() {
 	a.handle(p+"posture", route{get: a.postureOverview})
 	a.handle(p+"posture/sync", route{post: a.postureSync})
 	a.handle(p+"posture/export.csv", route{get: a.postureExportCSV})
+	a.handle(p+"posture/app-paths.csv", route{get: a.postureAppPathsCSV})
 	a.handle(p+"posture/devices/{id}", route{get: a.postureDevice})
 	a.handle(p+"posture/vulnerabilities", route{get: a.postureVulnerabilities})
 	a.handle(p+"posture/query", route{get: a.postureQuery})
@@ -267,6 +269,58 @@ func (a *API) postureExportCSV(w http.ResponseWriter, r *http.Request) {
 	}
 	name := "posture-" + time.Now().Format("2006-01-02") + ".csv"
 	a.writeCSV(w, r, name, func(out io.Writer) error { return s.ExportCSV(r.Context(), out) })
+}
+
+// postureAppPathsCSV exports computer, app path and per-source check-ins
+// for one app (?app=, &platform=windows|macos, &show=all|installed|missing,
+// &tz=IANA zone for the check-in times).
+func (a *API) postureAppPathsCSV(w http.ResponseWriter, r *http.Request) {
+	s := a.cfg.Services.Posture
+	if !a.available(w, r, s) {
+		return
+	}
+	q := r.URL.Query()
+	pq := posture.AppPathsQuery{App: q.Get("app"), Platform: q.Get("platform"), Show: q.Get("show")}
+	if len(pq.App) > 200 {
+		a.fail(w, r, fmt.Errorf("%w: application name is too long", core.ErrInvalid))
+		return
+	}
+	if tz := q.Get("tz"); tz != "" && len(tz) < 64 {
+		if loc, err := time.LoadLocation(tz); err == nil {
+			pq.Location = loc
+		}
+	}
+	label := strings.TrimSpace(pq.App)
+	if id := q.Get("rule"); id != "" {
+		cfg, err := s.Config(r.Context())
+		if err != nil {
+			a.fail(w, r, err)
+			return
+		}
+		for i := range cfg.SoftwareRules {
+			if cfg.SoftwareRules[i].ID == id {
+				rule := cfg.SoftwareRules[i].SoftwareRule
+				pq.Rule, label = &rule, rule.Name
+				break
+			}
+		}
+		if pq.Rule == nil {
+			a.fail(w, r, fmt.Errorf("%w: rule not found", core.ErrNotFound))
+			return
+		}
+	}
+	snap, err := s.Snapshot(r.Context(), false)
+	if err != nil {
+		a.fail(w, r, err)
+		return
+	}
+	var buf bytes.Buffer
+	if err := posture.WriteAppPathsCSV(snap.Devices, pq, &buf); err != nil {
+		a.fail(w, r, err)
+		return
+	}
+	name := "ordinode-app-paths-" + safeFilename(strings.ReplaceAll(label, " ", "-")) + "-" + time.Now().Format("2006-01-02") + ".csv"
+	a.writeCSV(w, r, name, func(out io.Writer) error { _, err := out.Write(buf.Bytes()); return err })
 }
 
 func (a *API) postureDevice(w http.ResponseWriter, r *http.Request) {

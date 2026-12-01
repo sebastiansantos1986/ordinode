@@ -72,6 +72,9 @@ type SourceApp struct {
 	Publisher     string `json:"publisher,omitempty"`
 	BundleID      string `json:"bundle_id,omitempty"`
 	InstallSource string `json:"install_source,omitempty"`
+	// Path is where the app is installed (CrowdStrike installation_paths,
+	// Jamf path); several paths are joined with "; ".
+	Path string `json:"path,omitempty"`
 }
 
 // ExtensionAttribute is a Jamf extension attribute value.
