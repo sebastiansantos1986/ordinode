@@ -338,7 +338,8 @@ func appInventoryQuery(r *http.Request) posture.AppInventoryQuery {
 		return n
 	}
 	return posture.AppInventoryQuery{App: q.Get("app"), Names: q["name"], Version: q.Get("version"), Platform: q.Get("platform"), Sort: q.Get("sort"),
-		Offset: atoi(q.Get("offset")), Limit: atoi(q.Get("limit"))}
+		Missing: q.Get("show") == "missing",
+		Offset:  atoi(q.Get("offset")), Limit: atoi(q.Get("limit"))}
 }
 
 // postureAppInventory lists every app on every computer

@@ -39,6 +39,19 @@ func TestAppInventoryFilters(t *testing.T) {
 	if r.Total != 4 || !r.SingleApp || r.Computers != 3 {
 		t.Fatalf("names %+v", r)
 	}
+	r, _ = AppInventory(devs, AppInventoryQuery{Names: []string{"Okta Verify"}, Version: ">=4.10", Missing: true})
+	// pc-a has 4.9.0 (other version), mac-1 has 9.4.0 (passes), pc-c has no inventory; pc-b passes.
+	if r.Total != 2 || r.Rows[0].Computer != "pc-a" || r.Rows[0].Status != "other_version" || r.Rows[1].Status != "no_inventory" {
+		t.Fatalf("missing %+v", r.Rows)
+	}
+	r, _ = AppInventory(devs, AppInventoryQuery{Names: []string{"Zoom"}, Missing: true})
+	// Zoom exists only on Windows: Macs are not listed.
+	if r.Total != 2 || r.MissingBy["macos"] != 0 {
+		t.Fatalf("zoom missing %+v", r.Rows)
+	}
+	if _, err := AppInventory(devs, AppInventoryQuery{Missing: true}); err == nil {
+		t.Fatal("missing needs apps")
+	}
 	var buf bytes.Buffer
 	if err := WriteAppInventoryCSV(devs, AppInventoryQuery{App: "zoom"}, nil, &buf); err != nil || strings.Count(buf.String(), "\n") != 2 {
 		t.Fatalf("csv %q %v", buf.String(), err)

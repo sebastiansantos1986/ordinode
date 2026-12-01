@@ -19,8 +19,13 @@ type AppInventoryQuery struct {
 	Version  string   // "24.3" (starts with), "=24.3.1" (exact), or "<24.3" / "<=" / ">" / ">=" (compare)
 	Platform string   // "" | windows | macos
 	Sort     string   // computer (default) | app | version
-	Offset   int
-	Limit    int // 0 -> 100, max 1000
+	// Missing lists computers with no matching app instead: none of the
+	// names (or the App text), or only versions outside Version. Only
+	// platforms where a matching app exists are checked, unless Platform
+	// is set. Computers without app inventory are listed as no_inventory.
+	Missing bool
+	Offset  int
+	Limit   int // 0 -> 100, max 1000
 }
 
 // AppInventoryRow is one app on one computer.
@@ -35,6 +40,7 @@ type AppInventoryRow struct {
 	Publisher     string          `json:"publisher,omitempty"`
 	Path          string          `json:"path,omitempty"`
 	Source        core.SourceKind `json:"source"`
+	Status        string          `json:"status,omitempty"` // missing mode: missing | other_version | no_inventory
 	JamfSeen      *time.Time      `json:"jamf_last_check_in,omitempty"`
 	IntuneSeen    *time.Time      `json:"intune_last_check_in,omitempty"`
 	CrowdStrikeAt *time.Time      `json:"crowdstrike_last_seen,omitempty"`
@@ -56,6 +62,8 @@ type AppInventoryResult struct {
 	Versions    []AppInventoryCount `json:"versions"`     // versions of the matching apps (max 50)
 	WithoutApps map[string]int      `json:"without_apps"` // computers with no app inventory, per platform
 	Rows        []AppInventoryRow   `json:"rows"`
+	Missing     bool                `json:"missing"`             // rows are computers without the app
+	MissingBy   map[string]int      `json:"missing_by_platform"` // missing mode: computers per platform (incl. no inventory)
 	Offset      int                 `json:"offset"`
 	Limit       int                 `json:"limit"`
 	SingleApp   bool                `json:"single_app"` // every match has the same name (versions are meaningful)
@@ -137,7 +145,22 @@ func appInventoryRows(devices []core.FleetDevice, q AppInventoryQuery) ([]AppInv
 	}
 	needle := strings.ToLower(strings.TrimSpace(q.App))
 	platform := strings.ToLower(strings.TrimSpace(q.Platform))
-	res := &AppInventoryResult{ByPlatform: map[string]int{}, WithoutApps: map[string]int{}, GeneratedAt: time.Now().UTC()}
+	if q.Missing && needle == "" && len(wanted) == 0 {
+		return nil, nil, fmt.Errorf("%w: choose the applications to look for", core.ErrInvalid)
+	}
+	res := &AppInventoryResult{ByPlatform: map[string]int{}, WithoutApps: map[string]int{}, MissingBy: map[string]int{}, Missing: q.Missing, GeneratedAt: time.Now().UTC()}
+	nameOK := func(n string) bool {
+		if len(wanted) > 0 {
+			return wanted[strings.ToLower(n)]
+		}
+		return needle == "" || strings.Contains(strings.ToLower(n), needle)
+	}
+	appPlatforms := map[string]bool{}
+	type candidate struct {
+		d     core.FleetDevice
+		other *core.SourceApp
+	}
+	var candidates []candidate
 	seen := func(d core.FleetDevice, k core.SourceKind) *time.Time {
 		if p, ok := d.Sources[k]; ok {
 			return p.LastCheckIn
@@ -154,6 +177,9 @@ func appInventoryRows(devices []core.FleetDevice, q AppInventoryQuery) ([]AppInv
 		}
 		if d.AppsSource == "" {
 			res.WithoutApps[d.Platform]++
+			if q.Missing {
+				candidates = append(candidates, candidate{d: d})
+			}
 			continue
 		}
 		user := d.User.Email
@@ -161,18 +187,22 @@ func appInventoryRows(devices []core.FleetDevice, q AppInventoryQuery) ([]AppInv
 			user = d.User.Name
 		}
 		hit := false
-		for _, a := range d.Apps {
-			if len(wanted) > 0 {
-				if !wanted[strings.ToLower(a.Name)] {
-					continue
-				}
-			} else if needle != "" && !strings.Contains(strings.ToLower(a.Name), needle) {
+		var other *core.SourceApp
+		for i, a := range d.Apps {
+			if !nameOK(a.Name) {
 				continue
 			}
+			appPlatforms[d.Platform] = true
 			if !vm(a.Version) {
+				if other == nil {
+					other = &d.Apps[i]
+				}
 				continue
 			}
 			hit = true
+			if q.Missing {
+				continue
+			}
 			rows = append(rows, AppInventoryRow{DeviceID: d.ID, Computer: d.Hostname, Serial: d.SerialNumber, Platform: d.Platform, User: user,
 				App: a.Name, Version: a.Version, Publisher: a.Publisher, Path: a.Path, Source: d.AppsSource,
 				JamfSeen: seen(d, core.SourceJamf), IntuneSeen: seen(d, core.SourceIntune), CrowdStrikeAt: seen(d, core.SourceCrowdStrike)})
@@ -190,7 +220,31 @@ func appInventoryRows(devices []core.FleetDevice, q AppInventoryQuery) ([]AppInv
 		if hit {
 			res.Computers++
 			res.ByPlatform[d.Platform]++
+		} else if q.Missing {
+			candidates = append(candidates, candidate{d: d, other: other})
 		}
+	}
+	for _, c := range candidates {
+		d := c.d
+		if platform == "" && !appPlatforms[d.Platform] {
+			continue // the app does not exist on this platform at all
+		}
+		user := d.User.Email
+		if user == "" {
+			user = d.User.Name
+		}
+		row := AppInventoryRow{DeviceID: d.ID, Computer: d.Hostname, Serial: d.SerialNumber, Platform: d.Platform, User: user, Source: d.AppsSource,
+			JamfSeen: seen(d, core.SourceJamf), IntuneSeen: seen(d, core.SourceIntune), CrowdStrikeAt: seen(d, core.SourceCrowdStrike)}
+		switch {
+		case d.AppsSource == "":
+			row.Status, row.App = "no_inventory", "(no app inventory)"
+		case c.other != nil:
+			row.Status, row.App, row.Version, row.Publisher, row.Path = "other_version", c.other.Name, c.other.Version, c.other.Publisher, c.other.Path
+		default:
+			row.Status, row.App = "missing", "(not installed)"
+		}
+		res.MissingBy[d.Platform]++
+		rows = append(rows, row)
 	}
 	tally := func(m map[key]map[string]bool, byVersion bool) []AppInventoryCount {
 		out := make([]AppInventoryCount, 0, len(m))
@@ -271,12 +325,12 @@ func WriteAppInventoryCSV(devices []core.FleetDevice, q AppInventoryQuery, loc *
 	}
 	cw := csv.NewWriter(w)
 	if err := cw.Write([]string{"Computer", "Serial number", "Platform", "User", "Application", "Version", "Publisher", "Application path",
-		"App inventory from", "Jamf last check-in", "Intune last check-in", "CrowdStrike last seen"}); err != nil {
+		"App inventory from", "Jamf last check-in", "Intune last check-in", "CrowdStrike last seen", "Status"}); err != nil {
 		return err
 	}
 	for _, r := range rows {
 		row := []string{r.Computer, r.Serial, platformLabel(r.Platform), r.User, r.App, r.Version, r.Publisher, r.Path, string(r.Source),
-			ts(r.JamfSeen), ts(r.IntuneSeen), ts(r.CrowdStrikeAt)}
+			ts(r.JamfSeen), ts(r.IntuneSeen), ts(r.CrowdStrikeAt), statusLabel(r.Status)}
 		for i := range row {
 			row[i] = NeutralizeCSVCell(row[i])
 		}
@@ -286,4 +340,16 @@ func WriteAppInventoryCSV(devices []core.FleetDevice, q AppInventoryQuery, loc *
 	}
 	cw.Flush()
 	return cw.Error()
+}
+
+func statusLabel(s string) string {
+	switch s {
+	case "missing":
+		return "Missing"
+	case "other_version":
+		return "Other version"
+	case "no_inventory":
+		return "No app inventory"
+	}
+	return "Installed"
 }

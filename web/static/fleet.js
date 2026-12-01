@@ -1266,13 +1266,14 @@
 
   function viewAppInventory(ctx) {
     var q = ctx.query;
-    var filt = { names: q.getAll('name'), app: q.get('app') || '', version: q.get('version') || '', platform: q.get('platform') || '', sort: q.get('sort') || 'computer' };
+    var filt = { names: q.getAll('name'), app: q.get('app') || '', version: q.get('version') || '', platform: q.get('platform') || '', sort: q.get('sort') || 'computer', show: q.get('show') === 'missing' ? 'missing' : '' };
     var pageSize = 100;
     var shown = pageSize;
     var appIn = h('input', { type: 'search', 'aria-label': 'Find applications', placeholder: 'Find apps to add, e.g. Forcepoint', value: filt.names.length ? '' : filt.app, name: 'app', autocomplete: 'off' });
     var verIn = h('input', { type: 'search', 'aria-label': 'Version', placeholder: 'Version, e.g. 30.9 or <30.9', value: filt.version, name: 'version', class: 'input-narrow' });
     var platSel = select([['', 'Windows and macOS'], ['windows', 'Windows'], ['macos', 'macOS']], filt.platform, { 'aria-label': 'Platform' });
     var sortSel = select([['computer', 'Sort by computer'], ['app', 'Sort by application'], ['version', 'Sort by version']], filt.sort, { 'aria-label': 'Sort' });
+    var showSel = select([['', 'Computers with the app'], ['missing', 'Computers missing the app']], filt.show, { 'aria-label': 'Show' });
     var body = h('tbody');
     var countEl = h('span', { class: 'count', role: 'status' });
     var foot = h('div', { class: 'table-foot' });
@@ -1290,12 +1291,13 @@
       if (filt.version) sq.set('version', filt.version);
       if (filt.platform) sq.set('platform', filt.platform);
       if (filt.sort && filt.sort !== 'computer') sq.set('sort', filt.sort);
+      if (filt.show) sq.set('show', filt.show);
       Object.keys(extra || {}).forEach(function (k) { if (extra[k] !== '' && extra[k] != null) sq.set(k, extra[k]); });
       return sq;
     }
     function syncURL() {
       O.setQuery(function (sq) {
-        ['name', 'app', 'version', 'platform', 'sort'].forEach(function (k) { sq.delete(k); });
+        ['name', 'app', 'version', 'platform', 'sort', 'show'].forEach(function (k) { sq.delete(k); });
         search().forEach(function (v, k) { sq.append(k, v); });
       });
     }
@@ -1346,13 +1348,24 @@
     function load() {
       var my = ++seq;
       err.textContent = '';
+      if (filt.show === 'missing' && !filt.names.length && !filt.app) {
+        clear(body); clear(stats); clear(versionsSlot); clear(countEl); clear(foot);
+        body.append(h('tr', null, h('td', { class: 'empty', colspan: 8, text: 'Find and pick the applications first; this view then lists the computers that have none of them.' })));
+        return null;
+      }
       return get('/posture/apps?' + search({ limit: shown }).toString()).then(function (r) {
         if (my !== seq || !ctx.alive()) return;
         var plat = r.by_platform || {};
         var without = r.without_apps || {};
         var filtered = filt.names.length || filt.app || filt.version;
         clear(stats);
-        stats.append(
+        if (r.missing) {
+          var mb = r.missing_by_platform || {};
+          stats.append(
+            stat('Computers missing the app', nf(r.total), nf(r.computers) + ' have it'),
+            stat('Windows missing', nf(mb.windows || 0), nf(plat.windows || 0) + ' have it'),
+            stat('macOS missing', nf(mb.macos || 0), nf(plat.macos || 0) + ' have it'));
+        } else stats.append(
           stat(filtered ? 'Computers with a match' : 'Computers with apps', nf(r.computers), nf(r.total) + ' installs'),
           stat('Windows', nf(plat.windows || 0), without.windows ? nf(without.windows) + ' without app inventory' : 'All have app inventory'),
           stat('macOS', nf(plat.macos || 0), without.macos ? nf(without.macos) + ' without app inventory' : 'All have app inventory'));
@@ -1384,7 +1397,10 @@
             h('td', { class: 'wrap-sm' }, h('a', { class: 'name', href: '#/posture/devices/' + enc(x.device_id), text: x.computer || x.serial || x.device_id }),
               h('div', { class: 'cell-sub', text: [x.user, x.serial].filter(Boolean).join(' · ') })),
             h('td', { text: platformLabel(x.platform) }),
-            h('td', { class: 'wrap-sm' }, h('b', { text: x.app }), x.publisher ? h('div', { class: 'cell-sub', text: x.publisher }) : null),
+            h('td', { class: 'wrap-sm' },
+              x.status === 'missing' ? h('span', { class: 'text-red', text: 'Not installed' })
+                : x.status === 'no_inventory' ? h('span', { class: 'muted', text: 'No app inventory' })
+                : [h('b', { text: x.app }), x.status === 'other_version' ? h('div', { class: 'cell-sub text-orange', text: 'Other version installed' }) : (x.publisher ? h('div', { class: 'cell-sub', text: x.publisher }) : null)]),
             h('td', { class: 'mono', text: x.version || '—' }),
             h('td', { class: 'wrap mono small', text: x.path || '—' }),
             h('td', null, ts(x.jamf_last_check_in)),
@@ -1392,10 +1408,11 @@
             h('td', null, ts(x.crowdstrike_last_seen))));
         });
         if (!(r.rows || []).length) {
-          body.append(h('tr', null, h('td', { class: 'empty', colspan: 8, text: filtered || filt.platform ? 'No apps match these filters.' : 'No app inventory yet. Connect CrowdStrike, Jamf or Intune under Settings › Integrations & sources.' })));
+          body.append(h('tr', null, h('td', { class: 'empty', colspan: 8, text: r.missing ? 'Every computer has one of these apps.' : filtered || filt.platform ? 'No apps match these filters.' : 'No app inventory yet. Connect CrowdStrike, Jamf or Intune under Settings › Integrations & sources.' })));
         }
         clear(countEl);
-        countEl.append(h('b', { text: nf(r.total) }), ' installs on ', h('b', { text: nf(r.computers) }), ' computers');
+        if (r.missing) countEl.append(h('b', { text: nf(r.total) }), ' computers missing');
+        else countEl.append(h('b', { text: nf(r.total) }), ' installs on ', h('b', { text: nf(r.computers) }), ' computers');
         clear(foot);
         foot.append(h('span', { class: 'muted', text: 'Showing ' + nf(Math.min(r.rows.length, r.total)) + ' of ' + nf(r.total) }));
         if (r.total > r.rows.length) foot.append(button('Show more', function () { shown += pageSize; load(); }, 'btn-small'));
@@ -1415,6 +1432,7 @@
     verIn.addEventListener('input', function () { clearTimeout(timer); timer = setTimeout(function () { filt.version = verIn.value.trim(); refresh(); }, 300); });
     platSel.addEventListener('change', function () { filt.platform = platSel.value; refresh(); loadPicks(); });
     sortSel.addEventListener('change', function () { filt.sort = sortSel.value; refresh(); });
+    showSel.addEventListener('change', function () { filt.show = showSel.value; refresh(); });
 
     var csvBtn = button('Download CSV', null);
     csvBtn.addEventListener('click', O.busy(csvBtn, function () {
@@ -1429,7 +1447,7 @@
     }, 'btn-small');
 
     var listCard = h('section', { class: 'table-card', 'aria-label': 'App inventory' },
-      h('div', { class: 'toolbar' }, h('label', { class: 'filter-box' }, O.svg([['circle', { cx: '11', cy: '11', r: '7' }], ['path', { d: 'm20 20-3.5-3.5' }]], 14), appIn), verIn, platSel, sortSel, clearBtn, countEl),
+      h('div', { class: 'toolbar' }, h('label', { class: 'filter-box' }, O.svg([['circle', { cx: '11', cy: '11', r: '7' }], ['path', { d: 'm20 20-3.5-3.5' }]], 14), appIn), verIn, showSel, platSel, sortSel, clearBtn, countEl),
       selectedSlot,
       err,
       h('div', { class: 'scroll-x' }, h('table', { class: 'tbl tbl-min-960' }, h('caption', { class: 'sr-only', text: 'App inventory' }),
