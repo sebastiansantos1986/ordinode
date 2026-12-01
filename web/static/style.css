@@ -480,3 +480,15 @@ textarea.input { width: 100%; height: auto; padding: 8px 10px; resize: vertical;
 .card-warn { border-left: 3px solid var(--orange, #F79009); }
 .card-head .pills { display: inline-flex; gap: 8px; align-items: center; }
 .card-note + .inner-table, .card-note + .scroll-x { margin-top: 10px; }
+
+/* App inventory */
+.ver-list { list-style: none; margin: 0; padding: 0; max-height: 360px; overflow-y: auto; }
+.ver-row { display: grid; grid-template-columns: minmax(0, 1fr) 120px 48px; gap: 10px; align-items: center; width: 100%; padding: 7px 4px; border: 0; border-bottom: 1px solid var(--row); background: none; color: var(--text-2); font: inherit; text-align: left; cursor: pointer; }
+.ver-row:hover { background: #F5F8FF; }
+.ver-list li:last-child .ver-row { border-bottom: 0; }
+.ver-name { min-width: 0; overflow-wrap: anywhere; }
+.ver-bar { height: 6px; border-radius: 3px; background: var(--row); overflow: hidden; }
+.ver-bar > span { display: block; height: 100%; background: var(--blue, #2F6FED); }
+.ver-count { text-align: right; font-variant-numeric: tabular-nums; }
+.chip-list { display: flex; flex-wrap: wrap; gap: 6px; }
+.input-narrow { width: 200px; }

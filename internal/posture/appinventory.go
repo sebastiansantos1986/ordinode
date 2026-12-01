@@ -1,0 +1,275 @@
+package posture
+
+import (
+	"encoding/csv"
+	"fmt"
+	"io"
+	"regexp"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/sebastiansantos1986/ordinode/internal/core"
+)
+
+// AppInventoryQuery filters the fleet-wide app inventory.
+type AppInventoryQuery struct {
+	App      string // case-insensitive substring of the app name ("" = every app)
+	Version  string // "24.3" (starts with), "=24.3.1" (exact), or "<24.3" / "<=" / ">" / ">=" (compare)
+	Platform string // "" | windows | macos
+	Sort     string // computer (default) | app | version
+	Offset   int
+	Limit    int // 0 -> 100, max 1000
+}
+
+// AppInventoryRow is one app on one computer.
+type AppInventoryRow struct {
+	DeviceID      string          `json:"device_id"`
+	Computer      string          `json:"computer"`
+	Serial        string          `json:"serial,omitempty"`
+	Platform      string          `json:"platform"`
+	User          string          `json:"user,omitempty"`
+	App           string          `json:"app"`
+	Version       string          `json:"version"`
+	Publisher     string          `json:"publisher,omitempty"`
+	Path          string          `json:"path,omitempty"`
+	Source        core.SourceKind `json:"source"`
+	JamfSeen      *time.Time      `json:"jamf_last_check_in,omitempty"`
+	IntuneSeen    *time.Time      `json:"intune_last_check_in,omitempty"`
+	CrowdStrikeAt *time.Time      `json:"crowdstrike_last_seen,omitempty"`
+}
+
+// AppInventoryCount is a name or version tally.
+type AppInventoryCount struct {
+	Value    string `json:"value"`
+	Platform string `json:"platform,omitempty"`
+	Devices  int    `json:"devices"`
+}
+
+// AppInventoryResult is one page of rows plus tallies over every match.
+type AppInventoryResult struct {
+	Total       int                 `json:"total"`        // matching rows
+	Computers   int                 `json:"computers"`    // computers with a matching row
+	ByPlatform  map[string]int      `json:"by_platform"`  // computers per platform
+	Apps        []AppInventoryCount `json:"apps"`         // top matching app names (max 50)
+	Versions    []AppInventoryCount `json:"versions"`     // versions of the matching apps (max 50)
+	WithoutApps map[string]int      `json:"without_apps"` // computers with no app inventory, per platform
+	Rows        []AppInventoryRow   `json:"rows"`
+	Offset      int                 `json:"offset"`
+	Limit       int                 `json:"limit"`
+	SingleApp   bool                `json:"single_app"` // every match has the same name (versions are meaningful)
+	GeneratedAt time.Time           `json:"generated_at"`
+}
+
+var reVersionOp = regexp.MustCompile(`^(<=|>=|<|>|=)\s*(.+)$`)
+
+func versionMatcher(v string) (func(string) bool, error) {
+	v = strings.TrimSpace(v)
+	if v == "" {
+		return func(string) bool { return true }, nil
+	}
+	if len(v) > 100 {
+		return nil, fmt.Errorf("%w: version filter is too long", core.ErrInvalid)
+	}
+	m := reVersionOp.FindStringSubmatch(v)
+	if m == nil {
+		lv := strings.ToLower(v)
+		return func(x string) bool { return strings.HasPrefix(strings.ToLower(x), lv) }, nil
+	}
+	want := strings.TrimSpace(m[2])
+	return func(x string) bool {
+		if x == "" {
+			return false
+		}
+		c := core.CompareVersions(x, want)
+		switch m[1] {
+		case "=":
+			return strings.EqualFold(x, want) || c == 0
+		case "<":
+			return c < 0
+		case "<=":
+			return c <= 0
+		case ">":
+			return c > 0
+		default:
+			return c >= 0
+		}
+	}, nil
+}
+
+// AppInventory filters every app on every device.
+func AppInventory(devices []core.FleetDevice, q AppInventoryQuery) (*AppInventoryResult, error) {
+	rows, res, err := appInventoryRows(devices, q)
+	if err != nil {
+		return nil, err
+	}
+	if q.Limit <= 0 {
+		q.Limit = 100
+	}
+	q.Limit = min(q.Limit, 1000)
+	q.Offset = max(q.Offset, 0)
+	res.Offset, res.Limit = q.Offset, q.Limit
+	if q.Offset < len(rows) {
+		res.Rows = rows[q.Offset:min(len(rows), q.Offset+q.Limit)]
+	} else {
+		res.Rows = []AppInventoryRow{}
+	}
+	return res, nil
+}
+
+func appInventoryRows(devices []core.FleetDevice, q AppInventoryQuery) ([]AppInventoryRow, *AppInventoryResult, error) {
+	if len(q.App) > 200 {
+		return nil, nil, fmt.Errorf("%w: application filter is too long", core.ErrInvalid)
+	}
+	vm, err := versionMatcher(q.Version)
+	if err != nil {
+		return nil, nil, err
+	}
+	needle := strings.ToLower(strings.TrimSpace(q.App))
+	platform := strings.ToLower(strings.TrimSpace(q.Platform))
+	res := &AppInventoryResult{ByPlatform: map[string]int{}, WithoutApps: map[string]int{}, GeneratedAt: time.Now().UTC()}
+	seen := func(d core.FleetDevice, k core.SourceKind) *time.Time {
+		if p, ok := d.Sources[k]; ok {
+			return p.LastCheckIn
+		}
+		return nil
+	}
+	type key struct{ v, p string }
+	names := map[key]map[string]bool{}
+	versions := map[key]map[string]bool{}
+	var rows []AppInventoryRow
+	for _, d := range devices {
+		if platform != "" && d.Platform != platform {
+			continue
+		}
+		if d.AppsSource == "" {
+			res.WithoutApps[d.Platform]++
+			continue
+		}
+		user := d.User.Email
+		if user == "" {
+			user = d.User.Name
+		}
+		hit := false
+		for _, a := range d.Apps {
+			if needle != "" && !strings.Contains(strings.ToLower(a.Name), needle) {
+				continue
+			}
+			if !vm(a.Version) {
+				continue
+			}
+			hit = true
+			rows = append(rows, AppInventoryRow{DeviceID: d.ID, Computer: d.Hostname, Serial: d.SerialNumber, Platform: d.Platform, User: user,
+				App: a.Name, Version: a.Version, Publisher: a.Publisher, Path: a.Path, Source: d.AppsSource,
+				JamfSeen: seen(d, core.SourceJamf), IntuneSeen: seen(d, core.SourceIntune), CrowdStrikeAt: seen(d, core.SourceCrowdStrike)})
+			nk := key{a.Name, d.Platform}
+			if names[nk] == nil {
+				names[nk] = map[string]bool{}
+			}
+			names[nk][d.ID] = true
+			vk := key{a.Version, d.Platform}
+			if versions[vk] == nil {
+				versions[vk] = map[string]bool{}
+			}
+			versions[vk][d.ID] = true
+		}
+		if hit {
+			res.Computers++
+			res.ByPlatform[d.Platform]++
+		}
+	}
+	tally := func(m map[key]map[string]bool, byVersion bool) []AppInventoryCount {
+		out := make([]AppInventoryCount, 0, len(m))
+		for k, ids := range m {
+			v := k.v
+			if v == "" && byVersion {
+				v = "(no version)"
+			}
+			out = append(out, AppInventoryCount{Value: v, Platform: k.p, Devices: len(ids)})
+		}
+		sort.Slice(out, func(i, j int) bool {
+			if byVersion && out[i].Platform == out[j].Platform {
+				return core.CompareVersions(out[i].Value, out[j].Value) > 0
+			}
+			if out[i].Devices != out[j].Devices {
+				return out[i].Devices > out[j].Devices
+			}
+			return out[i].Value < out[j].Value
+		})
+		if len(out) > 50 {
+			out = out[:50]
+		}
+		return out
+	}
+	res.Apps = tally(names, false)
+	distinct := map[string]bool{}
+	for k := range names {
+		distinct[strings.ToLower(k.v)] = true
+	}
+	res.SingleApp = len(distinct) == 1
+	res.Versions = []AppInventoryCount{}
+	if res.SingleApp || needle != "" {
+		res.Versions = tally(versions, true)
+		sort.SliceStable(res.Versions, func(i, j int) bool { return res.Versions[i].Platform < res.Versions[j].Platform })
+	}
+
+	switch q.Sort {
+	case "app":
+		sort.SliceStable(rows, func(i, j int) bool {
+			if !strings.EqualFold(rows[i].App, rows[j].App) {
+				return strings.ToLower(rows[i].App) < strings.ToLower(rows[j].App)
+			}
+			return strings.ToLower(rows[i].Computer) < strings.ToLower(rows[j].Computer)
+		})
+	case "version":
+		sort.SliceStable(rows, func(i, j int) bool {
+			if c := core.CompareVersions(rows[i].Version, rows[j].Version); c != 0 {
+				return c < 0
+			}
+			return strings.ToLower(rows[i].Computer) < strings.ToLower(rows[j].Computer)
+		})
+	default:
+		sort.SliceStable(rows, func(i, j int) bool {
+			if !strings.EqualFold(rows[i].Computer, rows[j].Computer) {
+				return strings.ToLower(rows[i].Computer) < strings.ToLower(rows[j].Computer)
+			}
+			return strings.ToLower(rows[i].App) < strings.ToLower(rows[j].App)
+		})
+	}
+	res.Total = len(rows)
+	return rows, res, nil
+}
+
+// WriteAppInventoryCSV writes every matching row (no paging).
+func WriteAppInventoryCSV(devices []core.FleetDevice, q AppInventoryQuery, loc *time.Location, w io.Writer) error {
+	rows, _, err := appInventoryRows(devices, q)
+	if err != nil {
+		return err
+	}
+	if loc == nil {
+		loc = time.UTC
+	}
+	ts := func(t *time.Time) string {
+		if t == nil {
+			return ""
+		}
+		return t.In(loc).Format("2006-01-02 15:04")
+	}
+	cw := csv.NewWriter(w)
+	if err := cw.Write([]string{"Computer", "Serial number", "Platform", "User", "Application", "Version", "Publisher", "Application path",
+		"App inventory from", "Jamf last check-in", "Intune last check-in", "CrowdStrike last seen"}); err != nil {
+		return err
+	}
+	for _, r := range rows {
+		row := []string{r.Computer, r.Serial, platformLabel(r.Platform), r.User, r.App, r.Version, r.Publisher, r.Path, string(r.Source),
+			ts(r.JamfSeen), ts(r.IntuneSeen), ts(r.CrowdStrikeAt)}
+		for i := range row {
+			row[i] = NeutralizeCSVCell(row[i])
+		}
+		if err := cw.Write(row); err != nil {
+			return err
+		}
+	}
+	cw.Flush()
+	return cw.Error()
+}

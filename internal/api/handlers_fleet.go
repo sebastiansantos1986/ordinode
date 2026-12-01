@@ -31,6 +31,8 @@ func (a *API) fleetRoutes() {
 	a.handle(p+"posture/sync", route{post: a.postureSync})
 	a.handle(p+"posture/export.csv", route{get: a.postureExportCSV})
 	a.handle(p+"posture/app-paths.csv", route{get: a.postureAppPathsCSV})
+	a.handle(p+"posture/apps", route{get: a.postureAppInventory})
+	a.handle(p+"posture/apps.csv", route{get: a.postureAppInventoryCSV})
 	a.handle(p+"posture/devices/{id}", route{get: a.postureDevice})
 	a.handle(p+"posture/vulnerabilities", route{get: a.postureVulnerabilities})
 	a.handle(p+"posture/query", route{get: a.postureQuery})
@@ -321,6 +323,72 @@ func (a *API) postureAppPathsCSV(w http.ResponseWriter, r *http.Request) {
 	}
 	name := "ordinode-app-paths-" + safeFilename(strings.ReplaceAll(label, " ", "-")) + "-" + time.Now().Format("2006-01-02") + ".csv"
 	a.writeCSV(w, r, name, func(out io.Writer) error { _, err := out.Write(buf.Bytes()); return err })
+}
+
+func appInventoryQuery(r *http.Request) posture.AppInventoryQuery {
+	q := r.URL.Query()
+	atoi := func(s string) int {
+		n := 0
+		for _, c := range s {
+			if c < '0' || c > '9' || n > 1e7 {
+				return n
+			}
+			n = n*10 + int(c-'0')
+		}
+		return n
+	}
+	return posture.AppInventoryQuery{App: q.Get("app"), Version: q.Get("version"), Platform: q.Get("platform"), Sort: q.Get("sort"),
+		Offset: atoi(q.Get("offset")), Limit: atoi(q.Get("limit"))}
+}
+
+// postureAppInventory lists every app on every computer
+// (?app=&version=&platform=&sort=&offset=&limit=).
+func (a *API) postureAppInventory(w http.ResponseWriter, r *http.Request) {
+	s := a.cfg.Services.Posture
+	if !a.available(w, r, s) {
+		return
+	}
+	snap, err := s.Snapshot(r.Context(), false)
+	if err != nil {
+		a.fail(w, r, err)
+		return
+	}
+	res, err := posture.AppInventory(snap.Devices, appInventoryQuery(r))
+	if err != nil {
+		a.fail(w, r, err)
+		return
+	}
+	a.writeJSON(w, http.StatusOK, res)
+}
+
+// postureAppInventoryCSV downloads every row of the same filter (&tz=).
+func (a *API) postureAppInventoryCSV(w http.ResponseWriter, r *http.Request) {
+	s := a.cfg.Services.Posture
+	if !a.available(w, r, s) {
+		return
+	}
+	var loc *time.Location
+	if tz := r.URL.Query().Get("tz"); tz != "" && len(tz) < 64 {
+		if l, err := time.LoadLocation(tz); err == nil {
+			loc = l
+		}
+	}
+	snap, err := s.Snapshot(r.Context(), false)
+	if err != nil {
+		a.fail(w, r, err)
+		return
+	}
+	q := appInventoryQuery(r)
+	var buf bytes.Buffer
+	if err := posture.WriteAppInventoryCSV(snap.Devices, q, loc, &buf); err != nil {
+		a.fail(w, r, err)
+		return
+	}
+	label := "all"
+	if q.App != "" {
+		label = safeFilename(strings.ReplaceAll(strings.TrimSpace(q.App), " ", "-"))
+	}
+	a.writeCSV(w, r, "ordinode-app-inventory-"+label+"-"+time.Now().Format("2006-01-02")+".csv", func(out io.Writer) error { _, err := out.Write(buf.Bytes()); return err })
 }
 
 func (a *API) postureDevice(w http.ResponseWriter, r *http.Request) {
