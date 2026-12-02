@@ -600,11 +600,12 @@
 
   var GROUP_FIELDS = ['Platform', 'OSRelease', 'OSVersion', 'OSStatus', 'RiskLevel', 'Compliance', 'Encrypted', 'LastSeenAt', 'Model', 'Architecture', 'InMDM', 'MDMStatus', 'HasAgent', 'InIntune', 'InJamf', 'InCrowdStrike', 'CrowdStrikeReporting'];
   var EXAMPLES = [
-    ['Windows 11 PCs seen in the last 7 days', 'e/ Device f/ Platform = windows f/ OSRelease = 11 f/ LastSeenAt < 7d'],
-    ['Macs without FileVault', 'e/ Device f/ Platform = macos f/ Encrypted = false'],
-    ['Devices running Google Chrome', 'e/ Device r/ ( e/ App f/ Name = "Google Chrome" )'],
-    ['Devices without the Ordinode Agent', 'e/ Device f/ HasAgent = false'],
-    ['High or critical risk', 'e/ Device f/ RiskLevel in (critical,high)']
+    ['Windows 11 seen this week', 'os:windows release:11 seen:<7d'],
+    ['Macs without FileVault', 'os:macos encrypted:no'],
+    ['Running Google Chrome', 'app:"Google Chrome"'],
+    ['Missing CrowdStrike', 'crowdstrike:no seen:<7d'],
+    ['Quiet in Intune, alive in CrowdStrike', 'intune.seen:>14d crowdstrike.seen:<1d'],
+    ['High or critical risk', 'risk:critical,high']
   ];
 
   function viewExplore(ctx) {
@@ -617,11 +618,11 @@
       var appNames = [];
       Object.keys(cfg.app_names || {}).forEach(function (p) { (cfg.app_names[p] || []).slice(0, 300).forEach(function (a) { if (appNames.indexOf(a.name) < 0) appNames.push(a.name); }); });
 
-      var q0 = ctx.query.get('q') || 'e/ Device f/ Platform = windows';
-      var mode = 'builder';
+      var q0 = ctx.query.get('q') || 'os:windows seen:<7d';
+      var mode = 'text';
       var rows = [];
-      var text = h('textarea', { class: 'input query-text', rows: '3', spellcheck: 'false', 'aria-label': 'Query text', 'aria-describedby': 'q-status' });
-      text.value = q0;
+      var sbx = O.searchBox({ value: q0, label: 'Search devices', onRun: function () { run(); } });
+      var text = sbx.input;
       var status = h('p', { class: 'card-note', id: 'q-status', 'aria-live': 'polite' });
       var builderBox = h('div', { class: 'builder' });
       var dl = h('datalist', { id: 'app-names' }, appNames.map(function (n) { return h('option', { value: n }); }));
@@ -739,18 +740,17 @@
         h('p', { class: 'card-note', text: 'e/ picks an entity, f/ adds a filter (all must match), r/ ( … ) requires a related record, not r/ ( … ) requires none. Combine whole queries with and / or.' }));
 
       ctx.mount(crumbs([['Security posture'], ['Explore']]),
-        pageHead('Explore', 'Ask which devices match, with the builder or the query language'),
-        h('section', { class: 'card', 'aria-label': 'Query' },
-          h('div', { class: 'card-head' }, h('h2', { text: 'Which devices?' }), modeSeg),
-          builderBox, text, dl, status,
+        pageHead('Explore', 'Search every device across Intune, Jamf, CrowdStrike and Ordinode'),
+        h('section', { class: 'card', 'aria-label': 'Search' },
+          h('div', { class: 'card-head' }, h('h2', { text: 'Which devices?' }), h('span', { class: 'muted small', text: 'Enter runs it · Tab completes' })),
+          sbx.el, dl,
           h('div', { class: 'actions' }, runBtn, h('label', { class: 'inline-field' }, 'Group by', groupSel), saveBtn,
-            button('Copy query', function () { O.copyText(text.value.trim(), 'Query'); })),
+            button('Copy search', function () { O.copyText(text.value.trim(), 'Search'); })),
           saveSlot,
           h('div', { class: 'examples' }, h('span', { class: 'muted small', text: 'Examples: ' }), EXAMPLES.map(function (x) {
-            return h('button', { type: 'button', class: 'btn-link small', onClick: function () { text.value = x[1]; setMode(mode); parseSoon(); run(); } }, x[0]);
+            return h('button', { type: 'button', class: 'btn-link small', onClick: function () { sbx.setValue(x[1]); run(); } }, x[0]);
           }))),
-        results, refList);
-      setMode('builder');
+        results);
       if (ctx.query.get('q')) run();
     });
   }

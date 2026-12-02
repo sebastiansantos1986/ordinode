@@ -497,6 +497,24 @@ func Parse(src string) (Query, error) { return ParseContext(context.Background()
 
 // ParseContext is Parse that stops when ctx is done (returning ctx.Err()).
 func ParseContext(ctx context.Context, src string) (Query, error) {
+	if !IsLegacy(src) {
+		legacy, err := Translate(src)
+		if err != nil {
+			return nil, err
+		}
+		q, err := parseLegacy(ctx, legacy)
+		if err != nil {
+			if e, ok := err.(*Error); ok {
+				return nil, &Error{Msg: e.Msg, Position: 0}
+			}
+			return nil, err
+		}
+		return q, nil
+	}
+	return parseLegacy(ctx, src)
+}
+
+func parseLegacy(ctx context.Context, src string) (Query, error) {
 	if err := checkLength(src); err != nil {
 		return nil, err
 	}

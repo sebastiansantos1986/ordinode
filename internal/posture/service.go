@@ -881,7 +881,8 @@ func (s *Service) Parse(ctx context.Context, src string) (*core.QueryParse, erro
 	if err != nil {
 		return nil, err
 	}
-	return &core.QueryParse{OK: true, Clauses: b, Description: query.Describe(q)}, nil
+	expanded, _ := query.Translate(src)
+	return &core.QueryParse{OK: true, Clauses: b, Description: query.Describe(q), Expanded: expanded}, nil
 }
 
 // ---------------------------------------------------------------------------
@@ -929,7 +930,7 @@ func (s *Service) Config(ctx context.Context) (*core.FleetConfigSummary, error) 
 		return nil, err
 	}
 	out := &core.FleetConfigSummary{SoftwareRules: snap.Rules, AppNames: s.appNames(snap), TrackedPatches: snap.Patches,
-		KBReporting: core.KBReporting{Devices: snap.KBReportingDevices}, Dashboards: refs(cfg.dashboards), Reference: query.Reference()}
+		KBReporting: core.KBReporting{Devices: snap.KBReportingDevices}, Dashboards: refs(cfg.dashboards), Reference: query.Reference(), SearchFields: query.SearchFields()}
 	if c := capabilityOf(s.sourceStatus(ctx, core.SourceIntune), "kb_reports"); c != nil {
 		out.KBReporting.Configured = c.State != core.SourceStateNotConfigured && c.State != core.SourceStateDisabled && c.State != ""
 		out.KBReporting.Error = c.Error

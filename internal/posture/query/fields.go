@@ -170,6 +170,24 @@ func presenceOS(d *core.FleetDevice, k core.SourceKind) any {
 	return nil
 }
 
+// presenceRevision is the fourth part of a Windows version a source
+// reports (10.0.26100.7171 -> 7171), or nil.
+func presenceRevision(d *core.FleetDevice, k core.SourceKind) any {
+	p, ok := d.Sources[k]
+	if !ok {
+		return nil
+	}
+	parts := strings.Split(strings.TrimSpace(p.OSVersion), ".")
+	if len(parts) < 4 {
+		return nil
+	}
+	n, err := strconv.Atoi(parts[3])
+	if err != nil {
+		return nil
+	}
+	return float64(n)
+}
+
 func dev(rec any) *core.FleetDevice { return rec.(*core.FleetDevice) }
 
 func vulnSummaryInt(d *core.FleetDevice, pick func(*core.VulnSummary) int) any {
@@ -266,6 +284,8 @@ func init() {
 				return nil
 			}, desc: "Falcon host type: Workstation, Server, Domain Controller"},
 			{name: "IntuneOSVersion", typ: typeString, get: func(r any) any { return presenceOS(dev(r), core.SourceIntune) }, desc: "OS version Intune reports (e.g. 10.0.26100.7171). AzureActiveDirectoryOSVersion is read as this"},
+			{name: "IntuneOSRevision", typ: typeNumber, get: func(r any) any { return presenceRevision(dev(r), core.SourceIntune) }, desc: "Windows patch level (UBR) Intune reports: 7171 in 10.0.26100.7171"},
+			{name: "CrowdStrikeOSRevision", typ: typeNumber, get: func(r any) any { return presenceRevision(dev(r), core.SourceCrowdStrike) }, desc: "Windows patch level (UBR) CrowdStrike reports"},
 			{name: "CrowdStrikeOSVersion", typ: typeString, get: func(r any) any { return presenceOS(dev(r), core.SourceCrowdStrike) }, desc: "OS version the Falcon sensor reports"},
 			{name: "JamfOSVersion", typ: typeString, get: func(r any) any { return presenceOS(dev(r), core.SourceJamf) }, desc: "macOS version Jamf reports"},
 			{name: "IntuneLastSeenAt", typ: typeDate, get: func(r any) any { return presenceSeen(dev(r), core.SourceIntune) }, desc: "Last Intune sync"},

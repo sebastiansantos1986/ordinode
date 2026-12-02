@@ -860,6 +860,17 @@ type QueryParse struct {
 	Description string          `json:"description,omitempty"`
 	Error       string          `json:"error,omitempty"`
 	Position    *int            `json:"position,omitempty"`
+	// Expanded is the search in the e/ f/ r/ language it runs as
+	// (Ordinode search is translated; e/ queries are returned as is).
+	Expanded string `json:"expanded,omitempty"`
+}
+
+// SearchField documents one field of Ordinode search (autocomplete).
+type SearchField struct {
+	Name     string   `json:"name"`
+	Kind     string   `json:"kind"`
+	Desc     string   `json:"desc"`
+	Examples []string `json:"examples,omitempty"`
 }
 
 // QueryField documents one field of a query entity.
@@ -905,6 +916,7 @@ type FleetConfigSummary struct {
 	KBReporting      KBReporting               `json:"kb_reporting"`
 	Dashboards       []DashboardRef            `json:"dashboards"`
 	Reference        map[string]QueryEntity    `json:"reference"`
+	SearchFields     []SearchField             `json:"search_fields"`
 	SuggestedWidgets []SuggestedWidget         `json:"suggested_widgets"`
 }
 

@@ -13,7 +13,9 @@ import (
 
 var fieldWords = map[string]string{
 	"Hostname": "name", "SerialNumber": "serial number", "OSName": "operating system", "OSVersion": "OS version", "OSRelease": "OS release",
-	"OSBuild": "Windows build", "OSRevision": "Windows update revision", "OSStatus": "OS status", "User": "user", "Email": "user email",
+	"OSBuild": "Windows build", "OSRevision": "Windows patch level",
+	"IntuneOSVersion": "Intune OS version", "IntuneOSRevision": "Intune patch level", "CrowdStrikeOSVersion": "CrowdStrike OS version",
+	"CrowdStrikeOSRevision": "CrowdStrike patch level", "JamfOSVersion": "Jamf OS version", "AppCount": "installed app count", "OSStatus": "OS status", "User": "user", "Email": "user email",
 	"LastSeenAt": "last seen", "Encrypted": "disk encrypted", "Compliance": "Intune compliance", "RiskLevel": "risk level", "RiskScore": "risk score",
 	"InIntune": "in Intune", "InJamf": "in Jamf", "HasAgent": "Ordinode Agent installed", "InMDM": "in Ordinode MDM", "MDMStatus": "MDM status",
 	"InCrowdStrike": "in CrowdStrike", "CrowdStrikeReporting": "Falcon sensor reporting", "CrowdStrikeLastSeenAt": "Falcon last seen",

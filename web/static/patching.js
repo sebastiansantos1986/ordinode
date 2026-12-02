@@ -591,7 +591,7 @@
   var PT_DASHBOARD = 'Patch Tuesday';
   var PT_DEFAULT = {
     title: 'Windows 11 not on this month\'s build',
-    query: 'e/ Device f/ CrowdstrikeFalconOSDistribution = 11 f/ FalconSpotlightOSType = windows f/ LastSeenAt < 7d f/ AzureActiveDirectoryOSVersion !contains_any (.9911,.9968,.9974,.10068,.10075,.3501,.3620,.7711) f/ IntuneOSVersion !contains_any (.9911,.9968,.9974,.10068,.10075,.3501,.3620,.7711)'
+    query: 'os:windows release:11 seen:<7d intune.patch:!9911,9968,9974,10068,10075,3501,3620,7711'
   };
 
   function patchTuesday(year, month) {
@@ -665,8 +665,8 @@
 
       var listSlot = h('div');
       var titleIn = h('input', { type: 'text', maxlength: '80', 'aria-label': 'Search name', value: cur.title });
-      var text = h('textarea', { class: 'input query-text', rows: '4', spellcheck: 'false', 'aria-label': 'Query' });
-      text.value = cur.query;
+      var sb = O.searchBox({ value: cur.query, label: 'Search', rows: 2, onRun: function () { run(); } });
+      var text = { get value() { return sb.value(); }, set value(v) { sb.setValue(v); } };
       var status = h('p', { class: 'card-note', 'aria-live': 'polite' });
       var results = h('div', { 'aria-live': 'polite' });
       var biSlot = h('div');
@@ -676,7 +676,7 @@
         clear(listSlot);
         listSlot.append(h('section', { class: 'card', 'aria-labelledby': 'pt-saved' },
           h('div', { class: 'card-head' }, h('h2', { id: 'pt-saved', text: 'Saved searches' }),
-            button('New search', function () { cur = { id: null, title: 'New search', query: 'e/ Device f/ Platform = windows f/ LastSeenAt < 7d' }; load(); }, 'btn-small', { 'data-write': true })),
+            button('New search', function () { cur = { id: null, title: 'New search', query: 'os:windows seen:<7d' }; load(); }, 'btn-small', { 'data-write': true })),
           searches.length ? h('ul', { class: 'ver-list' }, searches.map(function (x) {
             return h('li', null, h('button', { type: 'button', class: 'ver-row' + (x.id === cur.id ? ' is-on' : ''), onClick: function () { cur = { id: x.id, title: x.title, query: x.query }; load(); } },
               h('span', { class: 'ver-name' }, x.title), h('span'), h('span', { class: 'ver-count', text: x.count == null ? '' : nfmt(x.count) })));
@@ -744,7 +744,6 @@
       }
 
       var runBtn = button('Run', function () { run(); }, 'btn-primary');
-      text.addEventListener('keydown', function (ev) { if (ev.key === 'Enter' && (ev.metaKey || ev.ctrlKey)) { ev.preventDefault(); run(); } });
       var saveBtn = button('Save', null, '', { 'data-write': true });
       saveBtn.addEventListener('click', O.busy(saveBtn, function () {
         var t = titleIn.value.trim() || 'Untitled search';
@@ -779,15 +778,12 @@
         biSlot.append(powerBIPanel(powerBIM('api/v1/posture/query.csv', { q: text.value.trim(), tz: userTZ() }, 'Ordinode: ' + (titleIn.value.trim() || 'Patch Tuesday search'))));
         biSlot.scrollIntoView({ behavior: 'smooth', block: 'start' });
       });
-      var exploreLink = h('a', { href: '#/posture/explore', class: 'btn btn-link', text: 'Field reference' });
-      exploreLink.addEventListener('click', function (ev) { ev.preventDefault(); location.hash = '#/posture/explore?q=' + encodeURIComponent(text.value.trim()); });
 
       var editor = h('section', { class: 'card', 'aria-labelledby': 'pt-q' },
-        h('div', { class: 'card-head' }, h('h2', { id: 'pt-q', text: 'Search' }), h('span', { class: 'muted small', text: 'Ctrl/⌘ + Enter runs it' })),
+        h('div', { class: 'card-head' }, h('h2', { id: 'pt-q', text: 'Search' }), h('span', { class: 'muted small', text: 'Enter runs it · Tab completes' })),
         field('Name', titleIn),
-        field('Query', text, 'e/ Device f/ Field op value … Use !contains_any (…) for "none of", LastSeenAt < 7d for "seen in the last 7 days". IntuneOSVersion, CrowdStrikeOSVersion and JamfOSVersion compare what each tool reports.'),
-        status,
-        h('div', { class: 'form-actions' }, runBtn, saveBtn, csvBtn, biBtn, exploreLink, delBtn));
+        sb.el,
+        h('div', { class: 'form-actions' }, runBtn, saveBtn, csvBtn, biBtn, delBtn), status);
 
       ctx.mount(crumbs([['Patch management'], ['Patch Tuesday']]),
         pageHead('Patch Tuesday', 'Patch Tuesday was ' + fmtLong(pt) + '. Saved searches find devices that are not on this month\'s builds.', []),

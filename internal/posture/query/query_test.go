@@ -145,7 +145,7 @@ func TestQueryErrorsPointAtTheProblem(t *testing.T) {
 		{"e/ Device f/ RiskScore > high", `is not a number`, 25},
 		{"e/ Device f/ LastSeenAt < soon", `is not a date or duration`, 26},
 		{"e/ Device f/ Platform = windows ) x", `Unexpected text "\) x"`, 32},
-		{"", `Expected "e/"`, 0},
+		{"", `Type a search`, 0}, // Ordinode search (simple.go) handles non-e/ text
 	}
 	for _, c := range cases {
 		_, err := Parse(c.src)

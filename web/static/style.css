@@ -499,3 +499,15 @@ textarea.input { width: 100%; height: auto; padding: 8px 10px; resize: vertical;
 .pt-grid { display: grid; grid-template-columns: minmax(240px, 1fr) minmax(0, 2.2fr); gap: 16px; align-items: start; }
 @media (max-width: 1000px) { .pt-grid { grid-template-columns: 1fr; } }
 .ver-row.is-on { background: var(--blue-bg); color: var(--blue); }
+/* Ordinode search box */
+.search-box { display: grid; gap: 6px; }
+.search-wrap { position: relative; }
+.search-input { width: 100%; min-height: 44px; padding: 10px 12px; font-family: var(--mono); font-size: 13px; resize: vertical; }
+.search-suggest { position: absolute; z-index: 30; left: 0; right: 0; top: 100%; margin: 2px 0 0; padding: 4px 0; list-style: none; background: #fff; border: 1px solid var(--border, #EAECF0); border-radius: 8px; box-shadow: 0 8px 24px rgba(16,24,40,.12); max-height: 280px; overflow-y: auto; }
+.search-suggest li { display: flex; gap: 12px; justify-content: space-between; padding: 6px 12px; cursor: pointer; }
+.search-suggest li.on, .search-suggest li:hover { background: var(--blue-bg); }
+.search-explain { margin: 0; font-size: 12.5px; color: var(--text-2, #475467); min-height: 18px; }
+.search-explain.ok { color: #067647; }
+.search-explain.bad { color: var(--red); }
+.search-help summary { cursor: pointer; font-size: 12.5px; color: var(--blue); }
+.search-rules { margin: 8px 0; padding-left: 18px; font-size: 12.5px; line-height: 1.8; }
