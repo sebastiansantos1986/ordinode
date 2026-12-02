@@ -47,6 +47,10 @@ func routeURL(r FleetRoute) string {
 	switch r.Pattern {
 	case "reports/evidence":
 		url += "?kind=posture"
+	case "posture/query.csv":
+		url += "?q=e/%20Device"
+	case "posture/app-paths.csv":
+		url += "?app=zoom"
 	}
 	return url
 }

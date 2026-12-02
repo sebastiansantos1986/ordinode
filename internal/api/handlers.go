@@ -652,6 +652,7 @@ const (
 type createAPITokenRequest struct {
 	Name      string     `json:"name"`
 	ExpiresAt *time.Time `json:"expires_at"`
+	ReadOnly  bool       `json:"read_only"`
 }
 
 func (a *API) listAPITokens(w http.ResponseWriter, r *http.Request) {
@@ -702,7 +703,11 @@ func (a *API) createAPIToken(w http.ResponseWriter, r *http.Request) {
 		a.fail(w, r, invalidf("\"expires_at\" must be at most 365 days in the future"))
 		return
 	}
-	tok, secret, err := a.cfg.Services.APITokens.Create(r.Context(), req.Name, req.ExpiresAt)
+	create := a.cfg.Services.APITokens.Create
+	if req.ReadOnly {
+		create = a.cfg.Services.APITokens.CreateReadOnly
+	}
+	tok, secret, err := create(r.Context(), req.Name, req.ExpiresAt)
 	if err != nil {
 		a.fail(w, r, err)
 		return

@@ -306,6 +306,14 @@ func (f *fakeAPITokens) Create(ctx context.Context, name string, exp *time.Time)
 	return f.create(ctx, name, exp)
 }
 
+func (f *fakeAPITokens) CreateReadOnly(ctx context.Context, name string, exp *time.Time) (*core.APIToken, string, error) {
+	t, secret, err := f.Create(ctx, name, exp)
+	if t != nil {
+		t.ReadOnly = true
+	}
+	return t, secret, err
+}
+
 func (f *fakeAPITokens) List(ctx context.Context, p core.Page) ([]core.APIToken, error) {
 	if f.list == nil {
 		return nil, core.ErrNotImplemented

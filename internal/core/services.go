@@ -359,6 +359,8 @@ type APITokenService interface {
 	// Create returns the token and its secret (core.RandomSecret, shown once).
 	// Duplicate name -> ErrConflict.
 	Create(ctx context.Context, name string, expiresAt *time.Time) (*APIToken, string, error)
+	// CreateReadOnly is Create for a token that acts as a viewer.
+	CreateReadOnly(ctx context.Context, name string, expiresAt *time.Time) (*APIToken, string, error)
 	List(ctx context.Context, p Page) ([]APIToken, error)
 	Revoke(ctx context.Context, id string) error
 	// Authenticate resolves a bearer secret: unknown, revoked or expired ->

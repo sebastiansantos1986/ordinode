@@ -487,3 +487,18 @@ func TestClientIPHook(t *testing.T) {
 		t.Fatal(w.Body.String())
 	}
 }
+
+func TestReadOnlyAPITokenIsViewer(t *testing.T) {
+	h := newHarness(t)
+	h.tokens.mu.Lock()
+	if h.tokens.secrets == nil {
+		h.tokens.secrets = map[string]*core.APIToken{}
+	}
+	h.tokens.secrets["ro-secret"] = &core.APIToken{ID: "tok_ro", Name: "powerbi", ReadOnly: true}
+	h.tokens.mu.Unlock()
+	res := h.do("GET", "/api/v1/auth/me", nil, withAuth("Bearer ro-secret"))
+	if res.Code != 200 {
+		t.Fatalf("read: %d %s", res.Code, res.Body.String())
+	}
+	wantError(t, h.do("POST", "/api/v1/enrollment-tokens", strings.NewReader(`{"description":"x"}`), withAuth("Bearer ro-secret")), 403, "forbidden")
+}

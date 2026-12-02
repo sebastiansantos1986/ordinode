@@ -250,7 +250,7 @@ func (s *Store) ListCertificates(ctx context.Context, deviceID string) ([]core.C
 // --- API tokens ----------------------------------------------------------------
 
 var apiTokenCols = []string{
-	"id", "name", "token_hash", "prefix", "expires_at", "revoked_at", "last_used_at", "created_at",
+	"id", "name", "token_hash", "prefix", "expires_at", "revoked_at", "last_used_at", "created_at", "read_only",
 }
 
 var (
@@ -263,7 +263,7 @@ func scanAPIToken(r rowScanner) (*core.APIToken, error) {
 		t                         core.APIToken
 		expires, revoked, lastUse sql.NullTime
 	)
-	if err := r.Scan(&t.ID, &t.Name, &t.TokenHash, &t.Prefix, &expires, &revoked, &lastUse, &t.CreatedAt); err != nil {
+	if err := r.Scan(&t.ID, &t.Name, &t.TokenHash, &t.Prefix, &expires, &revoked, &lastUse, &t.CreatedAt, &t.ReadOnly); err != nil {
 		return nil, err
 	}
 	t.ExpiresAt, t.RevokedAt, t.LastUsedAt = timePtr(expires), timePtr(revoked), timePtr(lastUse)
@@ -273,7 +273,7 @@ func scanAPIToken(r rowScanner) (*core.APIToken, error) {
 
 func (s *Store) CreateAPIToken(ctx context.Context, t *core.APIToken) error {
 	_, err := s.db.ExecContext(ctx, sqlInsertAPIToken,
-		t.ID, t.Name, t.TokenHash, t.Prefix, nullTS(t.ExpiresAt), nullTS(t.RevokedAt), nullTS(t.LastUsedAt), ts(t.CreatedAt))
+		t.ID, t.Name, t.TokenHash, t.Prefix, nullTS(t.ExpiresAt), nullTS(t.RevokedAt), nullTS(t.LastUsedAt), ts(t.CreatedAt), t.ReadOnly)
 	return mapErr(err, "create api token")
 }
 

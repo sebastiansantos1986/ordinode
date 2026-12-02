@@ -1440,6 +1440,16 @@
       try { tz = Intl.DateTimeFormat().resolvedOptions().timeZone || ''; } catch (e) { tz = ''; }
       return O.download('/posture/apps.csv?' + search({ tz: tz }).toString(), 'app-inventory.csv').catch(function (e) { toast(errMsg(e)); });
     }));
+    var biSlot = h('div');
+    var biBtn = button('Power BI', function () {
+      clear(biSlot);
+      var params = {};
+      search({ tz: (function () { try { return Intl.DateTimeFormat().resolvedOptions().timeZone || ''; } catch (e) { return ''; } })() }).forEach(function (v, k) {
+        if (params[k] === undefined) params[k] = v; else params[k] = [].concat(params[k], v);
+      });
+      if (O.powerBIM) biSlot.append(O.powerBIPanel(O.powerBIM('api/v1/posture/apps.csv', params, 'Ordinode app inventory' + (filt.names.length ? ': ' + filt.names.slice(0, 3).join(', ') + (filt.names.length > 3 ? '…' : '') : ''))));
+      biSlot.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    });
     var clearBtn = button('Clear filters', function () {
       filt.names = []; filt.app = ''; filt.version = ''; filt.platform = '';
       appIn.value = ''; verIn.value = ''; platSel.value = '';
@@ -1455,11 +1465,12 @@
       foot);
 
     ctx.mount(crumbs([['Computers'], ['App inventory']]),
-      pageHead('App inventory', 'Find an app, pick every name it uses on Windows and macOS, then filter by version: 30.9 (starts with), =30.9.208 (exact), <30.9, >=30.9.', [csvBtn]),
+      pageHead('App inventory', 'Find an app, pick every name it uses on Windows and macOS, then filter by version: 30.9 (starts with), =30.9.208 (exact), <30.9, >=30.9.', [biBtn, csvBtn]),
       stats,
       pickSlot,
       versionsSlot,
-      listCard);
+      listCard,
+      biSlot);
     drawSelected();
     if (appIn.value) loadPicks();
     return load();

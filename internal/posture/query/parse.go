@@ -13,10 +13,34 @@ import (
 const MaxQueryLength = 4000
 
 // Operators, longest / most specific first (PatchOps OPERATORS order).
-var operators = []string{"not_contains", "contains_any", "contains_all", "not_in", "starts_with", "ends_with", "not_exists",
+var operators = []string{"not_contains_any", "not_contains_all", "not_starts_with", "not_ends_with",
+	"not_contains", "contains_any", "contains_all", "not_in", "starts_with", "ends_with", "not_exists",
 	"contains", "exists", "in", "!=", ">=", "<=", "=", ">", "<", "~"}
 
 func unaryOp(op string) bool { return op == "exists" || op == "not_exists" }
+
+// negatedOp maps an operator written after "!" to its negation.
+func negatedOp(op string) (string, bool) {
+	switch op {
+	case "contains", "~":
+		return "not_contains", true
+	case "in":
+		return "not_in", true
+	case "exists":
+		return "not_exists", true
+	case "contains_any", "contains_all", "starts_with", "ends_with":
+		return "not_" + op, true
+	case "not_contains":
+		return "contains", true
+	case "not_in":
+		return "in", true
+	case "not_exists":
+		return "exists", true
+	case "not_contains_any", "not_contains_all", "not_starts_with", "not_ends_with":
+		return strings.TrimPrefix(op, "not_"), true
+	}
+	return "", false
+}
 
 // isSpace matches JavaScript's \s.
 func isSpace(r rune) bool { return unicode.IsSpace(r) || r == '\uFEFF' }
@@ -265,6 +289,13 @@ func (p *parser) parseFilter(e *entityDef) (*Node, error) {
 	}
 	p.skip()
 	op := ""
+	// "!op" negates any word operator: !contains_any, !in, !starts_with, !exists…
+	// ("!=" is its own operator).
+	bang := false
+	if p.pos < len(p.in) && p.in[p.pos] == '!' && p.pos+1 < len(p.in) && p.in[p.pos+1] != '=' {
+		bang = true
+		p.pos++
+	}
 	for _, cand := range operators {
 		if isWord(rune(cand[0])) {
 			if k := litCI(p.in, p.pos, cand); k >= 0 && boundary(p.in, k) {
@@ -280,6 +311,13 @@ func (p *parser) parseFilter(e *entityDef) (*Node, error) {
 		return nil, p.errf(`Expected an operator after "`+fieldName+`" (=, !=, <, >, contains, contains_any, in, exists…)`, p.pos)
 	}
 	p.pos += len([]rune(op))
+	if bang {
+		neg, ok := negatedOp(op)
+		if !ok {
+			return nil, p.errf(`"!`+op+`" is not an operator; use != or a word operator such as !contains_any`, p.pos-len([]rune(op))-1)
+		}
+		op = neg
+	}
 	node := &Node{Type: "filter", Field: f.name, Op: op}
 	if unaryOp(op) {
 		return node, nil

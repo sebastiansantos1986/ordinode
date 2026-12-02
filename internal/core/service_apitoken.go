@@ -12,6 +12,15 @@ type apiTokenService struct{ *base }
 
 // Create implements APITokenService.
 func (s *apiTokenService) Create(ctx context.Context, name string, expiresAt *time.Time) (*APIToken, string, error) {
+	return s.create(ctx, name, expiresAt, false)
+}
+
+// CreateReadOnly implements APITokenService.
+func (s *apiTokenService) CreateReadOnly(ctx context.Context, name string, expiresAt *time.Time) (*APIToken, string, error) {
+	return s.create(ctx, name, expiresAt, true)
+}
+
+func (s *apiTokenService) create(ctx context.Context, name string, expiresAt *time.Time, readOnly bool) (*APIToken, string, error) {
 	name = strings.TrimSpace(name)
 	if name == "" {
 		return nil, "", fmt.Errorf("api token: name required: %w", ErrInvalid)
@@ -32,12 +41,13 @@ func (s *apiTokenService) Create(ctx context.Context, name string, expiresAt *ti
 		TokenHash: HashSecret(secret),
 		Prefix:    secret[:6],
 		ExpiresAt: exp,
+		ReadOnly:  readOnly,
 		CreatedAt: now,
 	}
 	if err := s.store.CreateAPIToken(ctx, t); err != nil {
 		return nil, "", fmt.Errorf("api token: create: %w", err)
 	}
-	s.audit(ctx, "api_token.created", "api_token", t.ID, map[string]string{"name": t.Name})
+	s.audit(ctx, "api_token.created", "api_token", t.ID, map[string]string{"name": t.Name, "read_only": fmt.Sprint(readOnly)})
 	return t, secret, nil
 }
 

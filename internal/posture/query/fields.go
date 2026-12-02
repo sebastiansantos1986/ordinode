@@ -163,6 +163,13 @@ func presenceSeen(d *core.FleetDevice, k core.SourceKind) any {
 	return timeVal(p.LastCheckIn)
 }
 
+func presenceOS(d *core.FleetDevice, k core.SourceKind) any {
+	if p, ok := d.Sources[k]; ok && p.OSVersion != "" {
+		return p.OSVersion
+	}
+	return nil
+}
+
 func dev(rec any) *core.FleetDevice { return rec.(*core.FleetDevice) }
 
 func vulnSummaryInt(d *core.FleetDevice, pick func(*core.VulnSummary) int) any {
@@ -258,6 +265,9 @@ func init() {
 				}
 				return nil
 			}, desc: "Falcon host type: Workstation, Server, Domain Controller"},
+			{name: "IntuneOSVersion", typ: typeString, get: func(r any) any { return presenceOS(dev(r), core.SourceIntune) }, desc: "OS version Intune reports (e.g. 10.0.26100.7171). AzureActiveDirectoryOSVersion is read as this"},
+			{name: "CrowdStrikeOSVersion", typ: typeString, get: func(r any) any { return presenceOS(dev(r), core.SourceCrowdStrike) }, desc: "OS version the Falcon sensor reports"},
+			{name: "JamfOSVersion", typ: typeString, get: func(r any) any { return presenceOS(dev(r), core.SourceJamf) }, desc: "macOS version Jamf reports"},
 			{name: "IntuneLastSeenAt", typ: typeDate, get: func(r any) any { return presenceSeen(dev(r), core.SourceIntune) }, desc: "Last Intune sync"},
 			{name: "JamfLastSeenAt", typ: typeDate, get: func(r any) any { return presenceSeen(dev(r), core.SourceJamf) }, desc: "Last Jamf check-in"},
 			{name: "InCrowdStrike", typ: typeBool, get: func(r any) any { return has(dev(r), core.SourceCrowdStrike) }, desc: "Has a CrowdStrike Falcon host record"},
@@ -486,7 +496,10 @@ var fieldAliases = map[string]map[string]string{
 		"lastseenat": "LastSeenAt", "name": "Hostname", "devicename": "Hostname", "serial": "SerialNumber", "os": "OSName",
 		"osdistribution": "OSRelease", "user": "User", "username": "User", "upn": "Email", "falconlastseen": "CrowdStrikeLastSeenAt",
 		"crowdstrikelastseen": "CrowdStrikeLastSeenAt", "sensorversion": "CrowdStrikeSensorVersion", "agentversion": "CrowdStrikeSensorVersion",
-		"falconsensorversion": "CrowdStrikeSensorVersion", "reducedfunctionalitymode": "CrowdStrikeRFM"},
+		"falconsensorversion": "CrowdStrikeSensorVersion", "reducedfunctionalitymode": "CrowdStrikeRFM",
+		"azureactivedirectoryosversion": "IntuneOSVersion", "entraosversion": "IntuneOSVersion", "aadosversion": "IntuneOSVersion",
+		"intuneosversion": "IntuneOSVersion", "falconosversion": "CrowdStrikeOSVersion", "crowdstrikefalconosversion": "CrowdStrikeOSVersion",
+		"jamfosversion": "JamfOSVersion"},
 	"vulnerability": {"id": "CVE", "cveid": "CVE", "severity": "Severity", "cvss": "Score", "basescore": "Score", "exprtrating": "ExPRT",
 		"product": "Product", "cisakev": "KEV", "iskev": "KEV"},
 	"securitypatch": {"kb": "UniquePatchId", "patchid": "UniquePatchId", "id": "UniquePatchId"},

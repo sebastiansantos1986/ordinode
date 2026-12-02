@@ -383,6 +383,7 @@ var uiScripts = []string{"app.js", "fleet.js", "patching.js", "agents.js"}
 // fleetPath reports whether a UI API path belongs to api.FleetRoutes (or
 // the agent link approval route added next to them).
 func fleetPath(p string) bool {
+	p = strings.TrimSuffix(p, "?")
 	switch p {
 	case "/agents/{param}/link", "/agents/pending-links", "/agents/{param}/pending-link":
 		return true

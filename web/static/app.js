@@ -2324,9 +2324,11 @@
       var errEl = h('p', { class: 'form-error', role: 'alert' });
       var name = h('input', { type: 'text', required: true, maxlength: '100', placeholder: 'e.g. ci-automation' });
       var days = h('input', { type: 'number', min: '1', max: '365', step: '1', value: '90', inputmode: 'numeric' });
+      var ro = h('input', { type: 'checkbox', id: 'api-ro' });
       var submit = h('button', { type: 'submit', class: 'btn btn-primary', 'data-write': true }, 'Create API token');
       var form = h('form', { class: 'form', novalidate: true },
-        h('div', { class: 'form-row' }, field('Name', name), field('Expires after (days)', days, '1 to 365 days; API tokens always expire')), errEl,
+        h('div', { class: 'form-row' }, field('Name', name), field('Expires after (days)', days, '1 to 365 days; API tokens always expire')),
+        h('label', { class: 'check', for: 'api-ro' }, ro, ' Read-only: can view and download reports, cannot change anything (use this for Power BI)'), errEl,
         h('div', { class: 'form-actions' }, submit, button('Cancel', function () { formCard.hidden = true; newBtn.setAttribute('aria-expanded', 'false'); newBtn.focus(); })));
       var formCard = h('section', { class: 'card', id: 'new-api-card', 'aria-labelledby': 'new-api', hidden: tokens.length > 0 },
         h('h2', { id: 'new-api', text: 'New API token' }), form);
@@ -2339,7 +2341,7 @@
         if (!n) { errEl.textContent = 'Enter a name.'; name.focus(); return; }
         if (n.toLowerCase() === 'bootstrap') { errEl.textContent = 'The name “bootstrap” is reserved.'; name.focus(); return; }
         if (isNaN(d) || d < 1 || d > 365) { errEl.textContent = 'Expiry must be between 1 and 365 days.'; days.focus(); return; }
-        var body = { name: n, expires_at: new Date(Date.now() + d * 86400 * 1000).toISOString() };
+        var body = { name: n, expires_at: new Date(Date.now() + d * 86400 * 1000).toISOString(), read_only: !!ro.checked };
         submit.disabled = true;
         api('POST', '/api-tokens', body).then(function (res) {
           clear(revealSlot);
@@ -2363,7 +2365,7 @@
             var exp = parseTime(t.expires_at);
             var s = t.revoked_at ? ['Revoked', 'gray'] : (exp !== null && exp <= Date.now()) ? ['Expired', 'orange'] : ['Active', 'green'];
             return h('tr', null,
-              h('td', null, h('span', { class: 'st', text: t.name }), h('div', { class: 'cell-sub mono', text: 'api:token:' + t.id })),
+              h('td', null, h('span', { class: 'st', text: t.name }), t.read_only ? [' ', pill('Read-only', 'blue')] : null, h('div', { class: 'cell-sub mono', text: 'api:token:' + t.id })),
               h('td', { class: 'mono', text: (t.prefix || '') + '…' }),
               h('td', { text: fmtDate(t.created_at) }),
               h('td', null, timeEl(t.last_used_at, true)),

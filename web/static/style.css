@@ -495,3 +495,7 @@ textarea.input { width: 100%; height: auto; padding: 8px 10px; resize: vertical;
 .selected-apps { padding: 0 16px 10px; align-items: center; }
 .selected-apps:empty { display: none; }
 .chip-on { background: var(--blue-bg); border-color: var(--blue); color: var(--blue); }
+/* Patch Tuesday */
+.pt-grid { display: grid; grid-template-columns: minmax(240px, 1fr) minmax(0, 2.2fr); gap: 16px; align-items: start; }
+@media (max-width: 1000px) { .pt-grid { grid-template-columns: 1fr; } }
+.ver-row.is-on { background: var(--blue-bg); color: var(--blue); }

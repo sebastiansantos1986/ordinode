@@ -683,9 +683,10 @@ type AuditFilter struct {
 // APIToken authenticates admin API calls (Authorization: Bearer <secret>).
 type APIToken struct {
 	ID         string     `json:"id"`
-	Name       string     `json:"name"`   // unique
-	TokenHash  string     `json:"-"`      // core.HashSecret(secret); unique
-	Prefix     string     `json:"prefix"` // first 6 chars of the secret, for display
+	Name       string     `json:"name"`      // unique
+	TokenHash  string     `json:"-"`         // core.HashSecret(secret); unique
+	Prefix     string     `json:"prefix"`    // first 6 chars of the secret, for display
+	ReadOnly   bool       `json:"read_only"` // acts as a viewer (reports, Power BI)
 	ExpiresAt  *time.Time `json:"expires_at,omitempty"`
 	RevokedAt  *time.Time `json:"revoked_at,omitempty"`
 	LastUsedAt *time.Time `json:"last_used_at,omitempty"`

@@ -33,6 +33,7 @@ var opWords = map[string]string{
 	"=": "is", "!=": "is not", "<": "is below", "<=": "is at most", ">": "is above", ">=": "is at least", "contains": "contains", "~": "contains",
 	"not_contains": "does not contain", "contains_any": "contains any of", "contains_all": "contains all of", "in": "is one of", "not_in": "is none of",
 	"starts_with": "starts with", "ends_with": "ends with", "exists": "is set", "not_exists": "is not set",
+	"not_contains_any": "contains none of", "not_contains_all": "does not contain all of", "not_starts_with": "does not start with", "not_ends_with": "does not end with",
 }
 
 var platformWords = map[string]string{"windows": "Windows", "macos": "macOS", "mac": "macOS", "win": "Windows"}

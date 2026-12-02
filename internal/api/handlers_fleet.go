@@ -37,6 +37,7 @@ func (a *API) fleetRoutes() {
 	a.handle(p+"posture/vulnerabilities", route{get: a.postureVulnerabilities})
 	a.handle(p+"posture/query", route{get: a.postureQuery})
 	a.handle(p+"posture/query/parse", route{get: a.postureQueryParse})
+	a.handle(p+"posture/query.csv", route{get: a.postureQueryCSV})
 	a.handle(p+"posture/config", route{get: a.postureConfig})
 	a.handle(p+"posture/software-rules", route{put: a.putSoftwareRules})
 	a.handle(p+"posture/software-rules/preview", route{post: a.previewSoftwareRule})
@@ -455,6 +456,41 @@ func (a *API) postureQuery(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	a.writeJSON(w, http.StatusOK, res)
+}
+
+// postureQueryCSV downloads every device matching ?q= (also the Power BI
+// feed: Csv.Document(Web.Contents(...))). &tz= sets the time zone.
+func (a *API) postureQueryCSV(w http.ResponseWriter, r *http.Request) {
+	s := a.cfg.Services.Posture
+	if !a.available(w, r, s) {
+		return
+	}
+	q := r.URL.Query()
+	if err := checkPostureQueryLen(q.Get("q")); err != nil {
+		a.fail(w, r, err)
+		return
+	}
+	var loc *time.Location
+	if tz := q.Get("tz"); tz != "" && len(tz) < 64 {
+		if l, err := time.LoadLocation(tz); err == nil {
+			loc = l
+		}
+	}
+	snap, err := s.Snapshot(r.Context(), false)
+	if err != nil {
+		a.fail(w, r, err)
+		return
+	}
+	var buf bytes.Buffer
+	if err := posture.WriteQueryCSV(r.Context(), snap.Devices, q.Get("q"), snap.GeneratedAt, loc, &buf); err != nil {
+		a.failQuery(w, r, err)
+		return
+	}
+	name := "ordinode-query-" + time.Now().Format("2006-01-02") + ".csv"
+	if raw := strings.TrimSpace(q.Get("name")); raw != "" && len(raw) < 100 {
+		name = "ordinode-" + safeFilename(strings.ReplaceAll(raw, " ", "-")) + "-" + time.Now().Format("2006-01-02") + ".csv"
+	}
+	a.writeCSV(w, r, name, func(out io.Writer) error { _, err := out.Write(buf.Bytes()); return err })
 }
 
 func (a *API) postureQueryParse(w http.ResponseWriter, r *http.Request) {
@@ -1135,7 +1171,7 @@ type linkAgentBody struct {
 // admin decisions.
 func (a *API) notViewer(h http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if p := principalFrom(r); p != nil && p.kind == kindSession && p.role() != core.RoleAdmin {
+		if p := principalFrom(r); p != nil && p.role() != core.RoleAdmin {
 			a.writeError(w, r, http.StatusForbidden, "forbidden", "admins only")
 			return
 		}

@@ -584,6 +584,222 @@
   // ---------------------------------------------------------------------
   // Routes
 
+  // ---------------------------------------------------------------------
+  // Patch Tuesday: saved fleet searches (stored as the "Patch Tuesday"
+  // dashboard, one number widget per search), results, CSV and Power BI.
+
+  var PT_DASHBOARD = 'Patch Tuesday';
+  var PT_DEFAULT = {
+    title: 'Windows 11 not on this month\'s build',
+    query: 'e/ Device f/ CrowdstrikeFalconOSDistribution = 11 f/ FalconSpotlightOSType = windows f/ LastSeenAt < 7d f/ AzureActiveDirectoryOSVersion !contains_any (.9911,.9968,.9974,.10068,.10075,.3501,.3620,.7711) f/ IntuneOSVersion !contains_any (.9911,.9968,.9974,.10068,.10075,.3501,.3620,.7711)'
+  };
+
+  function patchTuesday(year, month) {
+    var d = new Date(year, month, 1);
+    var offset = (2 - d.getDay() + 7) % 7; // first Tuesday
+    return new Date(year, month, 1 + offset + 7);
+  }
+  function fmtLong(d) { return d.toLocaleDateString(undefined, { weekday: 'short', month: 'long', day: 'numeric', year: 'numeric' }); }
+  function mString(s) { return '"' + String(s).replace(/"/g, '""') + '"'; }
+  function userTZ() { try { return Intl.DateTimeFormat().resolvedOptions().timeZone || ''; } catch (e) { return ''; } }
+
+  // Power BI (Power Query M) for a CSV feed of this server.
+  function powerBIM(relPath, params, comment) {
+    var base = location.origin;
+    var lines = [];
+    Object.keys(params).forEach(function (k) {
+      var v = params[k];
+      (Array.isArray(v) ? v : [v]).forEach(function (x) { if (x !== '' && x != null) lines.push([k, x]); });
+    });
+    var repeated = {};
+    lines.forEach(function (kv) { repeated[kv[0]] = (repeated[kv[0]] || 0) + 1; });
+    var useRecord = Object.keys(repeated).every(function (k) { return repeated[k] === 1; });
+    var web;
+    if (useRecord) {
+      web = '        Web.Contents(BaseUrl, [\n            RelativePath = ' + mString(relPath) + ',\n            Query = [' +
+        lines.map(function (kv) { return kv[0] + ' = ' + mString(kv[1]); }).join(', ') + '],\n            Headers = [Authorization = "Bearer " & Token]\n        ])';
+    } else {
+      var qs = lines.map(function (kv) { return encodeURIComponent(kv[0]) + '=' + encodeURIComponent(kv[1]); }).join('&');
+      web = '        Web.Contents(BaseUrl, [\n            RelativePath = ' + mString(relPath + '?' + qs) + ',\n            Headers = [Authorization = "Bearer " & Token]\n        ])';
+    }
+    return '// ' + comment + '\n// Power BI: Get data > Blank query > Advanced editor, paste this, then set Token.\n' +
+      '// Use a READ-ONLY API token (Settings > API tokens). Privacy level: Organizational.\nlet\n' +
+      '    BaseUrl = ' + mString(base) + ',\n    Token = "PASTE-READ-ONLY-API-TOKEN",\n    Source = Csv.Document(\n' + web + ',\n' +
+      '        [Delimiter = ",", Encoding = 65001, QuoteStyle = QuoteStyle.Csv]),\n' +
+      '    Promoted = Table.PromoteHeaders(Source, [PromoteAllScalars = true])\nin\n    Promoted';
+  }
+  O.powerBIM = powerBIM;
+
+  function powerBIPanel(code) {
+    var ta = h('textarea', { class: 'input query-text mono', rows: '14', readonly: true, spellcheck: 'false', 'aria-label': 'Power Query M code' });
+    ta.value = code;
+    var copy = button('Copy M code', function () {
+      (navigator.clipboard ? navigator.clipboard.writeText(ta.value) : Promise.reject()).then(function () { toast('M code copied'); },
+        function () { ta.select(); toast('Select the text and copy it'); });
+    }, 'btn-small');
+    return h('section', { class: 'card', 'aria-label': 'Power BI' },
+      h('div', { class: 'card-head' }, h('h2', { text: 'Power BI (M code)' }), copy),
+      h('p', { class: 'card-note', text: 'Pulls the same results into Power BI on refresh. Power BI must trust this server\'s certificate (a real domain with HTTPS), and the token should be read-only.' }),
+      ta);
+  }
+  O.powerBIPanel = powerBIPanel;
+
+  function viewPatchTuesday(ctx) {
+    var now = new Date();
+    var pt = patchTuesday(now.getFullYear(), now.getMonth());
+    if (pt > now) { var prev = patchTuesday(now.getFullYear(), now.getMonth() - 1); var next = pt; pt = prev; } else { next = patchTuesday(now.getFullYear(), now.getMonth() + 1); }
+    var daysSince = Math.floor((now - pt) / 86400000);
+    var daysTo = Math.ceil((next - now) / 86400000);
+
+    return get('/posture/dashboards').then(function (list) {
+      var ref = items(list).filter(function (d) { return d.name === PT_DASHBOARD; })[0];
+      return ref ? get('/posture/dashboards/' + enc(ref.id)).then(function (dd) { return { id: ref.id, data: dd }; }) : { id: null, data: null };
+    }).then(function (st) {
+      var dashId = st.id;
+      var searches = st.data ? (st.data.widgets || []).map(function (w) {
+        var s0 = (w.series || [])[0] || {};
+        return { id: w.id, title: w.title, query: s0.query || '', count: s0.count };
+      }) : [];
+      var cur = searches[0] ? { id: searches[0].id, title: searches[0].title, query: searches[0].query } : { id: null, title: PT_DEFAULT.title, query: PT_DEFAULT.query };
+      var wanted = ctx.query.get('s');
+      if (wanted) searches.forEach(function (x) { if (x.id === wanted) cur = { id: x.id, title: x.title, query: x.query }; });
+
+      var listSlot = h('div');
+      var titleIn = h('input', { type: 'text', maxlength: '80', 'aria-label': 'Search name', value: cur.title });
+      var text = h('textarea', { class: 'input query-text', rows: '4', spellcheck: 'false', 'aria-label': 'Query' });
+      text.value = cur.query;
+      var status = h('p', { class: 'card-note', 'aria-live': 'polite' });
+      var results = h('div', { 'aria-live': 'polite' });
+      var biSlot = h('div');
+      var seq = 0;
+
+      function drawList() {
+        clear(listSlot);
+        listSlot.append(h('section', { class: 'card', 'aria-labelledby': 'pt-saved' },
+          h('div', { class: 'card-head' }, h('h2', { id: 'pt-saved', text: 'Saved searches' }),
+            button('New search', function () { cur = { id: null, title: 'New search', query: 'e/ Device f/ Platform = windows f/ LastSeenAt < 7d' }; load(); }, 'btn-small', { 'data-write': true })),
+          searches.length ? h('ul', { class: 'ver-list' }, searches.map(function (x) {
+            return h('li', null, h('button', { type: 'button', class: 'ver-row' + (x.id === cur.id ? ' is-on' : ''), onClick: function () { cur = { id: x.id, title: x.title, query: x.query }; load(); } },
+              h('span', { class: 'ver-name' }, x.title), h('span'), h('span', { class: 'ver-count', text: x.count == null ? '' : nfmt(x.count) })));
+          })) : h('p', { class: 'muted', text: 'None yet. The search below is a starting point; save it to keep it for every Patch Tuesday.' })));
+      }
+      function nfmt(n) { return (n || 0).toLocaleString(); }
+
+      function persist(list) {
+        var body = { name: PT_DASHBOARD, widgets: list.map(function (x) { return { id: x.id || undefined, title: x.title, type: 'number', series: [{ label: x.title, query: x.query, tone: 'bad' }] }; }) };
+        var p = dashId ? api('PUT', '/posture/dashboards/' + enc(dashId), body) : api('POST', '/posture/dashboards', body);
+        return p.then(function (d) {
+          dashId = d.id || dashId;
+          return get('/posture/dashboards/' + enc(dashId));
+        }).then(function (dd) {
+          searches = (dd.widgets || []).map(function (w) { var s0 = (w.series || [])[0] || {}; return { id: w.id, title: w.title, query: s0.query || '', count: s0.count }; });
+        });
+      }
+
+      function load() {
+        titleIn.value = cur.title; text.value = cur.query;
+        O.setQuery(function (sq) { if (cur.id) sq.set('s', cur.id); else sq.delete('s'); });
+        drawList(); clear(biSlot); return run();
+      }
+
+      function run() {
+        var my = ++seq;
+        var q = text.value.trim();
+        status.textContent = 'Running…';
+        clear(results);
+        return get('/posture/query', { q: q, limit: 500 }).then(function (r) {
+          if (my !== seq || !ctx.alive()) return;
+          status.textContent = r.description || '';
+          if (r.warning) status.textContent += ' ' + r.warning;
+          var rows = (r.devices || []).map(function (d) {
+            var src = d.sources || {};
+            function sv(k) { return (src[k] && src[k].os_version) || '—'; }
+            function sl(k) { return src[k] && src[k].last_check_in ? timeEl(src[k].last_check_in, true) : dash(); }
+            return h('tr', null,
+              h('td', { class: 'wrap-sm' }, h('a', { class: 'name', href: '#/posture/devices/' + enc(d.id), text: d.hostname || d.serial_number || d.id }),
+                h('div', { class: 'cell-sub', text: [d.user && (d.user.email || d.user.name), d.serial_number].filter(Boolean).join(' · ') })),
+              h('td', { text: (d.os && d.os.name) || platformLabel(d.platform) }),
+              h('td', { class: 'mono', text: (d.os && d.os.version) || '—' }),
+              h('td', { class: 'mono', text: sv('intune') }),
+              h('td', { class: 'mono', text: sv('crowdstrike') }),
+              h('td', null, d.last_check_in ? timeEl(d.last_check_in, true) : dash()),
+              h('td', null, sl('intune')),
+              h('td', null, sl('crowdstrike')));
+          });
+          if (!rows.length) rows = [h('tr', null, h('td', { class: 'empty', colspan: 8, text: 'No devices match. Everyone is patched, or the search needs adjusting.' }))];
+          results.append(
+            h('div', { class: 'stats' },
+              h('div', { class: 'stat' }, h('div', { class: 'stat-label', text: 'Matching devices' }), h('div', { class: 'stat-value', text: nfmt(r.count) }), h('div', { class: 'stat-sub', text: 'of ' + nfmt(r.total) + ' in the fleet' })),
+              h('div', { class: 'stat' }, h('div', { class: 'stat-label', text: 'Patch Tuesday' }), h('div', { class: 'stat-value', text: daysSince + ' d ago' }), h('div', { class: 'stat-sub', text: fmtLong(pt) })),
+              h('div', { class: 'stat' }, h('div', { class: 'stat-label', text: 'Next Patch Tuesday' }), h('div', { class: 'stat-value', text: 'in ' + daysTo + ' d' }), h('div', { class: 'stat-sub', text: fmtLong(next) }))),
+            h('section', { class: 'table-card', 'aria-label': 'Results' },
+              h('div', { class: 'toolbar' }, h('span', { class: 'count', role: 'status' }, h('b', { text: nfmt(r.count) }), ' devices' + (r.count > 500 ? ' (first 500 shown; the CSV has all)' : ''))),
+              h('div', { class: 'scroll-x' }, h('table', { class: 'tbl tbl-min-960' }, h('caption', { class: 'sr-only', text: 'Patch Tuesday results' }),
+                h('thead', null, h('tr', null, ['Computer', 'OS', 'OS version', 'Intune OS version', 'CrowdStrike OS version', 'Last seen', 'Intune check-in', 'CrowdStrike seen'].map(function (t) { return h('th', { scope: 'col', text: t }); }))),
+                h('tbody', null, rows)))));
+        }, function (e) {
+          if (my !== seq) return;
+          status.textContent = '';
+          results.append(h('p', { class: 'form-error', role: 'alert', text: errMsg(e) }));
+        });
+      }
+
+      var runBtn = button('Run', function () { run(); }, 'btn-primary');
+      text.addEventListener('keydown', function (ev) { if (ev.key === 'Enter' && (ev.metaKey || ev.ctrlKey)) { ev.preventDefault(); run(); } });
+      var saveBtn = button('Save', null, '', { 'data-write': true });
+      saveBtn.addEventListener('click', O.busy(saveBtn, function () {
+        var t = titleIn.value.trim() || 'Untitled search';
+        var q = text.value.trim();
+        if (!q) { toast('Enter a query first', true); return null; }
+        var list = searches.map(function (x) { return { id: x.id, title: x.title, query: x.query }; });
+        var i = -1;
+        list.forEach(function (x, k) { if (cur.id && x.id === cur.id) i = k; });
+        if (i >= 0) list[i] = { id: cur.id, title: t, query: q }; else list.push({ title: t, query: q });
+        return persist(list).then(function () {
+          var hit = searches.filter(function (x) { return x.title === t && x.query === q; }).pop();
+          cur = { id: hit ? hit.id : null, title: t, query: q };
+          toast('Search saved'); drawList();
+        }, function (e) { toast(errMsg(e), true); });
+      }));
+      var delBtn = button('Delete', null, 'btn-link', { 'data-write': true });
+      delBtn.addEventListener('click', O.busy(delBtn, function () {
+        if (!cur.id) { toast('This search is not saved'); return null; }
+        var list = searches.filter(function (x) { return x.id !== cur.id; }).map(function (x) { return { id: x.id, title: x.title, query: x.query }; });
+        return persist(list).then(function () {
+          cur = searches[0] ? { id: searches[0].id, title: searches[0].title, query: searches[0].query } : { id: null, title: PT_DEFAULT.title, query: PT_DEFAULT.query };
+          toast('Search deleted'); load();
+        }, function (e) { toast(errMsg(e), true); });
+      }));
+      var csvBtn = button('Download CSV', null);
+      csvBtn.addEventListener('click', O.busy(csvBtn, function () {
+        var sq = new URLSearchParams({ q: text.value.trim(), tz: userTZ(), name: titleIn.value.trim() });
+        return O.download('/posture/query.csv?' + sq.toString(), 'patch-tuesday.csv').catch(function (e) { toast(errMsg(e), true); });
+      }));
+      var biBtn = button('Power BI', function () {
+        clear(biSlot);
+        biSlot.append(powerBIPanel(powerBIM('api/v1/posture/query.csv', { q: text.value.trim(), tz: userTZ() }, 'Ordinode: ' + (titleIn.value.trim() || 'Patch Tuesday search'))));
+        biSlot.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      });
+      var exploreLink = h('a', { href: '#/posture/explore', class: 'btn btn-link', text: 'Field reference' });
+      exploreLink.addEventListener('click', function (ev) { ev.preventDefault(); location.hash = '#/posture/explore?q=' + encodeURIComponent(text.value.trim()); });
+
+      var editor = h('section', { class: 'card', 'aria-labelledby': 'pt-q' },
+        h('div', { class: 'card-head' }, h('h2', { id: 'pt-q', text: 'Search' }), h('span', { class: 'muted small', text: 'Ctrl/⌘ + Enter runs it' })),
+        field('Name', titleIn),
+        field('Query', text, 'e/ Device f/ Field op value … Use !contains_any (…) for "none of", LastSeenAt < 7d for "seen in the last 7 days". IntuneOSVersion, CrowdStrikeOSVersion and JamfOSVersion compare what each tool reports.'),
+        status,
+        h('div', { class: 'form-actions' }, runBtn, saveBtn, csvBtn, biBtn, exploreLink, delBtn));
+
+      ctx.mount(crumbs([['Patch management'], ['Patch Tuesday']]),
+        pageHead('Patch Tuesday', 'Patch Tuesday was ' + fmtLong(pt) + '. Saved searches find devices that are not on this month\'s builds.', []),
+        h('div', { class: 'pt-grid' }, listSlot, editor),
+        results, biSlot);
+      drawList();
+      return run();
+    });
+  }
+
+  O.route(/^\/patch-tuesday$/, viewPatchTuesday, 'patch-tuesday', 'Patch Tuesday');
   O.route(/^\/findings$/, viewFindings, 'findings', 'Findings');
   O.route(/^\/findings\/([^/]+)\/([^/]+)$/, viewFinding, 'findings', 'Finding');
   O.route(/^\/catalog$/, viewCatalog, 'catalog', 'Patch catalog');

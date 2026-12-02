@@ -226,6 +226,10 @@ func (a *API) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if p.kind == kindAPIToken && p.readOnly && !safeMethod(r.Method) {
+		a.writeError(w, r, http.StatusForbidden, "forbidden", "this API token is read-only")
+		return
+	}
 	ctx = withPrincipal(core.WithActor(ctx, p.actor), p)
 	a.mux.ServeHTTP(w, r.WithContext(ctx))
 }

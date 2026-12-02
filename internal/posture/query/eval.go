@@ -90,7 +90,8 @@ func validateValue(f *fieldDef, op string, values []string) error {
 		return nil
 	}
 	switch op {
-	case "contains_any", "contains_all", "contains", "~", "not_contains", "starts_with", "ends_with":
+	case "contains_any", "contains_all", "contains", "~", "not_contains", "starts_with", "ends_with",
+		"not_contains_any", "not_contains_all", "not_starts_with", "not_ends_with":
 		return nil
 	}
 	if op != "in" && op != "not_in" {
@@ -156,6 +157,10 @@ func floatOrder(a, b float64) int {
 // compare is PatchOps' compare(): actual is a field value, expected the
 // filter's value (one element) or value list.
 func compare(typ string, actual any, op string, expected []string, list bool, now time.Time) bool {
+	switch op {
+	case "not_contains_any", "not_contains_all", "not_starts_with", "not_ends_with":
+		return !compare(typ, actual, strings.TrimPrefix(op, "not_"), expected, list, now)
+	}
 	if typ == typeList {
 		items, _ := actual.([]string)
 		switch op {

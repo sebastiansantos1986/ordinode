@@ -51,10 +51,11 @@ const (
 
 // principal is the authenticated caller of a request.
 type principal struct {
-	kind    string
-	actor   string
-	user    *core.User    // kindSession only
-	session *core.Session // kindSession only
+	kind     string
+	actor    string
+	user     *core.User    // kindSession only
+	session  *core.Session // kindSession only
+	readOnly bool          // kindAPIToken: a read-only token acts as a viewer
 }
 
 // role is the effective role: API tokens and the bootstrap token act as
@@ -62,6 +63,9 @@ type principal struct {
 func (p *principal) role() core.Role {
 	if p != nil && p.kind == kindSession && p.user != nil {
 		return p.user.Role
+	}
+	if p != nil && p.readOnly {
+		return core.RoleViewer
 	}
 	return core.RoleAdmin
 }
@@ -136,7 +140,7 @@ func (a *API) authenticateBearer(ctx context.Context, hdr string) (*principal, e
 	if tok == nil {
 		return nil, errBadAuth
 	}
-	return &principal{kind: kindAPIToken, actor: actorTokenPrefix + tok.ID}, nil
+	return &principal{kind: kindAPIToken, actor: actorTokenPrefix + tok.ID, readOnly: tok.ReadOnly}, nil
 }
 
 // users returns the user service (nil when sign-in is not configured).
