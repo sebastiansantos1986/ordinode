@@ -628,7 +628,6 @@
       '        [Delimiter = ",", Encoding = 65001, QuoteStyle = QuoteStyle.Csv]),\n' +
       '    Promoted = Table.PromoteHeaders(Source, [PromoteAllScalars = true])\nin\n    Promoted';
   }
-  O.powerBIM = powerBIM;
 
   function powerBIPanel(code) {
     var ta = h('textarea', { class: 'input query-text mono', rows: '14', readonly: true, spellcheck: 'false', 'aria-label': 'Power Query M code' });
@@ -642,7 +641,7 @@
       h('p', { class: 'card-note', text: 'Pulls the same results into Power BI on refresh. Power BI must trust this server\'s certificate (a real domain with HTTPS), and the token should be read-only.' }),
       ta);
   }
-  O.powerBIPanel = powerBIPanel;
+  window.OrdinodePowerBI = Object.freeze({ m: powerBIM, panel: powerBIPanel });
 
   function viewPatchTuesday(ctx) {
     var now = new Date();

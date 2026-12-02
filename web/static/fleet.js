@@ -1447,7 +1447,8 @@
       search({ tz: (function () { try { return Intl.DateTimeFormat().resolvedOptions().timeZone || ''; } catch (e) { return ''; } })() }).forEach(function (v, k) {
         if (params[k] === undefined) params[k] = v; else params[k] = [].concat(params[k], v);
       });
-      if (O.powerBIM) biSlot.append(O.powerBIPanel(O.powerBIM('api/v1/posture/apps.csv', params, 'Ordinode app inventory' + (filt.names.length ? ': ' + filt.names.slice(0, 3).join(', ') + (filt.names.length > 3 ? '…' : '') : ''))));
+      var PBI = window.OrdinodePowerBI;
+      if (PBI) biSlot.append(PBI.panel(PBI.m('api/v1/posture/apps.csv', params, 'Ordinode app inventory' + (filt.names.length ? ': ' + filt.names.slice(0, 3).join(', ') + (filt.names.length > 3 ? '…' : '') : ''))));
       biSlot.scrollIntoView({ behavior: 'smooth', block: 'start' });
     });
     var clearBtn = button('Clear filters', function () {
