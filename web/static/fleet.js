@@ -84,12 +84,13 @@
       off -= len;
       if (off < 0) off += c;
     });
-    var numEl = s('text', { x: 21, y: opts.word ? 22 : 23.5, class: 'ring-num' + (opts.center ? ' big' : ''), 'text-anchor': 'middle' });
+    var centerText = opts.center != null ? String(opts.center) : nf(total);
+    var numEl = s('text', { x: 21, y: opts.word ? 22.2 : 23.5, class: 'ring-num' + (opts.center ? (centerText.length > 4 ? ' big long' : ' big') : ''), 'text-anchor': 'middle' });
     kids.push(numEl);
     var wordEl = null;
     if (opts.word) { wordEl = s('text', { x: 21, y: 27.5, class: 'ring-word ' + (opts.wordTone || ''), 'text-anchor': 'middle' }); kids.push(wordEl); }
     var svgEl = s('svg', { viewBox: '0 0 42 42', class: 'donut', role: 'img', 'aria-label': (label || 'Chart') + ': ' + series.map(function (x) { return x.label + ' ' + x.count; }).join(', ') }, kids);
-    numEl.textContent = opts.center != null ? opts.center : nf(total);
+    numEl.textContent = centerText;
     if (wordEl) wordEl.textContent = opts.word;
     return svgEl;
   }

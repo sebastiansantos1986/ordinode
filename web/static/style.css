@@ -625,3 +625,7 @@ html:not([data-theme="light"]) i.swatch.tone-unknown { background: #4B5878; }
 .columns-legend > * { min-width: 0; }
 .columns-legend span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 11.5px; }
 @media (max-width: 1500px) { .widget-grid { grid-template-columns: repeat(auto-fill, minmax(420px, 1fr)) !important; } }
+/* Center % must fit inside the ring (inner diameter ~26 units). */
+.ring-num.big { font-size: 6.4px; }
+.ring-num.big.long { font-size: 5.4px; }
+.ring-word { font-size: 2.6px; }
