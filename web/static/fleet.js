@@ -97,7 +97,7 @@
   function legend(series, hrefFn) {
     var total = series.reduce(function (a, x) { return a + (x.count || 0); }, 0) || 1;
     return h('ul', { class: 'legend' }, series.map(function (x) {
-      var kids = [h('i', { class: 'swatch tone-' + (x.tone || 'neutral'), 'aria-hidden': 'true' }), h('span', { class: 'legend-label', text: x.label }),
+      var kids = [h('i', { class: 'swatch tone-' + (x.tone || 'neutral'), 'aria-hidden': 'true' }), h('span', { class: 'legend-label', text: x.label, title: x.label }),
         h('b', { text: nf(x.count) }), h('span', { class: 'muted small', text: ' ' + Math.round((x.count / total) * 1000) / 10 + '%' })];
       var href = hrefFn ? hrefFn(x) : null;
       return h('li', null, href ? h('a', { href: href }, kids) : kids);
@@ -116,7 +116,7 @@
     var svgEl = s('svg', { viewBox: '0 0 ' + W + ' ' + H, class: 'columns', preserveAspectRatio: 'none', role: 'img', 'aria-label': (label || 'Chart') + ': ' + series.map(function (x) { return x.label + ' ' + x.count; }).join(', ') }, kids);
     return h('div', { class: 'columns-wrap' }, svgEl, h('div', { class: 'columns-legend cols-' + Math.min(n, 8) }, series.map(function (x) {
       var href = hrefFn ? hrefFn(x) : null;
-      var inner = [h('b', { text: nf(x.count) }), h('span', { text: x.label })];
+      var inner = [h('b', { text: nf(x.count) }), h('span', { text: x.label, title: x.label })];
       return href ? h('a', { href: href }, inner) : h('div', null, inner);
     })));
   }
@@ -968,7 +968,7 @@
         var ds = series.map(function (s2) { return { label: s2.label, count: s2.count, tone: s2.tone || 'neutral', query: s2.query }; });
         var dTotal = ds.reduce(function (a, x) { return a + (x.count || 0); }, 0);
         var lead = ds[0] || {};
-        var dOpts = ds.length > 1 && dTotal ? { center: (Math.round((lead.count || 0) / dTotal * 1000) / 10) + '%', word: String(lead.label || '').length <= 12 ? lead.label : '', wordTone: lead.tone } : {};
+        var dOpts = ds.length > 1 && dTotal ? { center: (Math.round((lead.count || 0) / dTotal * 1000) / 10) + '%', word: String(lead.label || '').length <= 10 ? lead.label : '', wordTone: lead.tone } : {};
         return [h('div', { class: 'chart-row' }, donut(ds, w.title, dOpts), legend(ds, function (x) { return link(x); })), note];
       case 'bars':
         var bs = series.map(function (s2) { return { label: s2.label, count: s2.count, tone: s2.tone || 'neutral', query: s2.query }; });
