@@ -25,7 +25,7 @@ func TestAppInventoryFilters(t *testing.T) {
 	if r.Rows[0].Computer != "mac-1" || r.Rows[2].Computer != "pc-b" || r.Rows[2].Path != `C:\Okta\` {
 		t.Fatalf("sorted rows %+v", r.Rows)
 	}
-	for v, want := range map[string]int{"4.": 2, "<4.10": 1, ">=4.10": 2, "=4.9.0": 1, "9": 1} {
+	for v, want := range map[string]int{"=4.9.0,=9.4.0": 2, "4.10, 9": 2, "4.": 2, "<4.10": 1, ">=4.10": 2, "=4.9.0": 1, "9": 1} {
 		r, err := AppInventory(devs, AppInventoryQuery{App: "okta", Version: v})
 		if err != nil || r.Total != want {
 			t.Fatalf("version %q: %d %v", v, r.Total, err)
@@ -51,6 +51,9 @@ func TestAppInventoryFilters(t *testing.T) {
 	}
 	if _, err := AppInventory(devs, AppInventoryQuery{Missing: true}); err == nil {
 		t.Fatal("missing needs apps")
+	}
+	if r, _ := AppInventory(devs, AppInventoryQuery{App: "okta", Version: "=4.9.0"}); len(r.Versions) != 3 {
+		t.Fatalf("versions must stay listed while filtering: %+v", r.Versions)
 	}
 	var buf bytes.Buffer
 	if err := WriteAppInventoryCSV(devs, AppInventoryQuery{App: "zoom"}, nil, &buf); err != nil || strings.Count(buf.String(), "\n") != 2 {

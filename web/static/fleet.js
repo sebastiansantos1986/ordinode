@@ -1337,7 +1337,7 @@
     var pageSize = 100;
     var shown = pageSize;
     var appIn = h('input', { type: 'search', 'aria-label': 'Find applications', placeholder: 'Find apps to add, e.g. Forcepoint', value: filt.names.length ? '' : filt.app, name: 'app', autocomplete: 'off' });
-    var verIn = h('input', { type: 'search', 'aria-label': 'Version', placeholder: 'Version, e.g. 30.9 or <30.9', value: filt.version, name: 'version', class: 'input-narrow' });
+    var verIn = h('input', { type: 'search', 'aria-label': 'Version', placeholder: 'Versions: 30.9, 30.8.136 or <30.9', value: filt.version, name: 'version', class: 'input-narrow' });
     var platSel = select([['', 'Windows and macOS'], ['windows', 'Windows'], ['macos', 'macOS']], filt.platform, { 'aria-label': 'Platform' });
     var sortSel = select([['computer', 'Sort by computer'], ['app', 'Sort by application'], ['version', 'Sort by version']], filt.sort, { 'aria-label': 'Sort' });
     var showSel = select([['', 'Computers with the app'], ['missing', 'Computers missing the app']], filt.show, { 'aria-label': 'Show' });
@@ -1440,12 +1440,29 @@
         clear(versionsSlot);
         if ((r.versions || []).length) {
           var vmax = Math.max.apply(null, r.versions.map(function (v) { return v.devices; }).concat([1]));
+          var picked = {};
+          String(filt.version || '').split(',').forEach(function (p) { p = p.trim(); if (p.charAt(0) === '=') picked[p.slice(1)] = true; });
+          var typed = filt.version && !Object.keys(picked).length;
+          function applyPicked() {
+            var list = Object.keys(picked).filter(function (k) { return picked[k]; });
+            filt.version = list.map(function (v) { return '=' + v; }).join(',');
+            verIn.value = filt.version;
+            refresh();
+          }
+          var allVals = r.versions.filter(function (v) { return v.value !== '(no version)'; }).map(function (v) { return v.value; });
           versionsSlot.append(h('section', { class: 'card', 'aria-labelledby': 'inv-ver' },
             h('div', { class: 'card-head' }, h('h2', { id: 'inv-ver', text: 'Versions' }),
-              filt.version ? button('All versions ✕', function () { filt.version = ''; verIn.value = ''; refresh(); }, 'btn-small chip chip-on') : h('span', { class: 'muted small', text: 'Select one to filter' })),
-            h('ul', { class: 'ver-list' }, r.versions.map(function (v) {
-              var pick = v.value === '(no version)' ? '' : '=' + v.value;
-              return h('li', null, h('button', { type: 'button', class: 'ver-row', onClick: function () { if (pick) { filt.version = pick; verIn.value = pick; refresh(); } } },
+              h('span', { class: 'ver-actions' },
+                h('span', { class: 'muted small', text: Object.keys(picked).length ? Object.keys(picked).length + ' selected' : (typed ? 'Filtered by ' + filt.version : 'Tick the versions to show') }),
+                button('Select all', function () { allVals.forEach(function (v) { picked[v] = true; }); applyPicked(); }, 'btn-small'),
+                button('Clear', function () { picked = {}; applyPicked(); }, 'btn-small'))),
+            h('ul', { class: 'ver-list' }, r.versions.map(function (v, idx) {
+              var val = v.value === '(no version)' ? '' : v.value;
+              var id = 'ver-' + idx;
+              var cb = h('input', { type: 'checkbox', id: id, disabled: !val });
+              cb.checked = !!picked[val];
+              cb.addEventListener('change', function () { picked[val] = cb.checked; if (!cb.checked) delete picked[val]; applyPicked(); });
+              return h('li', null, h('label', { class: 'ver-row ver-check' + (cb.checked ? ' is-on' : ''), for: id }, cb,
                 h('span', { class: 'ver-name' }, h('span', { class: 'mono', text: v.value }), ' ', h('span', { class: 'muted small', text: platformLabel(v.platform) })),
                 h('span', { class: 'ver-bar' }, h('span', { class: w5(v.devices / vmax) })),
                 h('span', { class: 'ver-count', text: nf(v.devices) })));
@@ -1533,7 +1550,7 @@
       foot);
 
     ctx.mount(crumbs([['Computers'], ['App inventory']]),
-      pageHead('App inventory', 'Find an app, pick every name it uses on Windows and macOS, then filter by version: 30.9 (starts with), =30.9.208 (exact), <30.9, >=30.9.', [biBtn, csvBtn]),
+      pageHead('App inventory', 'Find an app, pick every name it uses on Windows and macOS, then tick the versions to show (or type them: 30.9 starts with, =30.9.208 exact, <30.9, >=30.9; separate several with commas).', [biBtn, csvBtn]),
       stats,
       pickSlot,
       versionsSlot,

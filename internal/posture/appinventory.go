@@ -72,18 +72,44 @@ type AppInventoryResult struct {
 
 var reVersionOp = regexp.MustCompile(`^(<=|>=|<|>|=)\s*(.+)$`)
 
+// versionMatcher accepts one filter or a comma-separated list (any of):
+// "30.9" starts with, "=30.9.208" exact, "<30.9" / "<=" / ">" / ">=" compare.
 func versionMatcher(v string) (func(string) bool, error) {
 	v = strings.TrimSpace(v)
 	if v == "" {
 		return func(string) bool { return true }, nil
 	}
-	if len(v) > 100 {
+	if len(v) > 2000 {
 		return nil, fmt.Errorf("%w: version filter is too long", core.ErrInvalid)
 	}
+	var ms []func(string) bool
+	for _, part := range strings.Split(v, ",") {
+		if part = strings.TrimSpace(part); part == "" {
+			continue
+		}
+		if len(ms) >= 100 {
+			return nil, fmt.Errorf("%w: choose at most 100 versions", core.ErrInvalid)
+		}
+		ms = append(ms, oneVersionMatcher(part))
+	}
+	if len(ms) == 0 {
+		return func(string) bool { return true }, nil
+	}
+	return func(x string) bool {
+		for _, m := range ms {
+			if m(x) {
+				return true
+			}
+		}
+		return false
+	}, nil
+}
+
+func oneVersionMatcher(v string) func(string) bool {
 	m := reVersionOp.FindStringSubmatch(v)
 	if m == nil {
 		lv := strings.ToLower(v)
-		return func(x string) bool { return strings.HasPrefix(strings.ToLower(x), lv) }, nil
+		return func(x string) bool { return strings.HasPrefix(strings.ToLower(x), lv) }
 	}
 	want := strings.TrimSpace(m[2])
 	return func(x string) bool {
@@ -103,7 +129,7 @@ func versionMatcher(v string) (func(string) bool, error) {
 		default:
 			return c >= 0
 		}
-	}, nil
+	}
 }
 
 // AppInventory filters every app on every device.
@@ -193,6 +219,13 @@ func appInventoryRows(devices []core.FleetDevice, q AppInventoryQuery) ([]AppInv
 				continue
 			}
 			appPlatforms[d.Platform] = true
+			// Versions are tallied before the version filter, so every version
+			// stays listed (and selectable) while some are picked.
+			vk := key{a.Version, d.Platform}
+			if versions[vk] == nil {
+				versions[vk] = map[string]bool{}
+			}
+			versions[vk][d.ID] = true
 			if !vm(a.Version) {
 				if other == nil {
 					other = &d.Apps[i]
@@ -211,11 +244,6 @@ func appInventoryRows(devices []core.FleetDevice, q AppInventoryQuery) ([]AppInv
 				names[nk] = map[string]bool{}
 			}
 			names[nk][d.ID] = true
-			vk := key{a.Version, d.Platform}
-			if versions[vk] == nil {
-				versions[vk] = map[string]bool{}
-			}
-			versions[vk][d.ID] = true
 		}
 		if hit {
 			res.Computers++

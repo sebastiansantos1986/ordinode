@@ -629,3 +629,7 @@ html:not([data-theme="light"]) i.swatch.tone-unknown { background: #4B5878; }
 .ring-num.big { font-size: 6.4px; }
 .ring-num.big.long { font-size: 5.4px; }
 .ring-word { font-size: 2.6px; }
+.ver-check { grid-template-columns: 18px minmax(0, 1fr) 160px 56px !important; cursor: pointer; }
+.ver-check input { margin: 0; width: 15px; height: 15px; accent-color: var(--primary); }
+.ver-check.is-on { background: var(--primary-soft); }
+.ver-actions { display: inline-flex; align-items: center; gap: 8px; margin-left: auto; }
