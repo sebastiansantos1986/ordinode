@@ -968,7 +968,7 @@
         var ds = series.map(function (s2) { return { label: s2.label, count: s2.count, tone: s2.tone || 'neutral', query: s2.query }; });
         var dTotal = ds.reduce(function (a, x) { return a + (x.count || 0); }, 0);
         var lead = ds[0] || {};
-        var dOpts = ds.length > 1 && dTotal ? { center: (Math.round((lead.count || 0) / dTotal * 1000) / 10) + '%', word: lead.label, wordTone: lead.tone } : {};
+        var dOpts = ds.length > 1 && dTotal ? { center: (Math.round((lead.count || 0) / dTotal * 1000) / 10) + '%', word: String(lead.label || '').length <= 12 ? lead.label : '', wordTone: lead.tone } : {};
         return [h('div', { class: 'chart-row' }, donut(ds, w.title, dOpts), legend(ds, function (x) { return link(x); })), note];
       case 'bars':
         var bs = series.map(function (s2) { return { label: s2.label, count: s2.count, tone: s2.tone || 'neutral', query: s2.query }; });
