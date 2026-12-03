@@ -72,6 +72,11 @@ var FleetRoutes = []FleetRoute{
 	{"PUT", "update-plans/{id}", "Patching", "UpdatePlan", "200 UpdatePlan", false},
 	{"DELETE", "update-plans/{id}", "Patching", "", "204", false},
 	{"GET", "update-plans/{id}/devices.csv", "Patching", "", "text/csv attachment", false},
+	{"GET", "update-plans/deploy/titles", "Patching", "?q= (admin)", "{items: AppTitle[]} from the Jamf App Catalog; 501 unless MDM_JAMF_DEPLOY", true},
+	{"GET", "update-plans/{id}/rings/{ring}/deploy", "Patching", "(admin)", "RingDeployPreview", true},
+	{"POST", "update-plans/{id}/rings/{ring}/deploy", "Patching", "{app_title_id, confirm_computers} (admin)", "RingDeployment", true},
+	{"POST", "update-plans/{id}/rings/{ring}/stop", "Patching", "(admin)", "RingDeployment", true},
+	{"GET", "update-plans/{id}/rings/{ring}/deploy-status", "Patching", "(admin)", "Jamf installation summary", true},
 
 	// Evidence reports
 	{"GET", "reports/evidence", "Patching", "?kind=posture|update_plan&plan_id=&format=json|csv", "EvidenceReport or text/csv", false},

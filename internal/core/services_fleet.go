@@ -265,3 +265,24 @@ type PatchService interface {
 	Evidence(ctx context.Context, req EvidenceRequest) (*EvidenceReport, error)
 	EvidenceCSV(ctx context.Context, req EvidenceRequest, w io.Writer) error
 }
+
+// RingDeployPreview is what deploying a ring would do.
+type RingDeployPreview struct {
+	Ring       string          `json:"ring"`
+	Tool       string          `json:"tool"`
+	Computers  int             `json:"computers"` // Macs that would get the app
+	Skipped    map[string]int  `json:"skipped"`   // reason -> count
+	Members    []PlanMember    `json:"members"`
+	Deployment *RingDeployment `json:"deployment,omitempty"`
+}
+
+// PlanDeployService deploys update plan rings through a management tool.
+// Every call is admin-only and audited; DeployRing requires the caller to
+// pass the Mac count it confirmed (ErrConflict when the ring changed).
+type PlanDeployService interface {
+	DeployTitles(ctx context.Context, q string) ([]AppTitle, error)
+	PreviewRingDeploy(ctx context.Context, planID string, ring int) (*RingDeployPreview, error)
+	DeployRing(ctx context.Context, planID string, ring int, appTitleID string, confirmCount int) (*RingDeployment, error)
+	StopRing(ctx context.Context, planID string, ring int) (*RingDeployment, error)
+	RingDeployStatus(ctx context.Context, planID string, ring int) (map[string]any, error)
+}

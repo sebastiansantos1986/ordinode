@@ -36,13 +36,14 @@ func withFleet(h *harness) *fleetFakes {
 		}
 		return &core.Device{ID: id}, nil
 	}
+	s.PlanDeploy = fakePlanDeploy{}
 	h.api.cfg.AgentLinks = &fakeLinks{links: []PendingAgentLink{{AgentID: "x1", DeviceID: "ph", CandidateDeviceID: "cand"}}}
 	return f
 }
 
 // routeURL instantiates a FleetRoute pattern.
 func routeURL(r FleetRoute) string {
-	p := strings.NewReplacer("{id}", "x1", "{source}", "jamf").Replace(r.Pattern)
+	p := strings.NewReplacer("{id}", "x1", "{source}", "jamf", "{ring}", "1").Replace(r.Pattern)
 	url := core.PathAPIPrefix + p
 	switch r.Pattern {
 	case "reports/evidence":

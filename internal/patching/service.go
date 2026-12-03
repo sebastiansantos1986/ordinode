@@ -54,7 +54,8 @@ type Config struct {
 //
 // Safety: nothing here downloads, executes, elevates, installs, restarts,
 // enqueues MDM commands or talks to agents. Remediations are simulation-only
-// drafts; update plans only read inventory.
+// drafts; update plans only read inventory. The one exception is Deployer
+// (deploy.go), which deploys a ring through Jamf when an admin confirms it.
 type Service struct {
 	cfg Config
 }
@@ -418,6 +419,17 @@ func (s *Service) SaveUpdatePlan(ctx context.Context, in core.UpdatePlan) (*core
 	p, err := SanitizeUpdatePlan(in)
 	if err != nil {
 		return nil, err
+	}
+	// Deployments are written only by the Deployer: keep the stored ones
+	// (matched by ring name) and ignore anything the client sent.
+	if existing != nil {
+		for i := range p.Rings {
+			for _, old := range existing.Rings {
+				if old.Deployment != nil && strings.EqualFold(old.Name, p.Rings[i].Name) {
+					p.Rings[i].Deployment = old.Deployment
+				}
+			}
+		}
 	}
 	plans, err := s.cfg.Store.ListUpdatePlans(ctx)
 	if err != nil {

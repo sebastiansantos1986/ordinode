@@ -41,6 +41,7 @@ type fleet struct {
 	sources    *connectors.Service
 	posture    *posture.Service
 	patching   *patching.Service
+	planDeploy *patching.Deployer
 	agents     *agentapi.Service
 	connectors []core.SourceConnector
 
@@ -264,6 +265,17 @@ func newFleet(ctx context.Context, d fleetDeps) (*fleet, error) {
 		switch {
 		case err == nil:
 			f.patching = tsvc
+			if cfg.JamfDeploy {
+				for _, c := range conns {
+					if jc, ok := c.(*jamf.Connector); ok {
+						f.planDeploy = patching.NewDeployer(tsvc, jc)
+						log.Info("update plans can deploy through Jamf App Installers")
+					}
+				}
+				if f.planDeploy == nil {
+					log.Warn("MDM_JAMF_DEPLOY is set but Jamf is not configured; deployments stay off")
+				}
+			}
 		case notReady(log, "patching", err):
 		default:
 			return nil, fmt.Errorf("patching: %w", err)
@@ -300,6 +312,9 @@ func newFleet(ctx context.Context, d fleetDeps) (*fleet, error) {
 	}
 	if f.patching != nil {
 		d.svcs.Patching = f.patching
+		if f.planDeploy != nil {
+			d.svcs.PlanDeploy = f.planDeploy
+		}
 	}
 	if f.agents != nil {
 		d.svcs.Agents, d.svcs.Notifications, d.svcs.AgentDeploy = f.agents, f.agents, f.agents

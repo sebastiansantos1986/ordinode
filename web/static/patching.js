@@ -13,7 +13,7 @@
   var h = O.h, clear = O.clear, api = O.api, get = O.get, items = O.items, enc = O.enc;
   var button = O.button, pill = O.pill, statusText = O.statusText, table = O.table, tableCard = O.tableCard;
   var crumbs = O.crumbs, pageHead = O.pageHead, actionButton = O.actionButton, field = O.field, select = O.select;
-  var timeEl = O.timeEl, plural = O.plural, toast = O.toast, errMsg = O.errMsg, dash = O.dash;
+  var timeEl = O.timeEl, plural = O.plural, toast = O.toast, errMsg = O.errMsg, dash = O.dash, fmtAgo = O.fmtAgo;
   var platformLabel = O.platformLabel, srOnly = O.srOnly, kvGrid = O.kvGrid, present = O.present;
   var sevPill = F.sevPill, nf = F.nf;
 
@@ -296,11 +296,19 @@
       csvBtn.addEventListener('click', O.busy(csvBtn, function () { return O.download('/update-plans/' + enc(id) + '/devices.csv', 'plan-devices.csv'); }));
       var series = [{ label: 'Updated', count: t.updated || 0, tone: 'good' }, { label: 'Pending', count: t.pending || 0, tone: 'warn' }, { label: 'No data', count: t.no_data || 0, tone: 'neutral' }];
       var hist = (p.history || []);
+      var deploySlot = h('div');
       var ringRows = (p.rings || []).map(function (r, i) {
+        var dep = r.deployment;
+        var depCell = h('td', { class: 'nowrap' },
+          dep ? h('div', null, pill(dep.state === 'deployed' ? 'Deployed via Jamf' : 'Stopped', dep.state === 'deployed' ? 'green' : 'gray'),
+            h('div', { class: 'cell-sub', text: dep.app_title + (dep.app_version ? ' ' + dep.app_version : '') + ' · ' + plural(dep.computers, 'Mac') }),
+            h('div', { class: 'cell-sub', text: (dep.by ? dep.by.replace(/^user:/, '') + ' · ' : '') + fmtAgo(dep.at) })) : null,
+          (!p.platform || p.platform === 'macos') ? button(dep ? 'Manage' : 'Deploy to Jamf', function () { deployPanel(deploySlot, p, i, ctx); }, dep ? 'btn-small' : 'btn-small btn-primary', { 'data-write': true }) : h('span', { class: 'muted small', text: 'Windows: deploy in Intune' }));
         return h('tr', null, h('td', null, h('b', { text: (i + 1) + '. ' + r.name }), r.devices ? h('div', { class: 'cell-sub mono', text: r.devices }) : h('div', { class: 'cell-sub', text: 'Everyone not in an earlier ring' })),
           h('td', { text: r.start || '—' }), h('td', { text: r.deadline || '—' }),
           h('td', null, progressBar(Object.assign({ total: r.total, pct: r.pct }, r.counts))),
-          h('td', null, ringState(r.state), r.days_left != null ? h('div', { class: 'cell-sub', text: r.days_left >= 0 ? r.days_left + ' days left' : -r.days_left + ' days past deadline' }) : null));
+          h('td', null, ringState(r.state), r.days_left != null ? h('div', { class: 'cell-sub', text: r.days_left >= 0 ? r.days_left + ' days left' : -r.days_left + ' days past deadline' }) : null),
+          depCell);
       });
       var members = (p.rings || []).map(function (r) {
         var m = r.members || [];
@@ -335,9 +343,112 @@
               { label: 'Pending', tone: 'warn', points: hist.map(function (x) { return { date: x.date, value: x.pending }; }) }], 'Plan history', { height: 100, min: 0 })),
           h('section', { class: 'card', 'aria-labelledby': 'pl-det' }, h('h2', { id: 'pl-det', text: 'Details' }),
             kvGrid(present([['Software', h('span', { class: 'mono', text: p.app })], ['Owner', p.owner || undefined], ['Notes', p.notes || undefined], ['Updated', timeEl(p.updated_at, false)]]), 'kv-1'))),
-        tableCard('Rings', table('tbl-min-960', 'Rings', ['Ring', 'Start', 'Deadline', 'Progress', 'State'], ringRows, 'No rings.')),
+        tableCard('Rings', table('tbl-min-960', 'Rings', ['Ring', 'Start', 'Deadline', 'Progress', 'State', 'Deployment'], ringRows, 'No rings.')),
+        deploySlot,
         members);
     });
+  }
+
+  // deployPanel: deploy one ring through Jamf App Installers (admin only).
+  // Steps: pick the Jamf App Catalog title, review the Macs, confirm.
+  function deployPanel(slot, p, ringIdx, ctx) {
+    clear(slot);
+    var ring = p.rings[ringIdx];
+    var dep = ring.deployment;
+    var base = '/update-plans/' + enc(p.id) + '/rings/' + (ringIdx + 1);
+    var err = h('p', { class: 'form-error', role: 'alert' });
+    var appName = (String(p.app || '').match(/"([^"]+)"/) || [])[1] || '';
+    var titleIn = h('input', { type: 'search', value: appName, placeholder: 'Google Chrome', 'aria-label': 'Jamf App Catalog search' });
+    var titles = h('div', { class: 'chip-list' });
+    var picked = dep && dep.state === 'deployed' ? { id: dep.app_title_id, name: dep.app_title, version: dep.app_version } : null;
+    var pickedEl = h('p', { class: 'small' });
+    var previewEl = h('div');
+    var statusEl = h('div');
+    var confirmBox = h('input', { type: 'checkbox', id: 'dep-ok' });
+    var deployBtn = button('Deploy', null, 'btn-primary', { 'data-write': true });
+    var preview = null;
+    function drawPicked() {
+      clear(pickedEl);
+      pickedEl.append(picked ? [h('span', { class: 'muted', text: 'App to deploy: ' }), h('b', { text: picked.name }), picked.version ? ' ' + picked.version + ' (current version in the Jamf App Catalog)' : ''] : h('span', { class: 'muted', text: 'Search the Jamf App Catalog and pick the app.' }));
+      drawButton();
+    }
+    function drawButton() {
+      var n = preview ? preview.computers : 0;
+      deployBtn.textContent = n ? (dep ? 'Redeploy to ' : 'Deploy to ') + plural(n, 'Mac') : 'Deploy';
+    }
+    function search() {
+      err.textContent = '';
+      clear(titles);
+      var q = titleIn.value.trim();
+      if (!q) return null;
+      titles.append(h('span', { class: 'muted small', text: 'Searching Jamf…' }));
+      return get('/update-plans/deploy/titles', { q: q }).then(function (r) {
+        clear(titles);
+        var list = items(r);
+        if (!list.length) titles.append(h('span', { class: 'muted small', text: 'Not in the Jamf App Catalog. Only App Catalog titles can be deployed from Ordinode for now.' }));
+        list.forEach(function (t) {
+          titles.append(button((picked && picked.id === t.id ? '✓ ' : '') + t.name + (t.version ? ' · ' + t.version : ''), function () { picked = t; drawPicked(); search(); }, 'btn-small chip' + (picked && picked.id === t.id ? ' chip-on' : '')));
+        });
+      }, function (e) { clear(titles); err.textContent = errMsg(e); });
+    }
+    function loadPreview() {
+      clear(previewEl);
+      previewEl.append(h('p', { class: 'muted', text: 'Checking which Macs in this ring need the update…' }));
+      return get(base + '/deploy').then(function (pv) {
+        preview = pv;
+        clear(previewEl);
+        var skipped = Object.keys(pv.skipped || {}).map(function (k) { return plural(pv.skipped[k], 'device') + ' ' + k; });
+        previewEl.append(
+          h('p', null, h('b', { text: plural(pv.computers, 'Mac') }), ' in ', h('b', { text: pv.ring }), ' have the app below ' + p.target_version + ' and will get the update from Jamf.'),
+          skipped.length ? h('p', { class: 'card-note', text: 'Not included: ' + skipped.join(' · ') + '.' }) : null,
+          pv.members && pv.members.length ? h('details', null, h('summary', { text: 'Show the ' + plural(pv.members.length, 'Mac') }),
+            h('div', { class: 'inner-table' }, table('tbl-min-560', 'Macs to update', ['Mac', 'User', 'Installed'], pv.members.slice(0, 500).map(function (m) {
+              return h('tr', null, h('td', null, h('a', { href: deviceHref(m.id), text: m.hostname || m.id })), h('td', { text: m.user || '—' }), h('td', { class: 'mono', text: m.version || '—' }));
+            }), ''))) : null);
+        drawButton();
+      }, function (e) { clear(previewEl); err.textContent = errMsg(e); });
+    }
+    function loadStatus() {
+      if (!dep) return;
+      clear(statusEl);
+      get(base + '/deploy-status').then(function (st) {
+        clear(statusEl);
+        var keys = Object.keys(st || {}).filter(function (k) { return typeof st[k] === 'number' || typeof st[k] === 'string'; });
+        statusEl.append(h('p', { class: 'small' }, h('b', { text: 'Jamf says: ' }), keys.length ? keys.map(function (k) { return k.replace(/([A-Z])/g, ' $1').toLowerCase() + ' ' + st[k]; }).join(' · ') : 'no installation data yet'));
+      }, function (e) { clear(statusEl); statusEl.append(h('p', { class: 'muted small', text: 'Jamf status unavailable: ' + errMsg(e) })); });
+    }
+    deployBtn.addEventListener('click', O.busy(deployBtn, function () {
+      err.textContent = '';
+      if (!picked) { err.textContent = 'Pick the app from the Jamf App Catalog first.'; return null; }
+      if (!preview || !preview.computers) { err.textContent = 'No Macs in this ring need the update.'; return null; }
+      if (!confirmBox.checked) { err.textContent = 'Tick the confirmation box first.'; return null; }
+      return api('POST', base + '/deploy', { app_title_id: picked.id, confirm_computers: preview.computers }).then(function (d) {
+        toast('Deployed to ' + plural(d.computers, 'Mac') + ' through Jamf');
+        ctx.reload();
+      }, function (e) { err.textContent = errMsg(e); loadPreview(); });
+    }));
+    var stopBtn = dep && dep.state === 'deployed' ? actionButton('Stop deployment', 'btn-danger-outline', function () {
+      if (!window.confirm('Stop the Jamf deployment for "' + ring.name + '"? Macs that already updated keep the app; Jamf stops installing it on the rest.')) return null;
+      return api('POST', base + '/stop').then(function () { toast('Deployment stopped'); ctx.reload(); });
+    }) : null;
+    titleIn.addEventListener('keydown', function (ev) { if (ev.key === 'Enter') { ev.preventDefault(); search(); } });
+    slot.append(h('section', { class: 'card deploy-card', 'aria-label': 'Deploy ' + ring.name + ' through Jamf' },
+      h('div', { class: 'card-head' }, h('h2', { text: (dep ? 'Jamf deployment · ' : 'Deploy through Jamf · ') + ring.name }), button('Close', function () { clear(slot); }, 'btn-small')),
+      dep ? h('div', { class: 'notice' }, (dep.state === 'deployed' ? 'Deployed ' : 'Stopped ') + fmtAgo(dep.at) + ' · ' + dep.app_title + ' · ' + plural(dep.computers, 'Mac') + ' · Jamf group "' + dep.group_name + '"') : null,
+      statusEl,
+      h('h3', { text: '1. App' }),
+      h('div', { class: 'form-row' }, field('Jamf App Catalog', titleIn), h('div', { class: 'form-actions' }, button('Search', function () { search(); }, 'btn-small'))),
+      titles, pickedEl,
+      h('h3', { text: '2. Macs' }), previewEl,
+      h('h3', { text: '3. Confirm' }),
+      h('label', { class: 'check', for: 'dep-ok' }, confirmBox, ' I understand Jamf will install this app on these Macs automatically (Ordinode creates a group and an App Installers deployment in Jamf).'),
+      err,
+      h('div', { class: 'form-actions' }, deployBtn, stopBtn)));
+    drawPicked();
+    if (titleIn.value) search();
+    loadPreview();
+    loadStatus();
+    slot.scrollIntoView({ behavior: 'smooth', block: 'start' });
   }
 
   function viewPlanNew(ctx) {
@@ -370,7 +481,7 @@
       r = r || { name: 'Ring ' + (rings.length + 1) };
       var x = {
         name: h('input', { type: 'text', maxlength: '60', value: r.name || '' }),
-        devices: h('input', { type: 'text', class: 'mono', spellcheck: 'false', value: r.devices || '', placeholder: 'Empty = everyone not in an earlier ring' }),
+        devices: h('input', { type: 'text', class: 'mono', spellcheck: 'false', value: r.devices || '', placeholder: 'e.g. name:MBA-0* or group:"IT Pilot" · empty = everyone not in an earlier ring' }),
         start: h('input', { type: 'date', value: r.start || '' }),
         deadline: h('input', { type: 'date', value: r.deadline || '' })
       };

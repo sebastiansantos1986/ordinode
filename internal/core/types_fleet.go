@@ -1,6 +1,7 @@
 package core
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"strings"
@@ -1078,6 +1079,58 @@ type PlanRing struct {
 	Devices  string `json:"devices,omitempty"`
 	Start    string `json:"start,omitempty"`
 	Deadline string `json:"deadline,omitempty"`
+	// Deployment is set by Ordinode when the ring is deployed through a
+	// management tool (Jamf). Clients cannot set it: saving a plan keeps
+	// the stored value of the ring with the same name.
+	Deployment *RingDeployment `json:"deployment,omitempty"`
+}
+
+// Ring deployment states.
+const (
+	DeploymentDeployed = "deployed"
+	DeploymentStopped  = "stopped"
+)
+
+// RingDeployment records what Ordinode created in Jamf for a ring.
+type RingDeployment struct {
+	Tool          string    `json:"tool"` // "jamf"
+	AppTitleID    string    `json:"app_title_id"`
+	AppTitle      string    `json:"app_title"`
+	AppVersion    string    `json:"app_version,omitempty"`
+	StaticGroupID string    `json:"static_group_id,omitempty"`
+	SmartGroupID  string    `json:"smart_group_id,omitempty"`
+	DeploymentID  string    `json:"deployment_id,omitempty"`
+	GroupName     string    `json:"group_name,omitempty"`
+	Computers     int       `json:"computers"`
+	State         string    `json:"state"`
+	By            string    `json:"by,omitempty"`
+	At            time.Time `json:"at"`
+}
+
+// AppTitle is a title a management tool can deploy (Jamf App Catalog).
+type AppTitle struct {
+	ID        string `json:"id"`
+	Name      string `json:"name"`
+	Version   string `json:"version,omitempty"`
+	BundleID  string `json:"bundle_id,omitempty"`
+	Publisher string `json:"publisher,omitempty"`
+}
+
+// AppDeployRequest deploys one app title to a set of Jamf computers.
+type AppDeployRequest struct {
+	Name        string          // group and deployment name in Jamf
+	AppTitleID  string          // Jamf App Catalog title
+	ComputerIDs []string        // Jamf computer IDs
+	Existing    *RingDeployment // previous deployment of the ring (reused)
+}
+
+// AppDeployer deploys apps through a management tool (Jamf App Installers).
+type AppDeployer interface {
+	SearchAppTitles(ctx context.Context, q string) ([]AppTitle, error)
+	DeployApp(ctx context.Context, req AppDeployRequest) (*RingDeployment, error)
+	StopAppDeployment(ctx context.Context, deploymentID string) error
+	// AppDeploymentStatus is the tool's own installation summary (counts by state).
+	AppDeploymentStatus(ctx context.Context, deploymentID string) (map[string]any, error)
 }
 
 // UpdatePlan rolls a software update out in rings and tracks it from

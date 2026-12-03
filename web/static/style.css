@@ -633,3 +633,5 @@ html:not([data-theme="light"]) i.swatch.tone-unknown { background: #4B5878; }
 .ver-check input { margin: 0; width: 15px; height: 15px; accent-color: var(--primary); }
 .ver-check.is-on { background: var(--primary-soft); }
 .ver-actions { display: inline-flex; align-items: center; gap: 8px; margin-left: auto; }
+.deploy-card h3 { margin: 6px 0 0; font-size: 13.5px; }
+.deploy-card .check { display: flex; gap: 8px; align-items: flex-start; font-size: 13px; }

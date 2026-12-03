@@ -5707,6 +5707,241 @@
           }
         ]
       }
+    },
+    "/update-plans/deploy/titles": {
+      "get": {
+        "operationId": "searchJamfAppTitles",
+        "summary": "Search the Jamf App Catalog",
+        "tags": [
+          "patching"
+        ],
+        "description": "Admin only (signed-in admin or bootstrap token; API tokens are refused). Deploys through Jamf App Installers; 501 unless MDM_JAMF_DEPLOY=true and Jamf is configured.",
+        "parameters": [
+          {
+            "name": "q",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Search the Jamf App Catalog",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          }
+        }
+      }
+    },
+    "/update-plans/{id}/rings/{ring}/deploy": {
+      "get": {
+        "operationId": "previewRingDeploy",
+        "summary": "Macs a ring deployment would update",
+        "tags": [
+          "patching"
+        ],
+        "description": "Admin only (signed-in admin or bootstrap token; API tokens are refused). Deploys through Jamf App Installers; 501 unless MDM_JAMF_DEPLOY=true and Jamf is configured.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "ring",
+            "in": "path",
+            "required": true,
+            "description": "Ring number, from 1",
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Macs a ring deployment would update",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          }
+        }
+      },
+      "post": {
+        "operationId": "deployRing",
+        "summary": "Deploy a ring through Jamf",
+        "tags": [
+          "patching"
+        ],
+        "description": "Admin only (signed-in admin or bootstrap token; API tokens are refused). Deploys through Jamf App Installers; 501 unless MDM_JAMF_DEPLOY=true and Jamf is configured.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "ring",
+            "in": "path",
+            "required": true,
+            "description": "Ring number, from 1",
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Deploy a ring through Jamf",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "app_title_id",
+                  "confirm_computers"
+                ],
+                "properties": {
+                  "app_title_id": {
+                    "type": "string"
+                  },
+                  "confirm_computers": {
+                    "type": "integer"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/update-plans/{id}/rings/{ring}/stop": {
+      "post": {
+        "operationId": "stopRingDeploy",
+        "summary": "Stop (disable) a ring deployment in Jamf",
+        "tags": [
+          "patching"
+        ],
+        "description": "Admin only (signed-in admin or bootstrap token; API tokens are refused). Deploys through Jamf App Installers; 501 unless MDM_JAMF_DEPLOY=true and Jamf is configured.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "ring",
+            "in": "path",
+            "required": true,
+            "description": "Ring number, from 1",
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Stop (disable) a ring deployment in Jamf",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          }
+        }
+      }
+    },
+    "/update-plans/{id}/rings/{ring}/deploy-status": {
+      "get": {
+        "operationId": "ringDeployStatus",
+        "summary": "Jamf installation summary of a ring",
+        "tags": [
+          "patching"
+        ],
+        "description": "Admin only (signed-in admin or bootstrap token; API tokens are refused). Deploys through Jamf App Installers; 501 unless MDM_JAMF_DEPLOY=true and Jamf is configured.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "ring",
+            "in": "path",
+            "required": true,
+            "description": "Ring number, from 1",
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Jamf installation summary of a ring",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          }
+        }
+      }
     }
   },
   "components": {

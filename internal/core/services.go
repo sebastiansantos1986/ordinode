@@ -34,6 +34,7 @@ type Services struct {
 	Feeds         FeedService
 	Posture       PostureService
 	Patching      PatchService
+	PlanDeploy    PlanDeployService // nil unless a management tool can deploy (Jamf)
 }
 
 // Deps are the dependencies of NewServices.

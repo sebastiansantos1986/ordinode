@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/url"
 	"reflect"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -64,6 +65,10 @@ func (a *API) fleetRoutes() {
 	a.handle(p+"update-plans", route{get: a.listUpdatePlans, post: a.createUpdatePlan})
 	a.handle(p+"update-plans/preview", route{post: a.previewUpdatePlan})
 	a.handle(p+"update-plans/{id}", route{get: a.getUpdatePlan, put: a.updateUpdatePlan, del: a.deleteUpdatePlan})
+	a.handle(p+"update-plans/deploy/titles", route{get: a.adminOnly(a.deployTitles)})
+	a.handle(p+"update-plans/{id}/rings/{ring}/deploy", route{get: a.adminOnly(a.previewRingDeploy), post: a.adminOnly(a.deployRing)})
+	a.handle(p+"update-plans/{id}/rings/{ring}/stop", route{post: a.adminOnly(a.stopRingDeploy)})
+	a.handle(p+"update-plans/{id}/rings/{ring}/deploy-status", route{get: a.adminOnly(a.ringDeployStatus)})
 	a.handle(p+"update-plans/{id}/devices.csv", route{get: a.updatePlanDevicesCSV})
 
 	// Evidence reports
@@ -1037,6 +1042,119 @@ func (a *API) previewUpdatePlan(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	a.writeJSON(w, http.StatusOK, out)
+}
+
+// ---- update plan deployments (Jamf) ----
+
+func (a *API) planDeploy(w http.ResponseWriter, r *http.Request) (core.PlanDeployService, bool) {
+	s := a.cfg.Services.PlanDeploy
+	if s == nil {
+		a.fail(w, r, fmt.Errorf("%w: deploying through Jamf is turned off; set MDM_JAMF_DEPLOY=true and give the Jamf API role the deployment privileges", core.ErrNotImplemented))
+		return nil, false
+	}
+	return s, true
+}
+
+// ringIndex reads {ring} (1-based in the URL).
+func ringIndex(r *http.Request) (int, error) {
+	n, err := strconv.Atoi(r.PathValue("ring"))
+	if err != nil || n < 1 || n > 20 {
+		return 0, invalidf("ring must be a number from 1")
+	}
+	return n - 1, nil
+}
+
+func (a *API) deployTitles(w http.ResponseWriter, r *http.Request) {
+	s, ok := a.planDeploy(w, r)
+	if !ok {
+		return
+	}
+	t, err := s.DeployTitles(r.Context(), r.URL.Query().Get("q"))
+	if err != nil {
+		a.fail(w, r, err)
+		return
+	}
+	a.writeJSON(w, http.StatusOK, map[string]any{"items": t})
+}
+
+func (a *API) previewRingDeploy(w http.ResponseWriter, r *http.Request) {
+	s, ok := a.planDeploy(w, r)
+	if !ok {
+		return
+	}
+	n, err := ringIndex(r)
+	if err != nil {
+		a.fail(w, r, err)
+		return
+	}
+	pv, err := s.PreviewRingDeploy(r.Context(), r.PathValue("id"), n)
+	if err != nil {
+		a.fail(w, r, err)
+		return
+	}
+	a.writeJSON(w, http.StatusOK, pv)
+}
+
+func (a *API) deployRing(w http.ResponseWriter, r *http.Request) {
+	s, ok := a.planDeploy(w, r)
+	if !ok {
+		return
+	}
+	n, err := ringIndex(r)
+	if err != nil {
+		a.fail(w, r, err)
+		return
+	}
+	var req struct {
+		AppTitleID string `json:"app_title_id"`
+		Confirm    int    `json:"confirm_computers"`
+	}
+	if err := decodeJSON(w, r, &req, false); err != nil {
+		a.fail(w, r, err)
+		return
+	}
+	dep, err := s.DeployRing(r.Context(), r.PathValue("id"), n, req.AppTitleID, req.Confirm)
+	if err != nil {
+		a.fail(w, r, err)
+		return
+	}
+	a.writeJSON(w, http.StatusOK, dep)
+}
+
+func (a *API) stopRingDeploy(w http.ResponseWriter, r *http.Request) {
+	s, ok := a.planDeploy(w, r)
+	if !ok {
+		return
+	}
+	n, err := ringIndex(r)
+	if err != nil {
+		a.fail(w, r, err)
+		return
+	}
+	dep, err := s.StopRing(r.Context(), r.PathValue("id"), n)
+	if err != nil {
+		a.fail(w, r, err)
+		return
+	}
+	a.writeJSON(w, http.StatusOK, dep)
+}
+
+func (a *API) ringDeployStatus(w http.ResponseWriter, r *http.Request) {
+	s, ok := a.planDeploy(w, r)
+	if !ok {
+		return
+	}
+	n, err := ringIndex(r)
+	if err != nil {
+		a.fail(w, r, err)
+		return
+	}
+	st, err := s.RingDeployStatus(r.Context(), r.PathValue("id"), n)
+	if err != nil {
+		a.fail(w, r, err)
+		return
+	}
+	a.writeJSON(w, http.StatusOK, st)
 }
 
 func (a *API) getUpdatePlan(w http.ResponseWriter, r *http.Request) {

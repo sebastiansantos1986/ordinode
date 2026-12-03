@@ -333,3 +333,19 @@ var (
 	_ core.NotificationService = (*fakeAgents)(nil)
 	_ core.AgentDeployer       = (*fakeAgents)(nil)
 )
+
+type fakePlanDeploy struct{}
+
+func (fakePlanDeploy) DeployTitles(context.Context, string) ([]core.AppTitle, error) { return nil, nil }
+func (fakePlanDeploy) PreviewRingDeploy(context.Context, string, int) (*core.RingDeployPreview, error) {
+	return &core.RingDeployPreview{}, nil
+}
+func (fakePlanDeploy) DeployRing(context.Context, string, int, string, int) (*core.RingDeployment, error) {
+	return &core.RingDeployment{}, nil
+}
+func (fakePlanDeploy) StopRing(context.Context, string, int) (*core.RingDeployment, error) {
+	return &core.RingDeployment{}, nil
+}
+func (fakePlanDeploy) RingDeployStatus(context.Context, string, int) (map[string]any, error) {
+	return map[string]any{}, nil
+}
