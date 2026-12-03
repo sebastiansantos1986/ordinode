@@ -170,6 +170,13 @@ func presenceOS(d *core.FleetDevice, k core.SourceKind) any {
 	return nil
 }
 
+func presenceEnc(d *core.FleetDevice, k core.SourceKind) any {
+	if p, ok := d.Sources[k]; ok && p.Encrypted != nil {
+		return *p.Encrypted
+	}
+	return nil
+}
+
 // presenceRevision is the fourth part of a Windows version a source
 // reports (10.0.26100.7171 -> 7171), or nil.
 func presenceRevision(d *core.FleetDevice, k core.SourceKind) any {
@@ -284,6 +291,8 @@ func init() {
 				return nil
 			}, desc: "Falcon host type: Workstation, Server, Domain Controller"},
 			{name: "IntuneOSVersion", typ: typeString, get: func(r any) any { return presenceOS(dev(r), core.SourceIntune) }, desc: "OS version Intune reports (e.g. 10.0.26100.7171). AzureActiveDirectoryOSVersion is read as this"},
+			{name: "JamfEncrypted", typ: typeBool, get: func(r any) any { return presenceEnc(dev(r), core.SourceJamf) }, desc: "FileVault on, as Jamf reports"},
+			{name: "IntuneEncrypted", typ: typeBool, get: func(r any) any { return presenceEnc(dev(r), core.SourceIntune) }, desc: "Disk encrypted, as Intune reports"},
 			{name: "IntuneOSRevision", typ: typeNumber, get: func(r any) any { return presenceRevision(dev(r), core.SourceIntune) }, desc: "Windows patch level (UBR) Intune reports: 7171 in 10.0.26100.7171"},
 			{name: "CrowdStrikeOSRevision", typ: typeNumber, get: func(r any) any { return presenceRevision(dev(r), core.SourceCrowdStrike) }, desc: "Windows patch level (UBR) CrowdStrike reports"},
 			{name: "CrowdStrikeOSVersion", typ: typeString, get: func(r any) any { return presenceOS(dev(r), core.SourceCrowdStrike) }, desc: "OS version the Falcon sensor reports"},

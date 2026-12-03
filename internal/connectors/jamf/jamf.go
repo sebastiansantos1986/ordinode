@@ -273,21 +273,22 @@ func normalize(raw json.RawMessage) (core.SourceRecord, any, error) {
 		userName = str("userAndLocation", "username")
 	}
 	rec := core.SourceRecord{
-		Source:       core.SourceJamf,
-		SourceID:     str("id"),
-		Hostname:     str("general", "name"),
-		SerialNumber: core.NormalizeSerial(str("hardware", "serialNumber")),
-		Platform:     "macos",
-		Model:        connectors.Str(connectors.Coalesce(get("hardware", "model"), get("hardware", "modelIdentifier"))),
-		Manufacturer: "Apple",
-		Architecture: NormalizeArchitecture(connectors.Str(connectors.Coalesce(get("hardware", "processorArchitecture"), get("hardware", "processorType")))),
-		OS:           core.SourceOS{Name: "macOS", Version: str("operatingSystem", "version"), Build: str("operatingSystem", "build")},
-		User:         core.SourceUser{Name: userName, Email: strings.ToLower(str("userAndLocation", "email"))},
-		LastCheckIn:  connectors.Time(connectors.Coalesce(get("general", "lastContactTime"), get("general", "reportDate"))),
-		EnrolledAt:   connectors.Time(get("general", "lastEnrolledDate")),
-		Managed:      &managed,
-		Compliance:   "unknown",
-		Encrypted:    encryption(m),
+		Source:          core.SourceJamf,
+		SourceID:        str("id"),
+		Hostname:        str("general", "name"),
+		SerialNumber:    core.NormalizeSerial(str("hardware", "serialNumber")),
+		Platform:        "macos",
+		Model:           connectors.Str(connectors.Coalesce(get("hardware", "model"), get("hardware", "modelIdentifier"))),
+		Manufacturer:    "Apple",
+		Architecture:    NormalizeArchitecture(connectors.Str(connectors.Coalesce(get("hardware", "processorArchitecture"), get("hardware", "processorType")))),
+		OS:              core.SourceOS{Name: "macOS", Version: str("operatingSystem", "version"), Build: str("operatingSystem", "build")},
+		User:            core.SourceUser{Name: userName, Email: strings.ToLower(str("userAndLocation", "email"))},
+		LastCheckIn:     connectors.Time(connectors.Coalesce(get("general", "lastContactTime"), get("general", "reportDate"))),
+		EnrolledAt:      connectors.Time(get("general", "lastEnrolledDate")),
+		Managed:         &managed,
+		Compliance:      "unknown",
+		Encrypted:       encryption(m),
+		EncryptionState: encryptionState(m),
 		Security: core.SourceSecurity{
 			SIP:        flag(get("security", "sipStatus")),
 			Gatekeeper: flag(get("security", "gatekeeperStatus")),
@@ -333,6 +334,28 @@ func flag(v any) *bool {
 	}
 	r := t == "ENABLED" || strings.HasPrefix(t, "APP_STORE")
 	return &r
+}
+
+// encryptionState is the FileVault state in words (encrypting and
+// decrypting are in progress).
+func encryptionState(m map[string]any) string {
+	switch strings.ToUpper(connectors.StrAt(m, "diskEncryption", "bootPartitionEncryptionDetails", "partitionFileVault2State")) {
+	case "ENCRYPTED":
+		return "encrypted"
+	case "ENCRYPTING":
+		return "encrypting"
+	case "DECRYPTING":
+		return "decrypting"
+	case "UNENCRYPTED", "NOT_ENCRYPTED", "DECRYPTED":
+		return "not_encrypted"
+	}
+	switch strings.ToUpper(connectors.StrAt(m, "operatingSystem", "fileVault2Status")) {
+	case "ALL_ENCRYPTED", "BOOT_ENCRYPTED":
+		return "encrypted"
+	case "NOT_ENCRYPTED", "SOME_ENCRYPTED":
+		return "not_encrypted"
+	}
+	return ""
 }
 
 func encryption(m map[string]any) *bool {

@@ -1380,7 +1380,7 @@
               var pick = v.value === '(no version)' ? '' : '=' + v.value;
               return h('li', null, h('button', { type: 'button', class: 'ver-row', onClick: function () { if (pick) { filt.version = pick; verIn.value = pick; refresh(); } } },
                 h('span', { class: 'ver-name' }, h('span', { class: 'mono', text: v.value }), ' ', h('span', { class: 'muted small', text: platformLabel(v.platform) })),
-                h('span', { class: 'ver-bar' }, h('span', { style: 'width:' + Math.max(2, Math.round(v.devices / vmax * 100)) + '%' })),
+                h('span', { class: 'ver-bar' }, h('span', { class: w5(v.devices / vmax) })),
                 h('span', { class: 'ver-count', text: nf(v.devices) })));
             }))));
         } else if (!filt.names.length && !filt.app && (r.apps || []).length) {
@@ -1477,6 +1477,128 @@
     return load();
   }
 
+  // ---------------------------------------------------------------------
+  // Encryption: FileVault (Jamf, Intune) and BitLocker (Intune) status.
+
+  var ENC_LABEL = { encrypted: 'Encrypted', not_encrypted: 'Not encrypted', in_progress: 'In progress', unknown: 'Unknown', encrypting: 'Encrypting', decrypting: 'Decrypting' };
+  var ENC_TONE = { encrypted: 'green', not_encrypted: 'red', in_progress: 'orange', encrypting: 'orange', decrypting: 'orange', unknown: 'gray' };
+
+  function viewEncryption(ctx) {
+    var q = ctx.query;
+    var filt = { status: q.get('status') || '', platform: q.get('platform') || '', source: q.get('source') || '', q: q.get('q') || '' };
+    var shown = 100;
+    var statusSel = select([['', 'All statuses'], ['not_encrypted', 'Not encrypted'], ['in_progress', 'In progress'], ['unknown', 'Unknown'], ['encrypted', 'Encrypted'], ['disagree', 'Sources disagree']], filt.status, { 'aria-label': 'Status' });
+    var platSel = select([['', 'Windows and macOS'], ['macos', 'macOS (FileVault)'], ['windows', 'Windows (BitLocker)']], filt.platform, { 'aria-label': 'Platform' });
+    var srcSel = select([['', 'Any source'], ['jamf', 'Reported by Jamf'], ['intune', 'Reported by Intune']], filt.source, { 'aria-label': 'Source' });
+    var searchIn = h('input', { type: 'search', placeholder: 'Computer, user or serial', 'aria-label': 'Search', value: filt.q });
+    var top = h('div'), body = h('tbody'), foot = h('div', { class: 'table-foot' }), countEl = h('span', { class: 'count', role: 'status' });
+    var err = h('p', { class: 'form-error', role: 'alert' });
+    var seq = 0;
+
+    function params(extra) {
+      var p = {};
+      Object.keys(filt).forEach(function (k) { if (filt[k]) p[k] = filt[k]; });
+      Object.keys(extra || {}).forEach(function (k) { p[k] = extra[k]; });
+      return p;
+    }
+    function setFilter(ch) {
+      Object.keys(ch).forEach(function (k) { filt[k] = ch[k]; });
+      statusSel.value = filt.status; platSel.value = filt.platform; srcSel.value = filt.source;
+      O.setQuery(function (sq) { ['status', 'platform', 'source', 'q'].forEach(function (k) { if (filt[k]) sq.set(k, filt[k]); else sq.delete(k); }); });
+      shown = 100; load();
+    }
+    function pct(c) { return c && c.pct != null ? c.pct.toFixed(c.pct % 1 ? 1 : 0) + '%' : '—'; }
+    function stat(label, value, sub, onClick, tone) {
+      var el = h(onClick ? 'button' : 'div', { type: onClick ? 'button' : null, class: 'stat' + (onClick ? ' stat-link' : '') + (tone ? ' stat-' + tone : ''), onClick: onClick || null },
+        h('div', { class: 'stat-label', text: label }), h('div', { class: 'stat-value', text: value }), sub ? h('div', { class: 'stat-sub', text: sub }) : null);
+      return el;
+    }
+    function platformCard(title, c, plat) {
+      c = c || { total: 0, encrypted: 0, not_encrypted: 0, in_progress: 0, unknown: 0 };
+      var rows = [['encrypted', c.encrypted, 'good'], ['not_encrypted', c.not_encrypted, 'bad'], ['in_progress', c.in_progress, 'warn'], ['unknown', c.unknown, 'neutral']];
+      return h('section', { class: 'card', 'aria-label': title },
+        h('div', { class: 'card-head' }, h('h2', { text: title }), h('span', { class: 'enc-pct', text: pct(c) + ' encrypted' })),
+        h('ul', { class: 'bars' }, rows.map(function (r) {
+          return h('li', { class: 'bar-row' },
+            h('button', { type: 'button', class: 'btn-link', onClick: function () { setFilter({ status: r[0], platform: plat }); }, text: ENC_LABEL[r[0]] }),
+            h('span', { class: 'bar bar-' + (r[2] === 'good' ? 'green' : r[2] === 'bad' ? 'red' : r[2] === 'warn' ? 'orange' : 'gray'), 'aria-hidden': 'true' }, h('span', { class: w5(c.total ? r[1] / c.total : 0) })),
+            h('span', { class: 'bar-num', text: nf(r[1]) }));
+        })));
+    }
+    function sourceCard(r) {
+      var bs = r.by_source || {};
+      var names = { jamf: 'Jamf (FileVault)', intune: 'Intune', agent: 'Ordinode Agent', mdm: 'Ordinode MDM' };
+      var rows = Object.keys(bs).sort().map(function (k) {
+        var c = bs[k];
+        return h('tr', null, h('td', null, h('button', { type: 'button', class: 'btn-link', onClick: function () { setFilter({ source: k }); }, text: names[k] || k })),
+          h('td', { class: 'right', text: nf(c.encrypted) }), h('td', { class: 'right', text: nf(c.not_encrypted) }), h('td', { class: 'right', text: nf(c.in_progress) }), h('td', { class: 'right', text: pct(c) }));
+      });
+      return h('section', { class: 'card', 'aria-labelledby': 'enc-src' },
+        h('div', { class: 'card-head' }, h('h2', { id: 'enc-src', text: 'What each source says' }),
+          (r.all.disagree ? button(nf(r.all.disagree) + ' disagree', function () { setFilter({ status: 'disagree' }); }, 'btn-small chip chip-on') : h('span', { class: 'muted small', text: 'Sources agree' }))),
+        h('table', { class: 'tbl' }, h('thead', null, h('tr', null, ['Source', 'Encrypted', 'Not encrypted', 'In progress', '%'].map(function (t, i) { return h('th', { scope: 'col', class: i ? 'right' : null, text: t }); }))),
+          h('tbody', null, rows.length ? rows : [h('tr', null, h('td', { colspan: 5, class: 'empty', text: 'No source reports encryption yet.' }))])));
+    }
+    function stateCell(sv) { return sv && sv.state ? pill(ENC_LABEL[sv.state] || sv.state, ENC_TONE[sv.state] || 'gray') : dash(); }
+
+    function load() {
+      var my = ++seq;
+      err.textContent = '';
+      return get('/posture/encryption', params({ limit: shown })).then(function (r) {
+        if (my !== seq || !ctx.alive()) return;
+        var a = r.all, bp = r.by_platform || {};
+        clear(top);
+        top.append(
+          h('div', { class: 'stats' },
+            stat('Encrypted', pct(a), nf(a.encrypted) + ' of ' + nf(a.total - a.unknown) + ' with a known status', function () { setFilter({ status: 'encrypted' }); }, 'good'),
+            stat('Not encrypted', nf(a.not_encrypted), 'Need FileVault or BitLocker', function () { setFilter({ status: 'not_encrypted' }); }, a.not_encrypted ? 'bad' : null),
+            stat('In progress', nf(a.in_progress), 'FileVault encrypting or decrypting', function () { setFilter({ status: 'in_progress' }); }),
+            stat('Unknown', nf(a.unknown), 'No source reports encryption', function () { setFilter({ status: 'unknown' }); })),
+          h('div', { class: 'dash-grid enc-grid' }, platformCard('macOS · FileVault', bp.macos, 'macos'), platformCard('Windows · BitLocker', bp.windows, 'windows'), sourceCard(r)));
+        clear(body);
+        (r.rows || []).forEach(function (x) {
+          var src = x.sources || {};
+          body.append(h('tr', null,
+            h('td', { class: 'wrap-sm' }, h('a', { class: 'name', href: '#/posture/devices/' + enc(x.device_id), text: x.computer || x.serial || x.device_id }),
+              h('div', { class: 'cell-sub', text: [x.user, x.serial].filter(Boolean).join(' · ') })),
+            h('td', null, platformLabel(x.platform), h('div', { class: 'cell-sub', text: x.method })),
+            h('td', null, pill(ENC_LABEL[x.status] || x.status, ENC_TONE[x.status] || 'gray'), x.disagree ? h('div', { class: 'cell-sub text-orange', text: 'Sources disagree' }) : null),
+            h('td', null, stateCell(src.jamf)),
+            h('td', null, stateCell(src.intune)),
+            h('td', null, x.last_seen ? timeEl(x.last_seen, true) : dash())));
+        });
+        if (!(r.rows || []).length) body.append(h('tr', null, h('td', { class: 'empty', colspan: 6, text: 'No computers match.' })));
+        clear(countEl); countEl.append(h('b', { text: nf(r.total) }), ' computers');
+        clear(foot);
+        foot.append(h('span', { class: 'muted', text: 'Showing ' + nf(Math.min(r.rows.length, r.total)) + ' of ' + nf(r.total) }));
+        if (r.total > r.rows.length) foot.append(button('Show more', function () { shown += 100; load(); }, 'btn-small'));
+      }, function (e) { if (my === seq) err.textContent = errMsg(e); });
+    }
+
+    statusSel.addEventListener('change', function () { setFilter({ status: statusSel.value }); });
+    platSel.addEventListener('change', function () { setFilter({ platform: platSel.value }); });
+    srcSel.addEventListener('change', function () { setFilter({ source: srcSel.value }); });
+    var t = null;
+    searchIn.addEventListener('input', function () { clearTimeout(t); t = setTimeout(function () { setFilter({ q: searchIn.value.trim() }); }, 300); });
+    var csvBtn = button('Download CSV', null);
+    csvBtn.addEventListener('click', O.busy(csvBtn, function () {
+      var p = params(); try { p.tz = Intl.DateTimeFormat().resolvedOptions().timeZone; } catch (e) { /* no tz */ }
+      return O.download('/posture/encryption.csv?' + new URLSearchParams(p).toString(), 'encryption.csv').catch(function (e) { toast(errMsg(e), true); });
+    }));
+    var clearBtn = button('Clear filters', function () { searchIn.value = ''; setFilter({ status: '', platform: '', source: '', q: '' }); }, 'btn-small');
+
+    ctx.mount(crumbs([['Security posture'], ['Encryption']]),
+      pageHead('Encryption', 'FileVault on Macs and BitLocker on Windows, from Jamf and Intune. Click any number to see the computers.', [csvBtn]),
+      top,
+      h('section', { class: 'table-card', 'aria-label': 'Computers' },
+        h('div', { class: 'toolbar' }, h('label', { class: 'filter-box' }, O.svg([['circle', { cx: '11', cy: '11', r: '7' }], ['path', { d: 'm20 20-3.5-3.5' }]], 14), searchIn), statusSel, platSel, srcSel, clearBtn, countEl),
+        err,
+        h('div', { class: 'scroll-x' }, h('table', { class: 'tbl tbl-min-720' }, h('caption', { class: 'sr-only', text: 'Encryption by computer' }),
+          h('thead', null, h('tr', null, ['Computer', 'Platform', 'Status', 'Jamf says', 'Intune says', 'Last seen'].map(function (x) { return h('th', { scope: 'col', text: x }); }))), body)),
+        foot));
+    return load();
+  }
+
   O.route(/^\/posture$/, viewPosture, 'posture', 'Posture');
   O.route(/^\/posture\/devices\/([^/]+)$/, viewFleetDevice, 'posture', 'Device posture');
   O.route(/^\/posture\/explore$/, viewExplore, 'explore', 'Explore');
@@ -1484,6 +1606,7 @@
   O.route(/^\/posture\/dashboards\/([^/]+)$/, viewDashboard, 'dashboards', 'Dashboard');
   O.route(/^\/posture\/vulnerabilities$/, viewVulnerabilities, 'vulnerabilities', 'Vulnerabilities');
   O.route(/^\/posture\/rules$/, viewRules, 'rules', 'Device rules');
+  O.route(/^\/encryption$/, viewEncryption, 'encryption', 'Encryption');
   O.route(/^\/apps$/, viewAppInventory, 'apps', 'App inventory');
   O.route(/^\/settings\/sources$/, viewSources, 'sources', 'Integrations & sources');
   O.route(/^\/settings\/sources\/([^/]+)$/, viewSource, 'sources', 'Integration');

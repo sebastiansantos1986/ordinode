@@ -34,6 +34,8 @@ var FleetRoutes = []FleetRoute{
 	{"GET", "posture/query", "Posture", "?q=&group_by=&limit=", "QueryResult (400 bad_request with the position on syntax errors)", false},
 	{"GET", "posture/query/parse", "Posture", "?q=", "QueryParse (always 200)", false},
 	{"GET", "posture/query.csv", "Posture", "?q=&tz=&name=", "text/csv, every matching device (Power BI feed; 400 on syntax errors)", false},
+	{"GET", "posture/encryption", "Posture", "?status=&platform=&source=&q=&offset=&limit=", "EncryptionResult", false},
+	{"GET", "posture/encryption.csv", "Posture", "?status=&platform=&source=&q=&tz=", "text/csv", false},
 	{"GET", "posture/apps", "Posture", "?name=&app=&version=&platform=&show=&sort=&offset=&limit=", "AppInventoryResult", false},
 	{"GET", "posture/apps.csv", "Posture", "?name=&app=&version=&platform=&show=&tz=", "text/csv", false},
 	{"GET", "posture/app-paths.csv", "Posture", "?app=|rule=&platform=&show=&tz=", "text/csv", false},

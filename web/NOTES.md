@@ -100,6 +100,8 @@ New calls in **app.js**:
 * `GET /posture`
 * `POST /posture/sync` body `{"full":false}`
 * `GET /posture/export.csv` (download)
+* `GET /posture/encryption` (Encryption page: `status`, `platform`, `source`, `q`, `offset`, `limit`)
+* `GET /posture/encryption.csv?` (download, same filters plus `tz`)
 * `GET /posture/query.csv?` (download / Power BI feed: `q`, `tz`, `name`)
 * `GET /posture/apps?` (App inventory page: `name` (repeatable, exact), `app`, `version`, `show=missing`, `platform`, `sort`, `offset`, `limit`)
 * `GET /posture/apps.csv?` (download, same filters plus `tz`)

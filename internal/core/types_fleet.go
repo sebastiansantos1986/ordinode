@@ -123,24 +123,28 @@ type Vulnerability struct {
 //
 // Collected flags distinguish "not collected" from "collected, empty".
 type SourceRecord struct {
-	Source        SourceKind     `json:"source"`
-	SourceID      string         `json:"source_id"`
-	Hostname      string         `json:"hostname"`
-	SerialNumber  string         `json:"serial_number"`
-	Platform      string         `json:"platform"` // "macos" | "windows" | "ios" | "android" | "linux" | "other"
-	Model         string         `json:"model,omitempty"`
-	Manufacturer  string         `json:"manufacturer,omitempty"`
-	Architecture  string         `json:"architecture,omitempty"`
-	OS            SourceOS       `json:"os"`
-	OSApproximate bool           `json:"os_approximate,omitempty"` // partial version (CrowdStrike); precise sources win
-	User          SourceUser     `json:"user"`
-	LastCheckIn   *time.Time     `json:"last_check_in,omitempty"`
-	EnrolledAt    *time.Time     `json:"enrolled_at,omitempty"`
-	Managed       *bool          `json:"managed,omitempty"`
-	Compliance    string         `json:"compliance,omitempty"` // Intune complianceState lower-cased; "" / "unknown" elsewhere
-	Encrypted     *bool          `json:"encrypted,omitempty"`
-	Security      SourceSecurity `json:"security"`
-	Ownership     string         `json:"ownership,omitempty"`
+	Source        SourceKind `json:"source"`
+	SourceID      string     `json:"source_id"`
+	Hostname      string     `json:"hostname"`
+	SerialNumber  string     `json:"serial_number"`
+	Platform      string     `json:"platform"` // "macos" | "windows" | "ios" | "android" | "linux" | "other"
+	Model         string     `json:"model,omitempty"`
+	Manufacturer  string     `json:"manufacturer,omitempty"`
+	Architecture  string     `json:"architecture,omitempty"`
+	OS            SourceOS   `json:"os"`
+	OSApproximate bool       `json:"os_approximate,omitempty"` // partial version (CrowdStrike); precise sources win
+	User          SourceUser `json:"user"`
+	LastCheckIn   *time.Time `json:"last_check_in,omitempty"`
+	EnrolledAt    *time.Time `json:"enrolled_at,omitempty"`
+	Managed       *bool      `json:"managed,omitempty"`
+	Compliance    string     `json:"compliance,omitempty"` // Intune complianceState lower-cased; "" / "unknown" elsewhere
+	Encrypted     *bool      `json:"encrypted,omitempty"`
+	// EncryptionState is the source's own disk encryption state when it has
+	// more than yes/no: encrypted | not_encrypted | encrypting | decrypting
+	// (Jamf FileVault). Empty when the source only reports Encrypted.
+	EncryptionState string         `json:"encryption_state,omitempty"`
+	Security        SourceSecurity `json:"security"`
+	Ownership       string         `json:"ownership,omitempty"`
 
 	AppsCollected bool        `json:"apps_collected"`
 	Apps          []SourceApp `json:"apps,omitempty"`
@@ -302,6 +306,10 @@ type SourcePresence struct {
 	Compliance  string      `json:"compliance,omitempty"`
 	OSVersion   string      `json:"os_version,omitempty"`
 	Sensor      *SensorInfo `json:"sensor,omitempty"`
+	// Encrypted / EncryptionState are what this source reports about disk
+	// encryption (Jamf FileVault, Intune isEncrypted).
+	Encrypted       *bool  `json:"encrypted,omitempty"`
+	EncryptionState string `json:"encryption_state,omitempty"`
 }
 
 // PostureIssue is one failed check on a device.

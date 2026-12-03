@@ -511,3 +511,11 @@ textarea.input { width: 100%; height: auto; padding: 8px 10px; resize: vertical;
 .search-explain.bad { color: var(--red); }
 .search-help summary { cursor: pointer; font-size: 12.5px; color: var(--blue); }
 .search-rules { margin: 8px 0; padding-left: 18px; font-size: 12.5px; line-height: 1.8; }
+/* Encryption */
+.enc-grid { grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); }
+.enc-pct { font-weight: 600; }
+.stat-link { text-align: left; font: inherit; cursor: pointer; border: 1px solid var(--border, #EAECF0); }
+.stat-link:hover { border-color: var(--blue); }
+.stat-good .stat-value { color: #067647; }
+.stat-bad .stat-value { color: var(--red); }
+.bar-gray > span { background: #98A2B3; }

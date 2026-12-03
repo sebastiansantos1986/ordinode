@@ -32,6 +32,8 @@ func (a *API) fleetRoutes() {
 	a.handle(p+"posture/export.csv", route{get: a.postureExportCSV})
 	a.handle(p+"posture/app-paths.csv", route{get: a.postureAppPathsCSV})
 	a.handle(p+"posture/apps", route{get: a.postureAppInventory})
+	a.handle(p+"posture/encryption", route{get: a.postureEncryption})
+	a.handle(p+"posture/encryption.csv", route{get: a.postureEncryptionCSV})
 	a.handle(p+"posture/apps.csv", route{get: a.postureAppInventoryCSV})
 	a.handle(p+"posture/devices/{id}", route{get: a.postureDevice})
 	a.handle(p+"posture/vulnerabilities", route{get: a.postureVulnerabilities})
@@ -324,6 +326,66 @@ func (a *API) postureAppPathsCSV(w http.ResponseWriter, r *http.Request) {
 	}
 	name := "ordinode-app-paths-" + safeFilename(strings.ReplaceAll(label, " ", "-")) + "-" + time.Now().Format("2006-01-02") + ".csv"
 	a.writeCSV(w, r, name, func(out io.Writer) error { _, err := out.Write(buf.Bytes()); return err })
+}
+
+func encryptionQuery(r *http.Request) posture.EncryptionQuery {
+	q := r.URL.Query()
+	n := func(s string) int {
+		v := 0
+		for _, c := range s {
+			if c < '0' || c > '9' || v > 1e7 {
+				return v
+			}
+			v = v*10 + int(c-'0')
+		}
+		return v
+	}
+	return posture.EncryptionQuery{Status: q.Get("status"), Platform: q.Get("platform"), Source: q.Get("source"), Search: q.Get("q"),
+		Offset: n(q.Get("offset")), Limit: n(q.Get("limit"))}
+}
+
+// postureEncryption is the Encryption page (?status=&platform=&source=&q=).
+func (a *API) postureEncryption(w http.ResponseWriter, r *http.Request) {
+	s := a.cfg.Services.Posture
+	if !a.available(w, r, s) {
+		return
+	}
+	snap, err := s.Snapshot(r.Context(), false)
+	if err != nil {
+		a.fail(w, r, err)
+		return
+	}
+	res, err := posture.Encryption(snap.Devices, encryptionQuery(r))
+	if err != nil {
+		a.fail(w, r, err)
+		return
+	}
+	a.writeJSON(w, http.StatusOK, res)
+}
+
+// postureEncryptionCSV downloads the same filter (&tz=).
+func (a *API) postureEncryptionCSV(w http.ResponseWriter, r *http.Request) {
+	s := a.cfg.Services.Posture
+	if !a.available(w, r, s) {
+		return
+	}
+	var loc *time.Location
+	if tz := r.URL.Query().Get("tz"); tz != "" && len(tz) < 64 {
+		if l, err := time.LoadLocation(tz); err == nil {
+			loc = l
+		}
+	}
+	snap, err := s.Snapshot(r.Context(), false)
+	if err != nil {
+		a.fail(w, r, err)
+		return
+	}
+	var buf bytes.Buffer
+	if err := posture.WriteEncryptionCSV(snap.Devices, encryptionQuery(r), loc, &buf); err != nil {
+		a.fail(w, r, err)
+		return
+	}
+	a.writeCSV(w, r, "ordinode-encryption-"+time.Now().Format("2006-01-02")+".csv", func(out io.Writer) error { _, err := out.Write(buf.Bytes()); return err })
 }
 
 func appInventoryQuery(r *http.Request) posture.AppInventoryQuery {

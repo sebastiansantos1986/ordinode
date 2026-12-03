@@ -52,6 +52,8 @@ var simpleFields = []simpleField{
 	{SearchField{"model", "text", "Hardware model", []string{"model:latitude"}}, "Model", "", ""},
 	{SearchField{"manufacturer", "text", "Hardware maker", []string{"manufacturer:dell"}}, "Manufacturer", "", ""},
 	{SearchField{"encrypted", "yesno", "Disk encryption on", []string{"encrypted:no"}}, "Encrypted", "", ""},
+	{SearchField{"jamf.encrypted", "yesno", "FileVault on, as Jamf reports", []string{"jamf.encrypted:no"}}, "JamfEncrypted", "", ""},
+	{SearchField{"intune.encrypted", "yesno", "Disk encrypted, as Intune reports", []string{"intune.encrypted:no"}}, "IntuneEncrypted", "", ""},
 	{SearchField{"compliance", "text", "Intune compliance state", []string{"compliance:noncompliant"}}, "Compliance", "", ""},
 	{SearchField{"risk", "text", "Risk level: critical, high, medium, low, healthy", []string{"risk:critical,high"}}, "RiskLevel", "", ""},
 	{SearchField{"score", "number", "Risk score 0-100", []string{"score:>70"}}, "RiskScore", "", ""},

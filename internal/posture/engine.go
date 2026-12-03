@@ -617,6 +617,16 @@ func mergeGroup(key string, group []*core.SourceRecord) core.FleetDevice {
 		if r.Managed != nil {
 			p.Managed = boolp(*r.Managed)
 		}
+		if r.Encrypted != nil {
+			p.Encrypted = boolp(*r.Encrypted)
+		}
+		p.EncryptionState = r.EncryptionState
+		if p.EncryptionState == "" && r.Encrypted != nil {
+			p.EncryptionState = "not_encrypted"
+			if *r.Encrypted {
+				p.EncryptionState = "encrypted"
+			}
+		}
 		if r.Sensor != nil {
 			s := *r.Sensor
 			p.Sensor = &s
