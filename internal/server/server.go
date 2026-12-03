@@ -283,7 +283,7 @@ func serverTLSConfig(ctx context.Context, cfg *config.Config, ca pki.CA) (*tls.C
 		tc.Certificates = []tls.Certificate{cert}
 	case cfg.TLSAuto:
 		host := cfg.ServerHost()
-		cert, err := ca.IssueTLSServer(ctx, []string{host})
+		cert, err := autoTLSCert(ctx, ca, cfg.DataDir, host)
 		if err != nil {
 			return nil, fmt.Errorf("tls_auto: issue server certificate for %q: %w", host, err)
 		}
