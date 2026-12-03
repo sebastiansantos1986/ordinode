@@ -7,6 +7,14 @@
   'use strict';
 
   var TOKEN_KEY = 'mdm.apiToken';
+  var THEME_KEY = 'ordinode.theme';
+  // Dark is the default; light is opt-in and remembered in this browser.
+  function currentTheme() { try { return localStorage.getItem(THEME_KEY) === 'light' ? 'light' : 'dark'; } catch (e) { return 'dark'; } }
+  function applyTheme(t) {
+    if (t === 'light') document.documentElement.setAttribute('data-theme', 'light');
+    else document.documentElement.removeAttribute('data-theme');
+  }
+  applyTheme(currentTheme());
   var PRODUCT = 'Ordinode Console';
   // The UI lives at <base>/ui/; the API at <base>/api/v1.
   var BASE = location.pathname.replace(/\/ui(\/.*)?$/, '/');
@@ -397,6 +405,11 @@
       var list = [{ note: 'Signed in as ' + who }];
       if (u) list.push({ label: 'Change password', onSelect: function () { location.hash = '#/account'; } });
       else list.push({ label: 'Account', onSelect: function () { location.hash = '#/account'; } });
+      list.push({ label: currentTheme() === 'dark' ? 'Light theme' : 'Dark theme', onSelect: function () {
+        var t = currentTheme() === 'dark' ? 'light' : 'dark';
+        try { localStorage.setItem(THEME_KEY, t); } catch (e) { /* storage blocked: applies until reload */ }
+        applyTheme(t);
+      } });
       list.push({ label: 'Sign out', onSelect: signOutClicked });
       return list;
     }, { right: true, 'aria-label': 'Account menu: ' + label, title: 'Signed in as ' + who, id: 'user-menu' });

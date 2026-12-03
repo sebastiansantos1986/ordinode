@@ -769,7 +769,7 @@ type TrackedPatch struct {
 
 // Widget types and tones.
 var (
-	WidgetTypes = []string{"donut", "breakdown", "trend", "number", "table"}
+	WidgetTypes = []string{"donut", "bars", "meters", "breakdown", "trend", "number", "table"}
 	WidgetTones = []string{"good", "bad", "warn", "neutral"}
 )
 

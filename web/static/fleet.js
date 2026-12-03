@@ -71,7 +71,8 @@
   }
 
   // donut draws a ring of {label, count, tone}; tone is a colour class.
-  function donut(series, label) {
+  function donut(series, label, opts) {
+    opts = opts || {};
     var total = series.reduce(function (a, x) { return a + (x.count || 0); }, 0);
     var r = 15.9155, c = 100; // circumference 100 makes dash lengths percentages
     var off = 25;
@@ -83,9 +84,13 @@
       off -= len;
       if (off < 0) off += c;
     });
-    kids.push(s('text', { x: 21, y: 23.5, class: 'ring-num', 'text-anchor': 'middle' }));
+    var numEl = s('text', { x: 21, y: opts.word ? 22 : 23.5, class: 'ring-num' + (opts.center ? ' big' : ''), 'text-anchor': 'middle' });
+    kids.push(numEl);
+    var wordEl = null;
+    if (opts.word) { wordEl = s('text', { x: 21, y: 27.5, class: 'ring-word ' + (opts.wordTone || ''), 'text-anchor': 'middle' }); kids.push(wordEl); }
     var svgEl = s('svg', { viewBox: '0 0 42 42', class: 'donut', role: 'img', 'aria-label': (label || 'Chart') + ': ' + series.map(function (x) { return x.label + ' ' + x.count; }).join(', ') }, kids);
-    svgEl.lastChild.textContent = nf(total);
+    numEl.textContent = opts.center != null ? opts.center : nf(total);
+    if (wordEl) wordEl.textContent = opts.word;
     return svgEl;
   }
 
@@ -96,6 +101,36 @@
         h('b', { text: nf(x.count) }), h('span', { class: 'muted small', text: ' ' + Math.round((x.count / total) * 1000) / 10 + '%' })];
       var href = hrefFn ? hrefFn(x) : null;
       return h('li', null, href ? h('a', { href: href }, kids) : kids);
+    }));
+  }
+
+  // columns draws vertical bars (one per series) with counts and labels.
+  function columns(series, label, hrefFn) {
+    var max = Math.max.apply(null, series.map(function (x) { return x.count || 0; }).concat([1]));
+    var n = Math.max(1, series.length), W = 100 * n, H = 120, gap = 18, bw = (W - gap * (n + 1)) / n;
+    var kids = [];
+    series.forEach(function (x, i) {
+      var hgt = Math.max(2, Math.round(((x.count || 0) / max) * (H - 4)));
+      kids.push(s('rect', { x: (gap + i * (bw + gap)).toFixed(1), y: H - hgt, width: bw.toFixed(1), height: hgt, rx: 3, class: 'col tone-' + (x.tone || 'neutral') }));
+    });
+    var svgEl = s('svg', { viewBox: '0 0 ' + W + ' ' + H, class: 'columns', preserveAspectRatio: 'none', role: 'img', 'aria-label': (label || 'Chart') + ': ' + series.map(function (x) { return x.label + ' ' + x.count; }).join(', ') }, kids);
+    return h('div', { class: 'columns-wrap' }, svgEl, h('div', { class: 'columns-legend cols-' + Math.min(n, 8) }, series.map(function (x) {
+      var href = hrefFn ? hrefFn(x) : null;
+      var inner = [h('b', { text: nf(x.count) }), h('span', { text: x.label })];
+      return href ? h('a', { href: href }, inner) : h('div', null, inner);
+    })));
+  }
+
+  // meters draws thin progress bars with the share of each series.
+  function meters(series, hrefFn) {
+    var total = series.reduce(function (a, x) { return a + (x.count || 0); }, 0) || 1;
+    return h('ul', { class: 'meters' }, series.map(function (x) {
+      var pctv = Math.round(((x.count || 0) / total) * 1000) / 10;
+      var href = hrefFn ? hrefFn(x) : null;
+      var name = [h('i', { class: 'swatch tone-' + (x.tone || 'neutral'), 'aria-hidden': 'true' }), x.label];
+      return h('li', { class: 'meter-row' }, href ? h('a', { href: href }, name) : h('span', null, name),
+        h('span', null, h('b', { text: nf(x.count) }), h('span', { class: 'muted', text: ' · ' + pctv + '%' })),
+        h('span', { class: 'meter', 'aria-hidden': 'true' }, h('span', { class: 'tone-' + (x.tone || 'neutral') + ' ' + w5((x.count || 0) / total) })));
     }));
   }
 
@@ -827,14 +862,36 @@
       dsel.addEventListener('change', function () { location.hash = '#/posture/dashboards/' + enc(dsel.value); });
       var addSlot = h('div');
       var grid = h('div', { class: 'widget-grid' });
+      var TYPES = [['donut', 'Pie'], ['bars', 'Bars'], ['meters', 'Meters'], ['number', 'Number'], ['trend', 'Trend'], ['breakdown', 'Breakdown'], ['table', 'Table']];
       (dd.widgets || []).forEach(function (w, i) {
-        var rm = actionButton('Remove', 'btn-link', function () {
-          if (!window.confirm('Remove the widget "' + w.title + '"?')) return null;
+        var editRow = h('div', { class: 'widget-edit no-print', hidden: true });
+        var rm = h('button', { type: 'button', class: 'icon-sq', 'data-write': true, 'aria-label': 'Remove widget ' + w.title, title: 'Remove', onClick: function () {
+          if (!window.confirm('Remove the widget "' + w.title + '"?')) return;
           body.widgets.splice(i, 1);
-          return saveBody('Widget removed');
-        }, { 'aria-label': 'Remove widget ' + w.title });
+          saveBody('Widget removed').catch(function (e) { toast(errMsg(e), true); });
+        } }, '✕');
+        var ed = h('button', { type: 'button', class: 'icon-sq', 'data-write': true, 'aria-label': 'Change chart for ' + w.title, 'aria-expanded': 'false', title: 'Change chart', onClick: function () {
+          editRow.hidden = !editRow.hidden;
+          ed.setAttribute('aria-expanded', editRow.hidden ? 'false' : 'true');
+        } }, '✎');
+        var titleIn = h('input', { type: 'text', class: 'input', maxlength: '80', value: w.title, 'aria-label': 'Widget title' });
+        editRow.append(h('span', { class: 'muted small', text: 'Show as' }));
+        TYPES.forEach(function (t) {
+          editRow.append(h('button', { type: 'button', class: 'seg-type', 'aria-pressed': w.type === t[0] ? 'true' : 'false', onClick: function () {
+            if (w.type === t[0]) return;
+            body.widgets[i].type = t[0];
+            if (t[0] === 'breakdown' && !body.widgets[i].group_by) body.widgets[i].group_by = 'Platform';
+            saveBody('Chart changed to ' + t[1].toLowerCase()).catch(function (e) { toast(errMsg(e), true); });
+          } }, t[1]));
+        });
+        editRow.append(titleIn, button('Rename', function () {
+          var t = titleIn.value.trim(); if (!t || t === w.title) return;
+          body.widgets[i].title = t;
+          saveBody('Widget renamed').catch(function (e) { toast(errMsg(e), true); });
+        }, 'btn-small'));
         grid.append(h('section', { class: 'card widget' + (w.size === 'wide' || w.type === 'table' || w.type === 'trend' ? ' span-all' : ''), 'aria-label': w.title },
-          h('div', { class: 'card-head' }, h('h2', { text: w.title }), h('span', { class: 'no-print' }, rm)),
+          h('div', { class: 'card-head' }, h('h2', { text: w.title }), h('span', { class: 'widget-tools no-print' }, ed, rm)),
+          editRow,
           renderWidget(w)));
       });
       if (!(dd.widgets || []).length) grid.append(h('section', { class: 'card span-all' }, h('div', { class: 'empty-state' }, h('p', { text: 'This dashboard has no widgets yet.' }), h('p', { class: 'small', text: 'Use Add widget, or save a query from Explore.' }))));
@@ -867,8 +924,8 @@
     var sugg = cfg.suggested_widgets || [];
     var pick = select([['', 'Custom widget']].concat(sugg.map(function (s2, i) { return [String(i), s2.widget.title + (s2.rule ? ' (rule ' + s2.rule + ')' : '')]; })), '', { 'aria-label': 'Suggested widget' });
     var title = h('input', { type: 'text', maxlength: '80', placeholder: 'e.g. Unencrypted Macs' });
-    var type = select([['number', 'Number'], ['donut', 'Donut'], ['breakdown', 'Breakdown'], ['trend', 'Trend'], ['table', 'Table']], 'number');
-    var query = h('input', { type: 'text', class: 'mono', spellcheck: 'false', placeholder: 'e/ Device f/ Platform = macos f/ Encrypted = false' });
+    var type = select([['donut', 'Pie'], ['bars', 'Bars'], ['meters', 'Meters'], ['number', 'Number'], ['breakdown', 'Breakdown'], ['trend', 'Trend'], ['table', 'Table']], 'donut');
+    var query = h('input', { type: 'text', class: 'mono', spellcheck: 'false', placeholder: 'os:macos encrypted:no' });
     var group = h('input', { type: 'text', placeholder: 'Platform' });
     var errEl = h('p', { class: 'form-error', role: 'alert' });
     pick.addEventListener('change', function () {
@@ -890,7 +947,7 @@
     slot.append(h('section', { class: 'card', 'aria-label': 'Add widget' }, h('h2', { text: 'Add widget' }),
       sugg.length ? field('Start from', pick) : null,
       h('div', { class: 'form-row' }, field('Title', title), field('Type', type), field('Group by (breakdown)', group)),
-      field('Query', query, 'Cyclops-style query; build and test it in Explore.'),
+      field('Search', query, 'Ordinode search, e.g. os:windows seen:<7d. Build and test it in Explore.'),
       errEl, h('div', { class: 'form-actions' }, save, button('Cancel', function () { clear(slot); }))));
     title.focus();
   }
@@ -909,7 +966,16 @@
           first.description ? h('p', { class: 'card-note', text: first.description }) : null, note];
       case 'donut':
         var ds = series.map(function (s2) { return { label: s2.label, count: s2.count, tone: s2.tone || 'neutral', query: s2.query }; });
-        return [h('div', { class: 'chart-row' }, donut(ds, w.title), legend(ds, function (x) { return link(x); })), note];
+        var dTotal = ds.reduce(function (a, x) { return a + (x.count || 0); }, 0);
+        var lead = ds[0] || {};
+        var dOpts = ds.length > 1 && dTotal ? { center: (Math.round((lead.count || 0) / dTotal * 1000) / 10) + '%', word: lead.label, wordTone: lead.tone } : {};
+        return [h('div', { class: 'chart-row' }, donut(ds, w.title, dOpts), legend(ds, function (x) { return link(x); })), note];
+      case 'bars':
+        var bs = series.map(function (s2) { return { label: s2.label, count: s2.count, tone: s2.tone || 'neutral', query: s2.query }; });
+        return [columns(bs, w.title, function (x) { return link(x); }), note];
+      case 'meters':
+        var ms = series.map(function (s2) { return { label: s2.label, count: s2.count, tone: s2.tone || 'neutral', query: s2.query }; });
+        return [meters(ms, function (x) { return link(x); }), note];
       case 'breakdown':
         return [(first.groups || []).length ? barList(first.groups.map(function (g) { return { label: g.label, count: g.count, tone: toneColor(first.tone) }; }), Math.max(1, first.count)) : h('p', { class: 'muted', text: 'No devices match.' }), note];
       case 'trend':
@@ -1530,11 +1596,16 @@
       return [{ key: 'encrypted', label: 'Encrypted', count: c.encrypted, tone: 'good' }, { key: 'not_encrypted', label: 'Not encrypted', count: c.not_encrypted, tone: 'bad' },
         { key: 'in_progress', label: 'In progress', count: c.in_progress, tone: 'warn' }, { key: 'unknown', label: 'Unknown', count: c.unknown, tone: 'unknown' }].filter(function (x) { return x.count || x.key !== 'in_progress'; });
     }
+    function encRing(c) {
+      if (!c || c.pct == null) return {};
+      var word = c.pct >= 95 ? ['Secure', 'good'] : c.pct >= 80 ? ['Watch', 'warn'] : ['At risk', 'bad'];
+      return { center: pct(c), word: word[0], wordTone: word[1] };
+    }
     function pieCard(title, c, plat) {
       var ser = encSeries(c);
       return h('section', { class: 'card', 'aria-label': title },
         h('div', { class: 'card-head' }, h('h2', { text: title }), h('span', { class: 'enc-pct', text: pct(c) + ' encrypted' })),
-        h('div', { class: 'chart-row' }, donut(ser, title), legend(ser, function (x) {
+        h('div', { class: 'chart-row' }, donut(ser, title, encRing(c)), legend(ser, function (x) {
           var sq = new URLSearchParams({ status: x.key }); if (plat) sq.set('platform', plat);
           return '#/encryption?' + sq.toString();
         })));
