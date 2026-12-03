@@ -1491,6 +1491,18 @@
     var platSel = select([['', 'Windows and macOS'], ['macos', 'macOS (FileVault)'], ['windows', 'Windows (BitLocker)']], filt.platform, { 'aria-label': 'Platform' });
     var srcSel = select([['', 'Any source'], ['jamf', 'Reported by Jamf'], ['intune', 'Reported by Intune']], filt.source, { 'aria-label': 'Source' });
     var searchIn = h('input', { type: 'search', placeholder: 'Computer, user or serial', 'aria-label': 'Search', value: filt.q });
+    var refreshed = h('p', { class: 'refreshed', 'aria-live': 'polite' }), srcTimes = null;
+    function fmtStamp(t) {
+      if (!t) return 'not yet';
+      var d = new Date(t);
+      return d.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' }) + ' at ' + d.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
+    }
+    get('/sources').then(function (list) {
+      var parts = items(list).filter(function (x) { return (x.source === 'jamf' || x.source === 'intune') && x.configured; }).map(function (x) {
+        return (x.source === 'jamf' ? 'Jamf ' : 'Intune ') + (x.synced_at ? fmtStamp(x.synced_at) : 'not synced');
+      });
+      if (parts.length) { srcTimes = h('span', { class: 'muted', text: ' · ' + parts.join(' · ') }); if (refreshed.childNodes.length) refreshed.append(srcTimes); }
+    }, function () {});
     var top = h('div'), body = h('tbody'), foot = h('div', { class: 'table-foot' }), countEl = h('span', { class: 'count', role: 'status' });
     var err = h('p', { class: 'form-error', role: 'alert' });
     var seq = 0;
@@ -1513,16 +1525,18 @@
         h('div', { class: 'stat-label', text: label }), h('div', { class: 'stat-value', text: value }), sub ? h('div', { class: 'stat-sub', text: sub }) : null);
       return el;
     }
-    function platformCard(title, c, plat) {
-      c = c || { total: 0, encrypted: 0, not_encrypted: 0, in_progress: 0, unknown: 0 };
-      var rows = [['encrypted', c.encrypted, 'good'], ['not_encrypted', c.not_encrypted, 'bad'], ['in_progress', c.in_progress, 'warn'], ['unknown', c.unknown, 'neutral']];
+    function encSeries(c) {
+      c = c || { encrypted: 0, not_encrypted: 0, in_progress: 0, unknown: 0 };
+      return [{ key: 'encrypted', label: 'Encrypted', count: c.encrypted, tone: 'good' }, { key: 'not_encrypted', label: 'Not encrypted', count: c.not_encrypted, tone: 'bad' },
+        { key: 'in_progress', label: 'In progress', count: c.in_progress, tone: 'warn' }, { key: 'unknown', label: 'Unknown', count: c.unknown, tone: 'unknown' }].filter(function (x) { return x.count || x.key !== 'in_progress'; });
+    }
+    function pieCard(title, c, plat) {
+      var ser = encSeries(c);
       return h('section', { class: 'card', 'aria-label': title },
         h('div', { class: 'card-head' }, h('h2', { text: title }), h('span', { class: 'enc-pct', text: pct(c) + ' encrypted' })),
-        h('ul', { class: 'bars' }, rows.map(function (r) {
-          return h('li', { class: 'bar-row' },
-            h('button', { type: 'button', class: 'btn-link', onClick: function () { setFilter({ status: r[0], platform: plat }); }, text: ENC_LABEL[r[0]] }),
-            h('span', { class: 'bar bar-' + (r[2] === 'good' ? 'green' : r[2] === 'bad' ? 'red' : r[2] === 'warn' ? 'orange' : 'gray'), 'aria-hidden': 'true' }, h('span', { class: w5(c.total ? r[1] / c.total : 0) })),
-            h('span', { class: 'bar-num', text: nf(r[1]) }));
+        h('div', { class: 'chart-row' }, donut(ser, title), legend(ser, function (x) {
+          var sq = new URLSearchParams({ status: x.key }); if (plat) sq.set('platform', plat);
+          return '#/encryption?' + sq.toString();
         })));
     }
     function sourceCard(r) {
@@ -1554,7 +1568,11 @@
             stat('Not encrypted', nf(a.not_encrypted), 'Need FileVault or BitLocker', function () { setFilter({ status: 'not_encrypted' }); }, a.not_encrypted ? 'bad' : null),
             stat('In progress', nf(a.in_progress), 'FileVault encrypting or decrypting', function () { setFilter({ status: 'in_progress' }); }),
             stat('Unknown', nf(a.unknown), 'No source reports encryption', function () { setFilter({ status: 'unknown' }); })),
-          h('div', { class: 'dash-grid enc-grid' }, platformCard('macOS · FileVault', bp.macos, 'macos'), platformCard('Windows · BitLocker', bp.windows, 'windows'), sourceCard(r)));
+          h('div', { class: 'dash-grid enc-grid' }, pieCard('All computers', a, ''), pieCard('macOS · FileVault', bp.macos, 'macos'), pieCard('Windows · BitLocker', bp.windows, 'windows'), sourceCard(r)));
+        clear(refreshed);
+        refreshed.append(O.svg([['circle', { cx: '12', cy: '12', r: '9' }], ['path', { d: 'M12 7v5l3 2' }]], 14), ' Data refreshed ',
+          h('b', { text: fmtStamp(r.generated_at) }), r.generated_at ? h('span', { class: 'muted', text: ' (' + fmtAgo(r.generated_at) + ')' }) : null);
+        if (srcTimes) refreshed.append(srcTimes);
         clear(body);
         (r.rows || []).forEach(function (x) {
           var src = x.sources || {};
@@ -1589,6 +1607,7 @@
 
     ctx.mount(crumbs([['Security posture'], ['Encryption']]),
       pageHead('Encryption', 'FileVault on Macs and BitLocker on Windows, from Jamf and Intune. Click any number to see the computers.', [csvBtn]),
+      refreshed,
       top,
       h('section', { class: 'table-card', 'aria-label': 'Computers' },
         h('div', { class: 'toolbar' }, h('label', { class: 'filter-box' }, O.svg([['circle', { cx: '11', cy: '11', r: '7' }], ['path', { d: 'm20 20-3.5-3.5' }]], 14), searchIn), statusSel, platSel, srcSel, clearBtn, countEl),

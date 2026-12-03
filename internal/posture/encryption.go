@@ -94,7 +94,9 @@ type EncryptionResult struct {
 	Total      int                                   `json:"total"`     // rows matching the filter
 	Rows       []EncryptionRow                       `json:"rows"`
 	Offset     int                                   `json:"offset"`
-	Limit      int                                   `json:"limit"`
+	// GeneratedAt is when the fleet data was last rebuilt from the sources.
+	GeneratedAt time.Time `json:"generated_at"`
+	Limit       int       `json:"limit"`
 }
 
 func stateOf(p core.SourcePresence) string {

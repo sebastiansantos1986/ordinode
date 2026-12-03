@@ -360,6 +360,7 @@ func (a *API) postureEncryption(w http.ResponseWriter, r *http.Request) {
 		a.fail(w, r, err)
 		return
 	}
+	res.GeneratedAt = snap.GeneratedAt
 	a.writeJSON(w, http.StatusOK, res)
 }
 

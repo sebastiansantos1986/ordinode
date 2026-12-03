@@ -519,3 +519,7 @@ textarea.input { width: 100%; height: auto; padding: 8px 10px; resize: vertical;
 .stat-good .stat-value { color: #067647; }
 .stat-bad .stat-value { color: var(--red); }
 .bar-gray > span { background: #98A2B3; }
+.tone-unknown { stroke: #98A2B3; fill: #98A2B3; }
+.refreshed { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin: -6px 0 14px; font-size: 13px; color: var(--text-2, #475467); }
+.enc-grid { grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); }
+i.swatch.tone-unknown { background: #98A2B3; }
