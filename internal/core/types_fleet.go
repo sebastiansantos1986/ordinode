@@ -1488,3 +1488,92 @@ type MetricPoint struct {
 	Date   string          `json:"date"` // YYYY-MM-DD
 	Value  json.RawMessage `json:"value"`
 }
+
+// ---------------------------------------------------------------------------
+// Compliance (macOS Security Compliance Project baselines)
+
+// ComplianceBaseline is one benchmark (CIS Level 1, NIST 800-53 Moderate…)
+// with its rule count per supported macOS major version.
+type ComplianceBaseline struct {
+	ID    string         `json:"id"`
+	Title string         `json:"title"`
+	Rules map[string]int `json:"rules"` // "26" -> rules
+}
+
+// Compliance rule enforcement and status values.
+const (
+	EnforceProfile = "profile" // a configuration profile sets it
+	EnforceScript  = "script"  // checked by script; fixed by script or by hand
+	EnforceManual  = "manual"  // organizational / manual review
+	EnforceNone    = "inherent"
+)
+
+// ComplianceRule is one rule of a baseline with the fleet's results.
+type ComplianceRule struct {
+	ID          string   `json:"id"`
+	Title       string   `json:"title"`
+	Section     string   `json:"section"`
+	Discussion  string   `json:"discussion,omitempty"`
+	Enforcement string   `json:"enforcement"`
+	Severity    string   `json:"severity,omitempty"`
+	CIS         []string `json:"cis,omitempty"`
+	NIST        []string `json:"nist,omitempty"`
+	Value       string   `json:"value,omitempty"` // organization-defined value for this baseline
+	ValueHint   string   `json:"value_hint,omitempty"`
+	Fix         string   `json:"fix,omitempty"`
+	Check       string   `json:"check,omitempty"`
+	Expected    string   `json:"expected,omitempty"`
+	// Scored false: inherent / permanent / not applicable rules.
+	Scored  bool `json:"scored"`
+	Pass    int  `json:"pass"`
+	Fail    int  `json:"fail"`
+	Unknown int  `json:"unknown"`
+	// Source of the results: "script" (Ordinode compliance check via Jamf),
+	// "inventory" (Jamf security fields) or "" (none).
+	Source string `json:"source,omitempty"`
+}
+
+// ComplianceDevice is one Mac's score in a report.
+type ComplianceDevice struct {
+	ID        string     `json:"id"`
+	Hostname  string     `json:"hostname"`
+	User      string     `json:"user,omitempty"`
+	OS        string     `json:"os"`
+	Source    string     `json:"source"` // "script" | "inventory" | ""
+	Pass      int        `json:"pass"`
+	Fail      int        `json:"fail"`
+	Score     *float64   `json:"score,omitempty"` // pass / (pass + fail)
+	CheckedAt *time.Time `json:"checked_at,omitempty"`
+	Failed    []string   `json:"failed,omitempty"` // up to 50 rule IDs
+}
+
+// ComplianceReport is GET /compliance/report.
+type ComplianceReport struct {
+	GeneratedAt   time.Time          `json:"generated_at"`
+	Baseline      ComplianceBaseline `json:"baseline"`
+	MacOS         string             `json:"macos"`
+	MacsByVersion map[string]int     `json:"macs_by_version"`
+	Macs          int                `json:"macs"`            // Macs on this macOS version
+	ScriptMacs    int                `json:"script_macs"`     // with Ordinode compliance results for this baseline
+	Score         *float64           `json:"score,omitempty"` // passing checks / known checks
+	RulesPassing  int                `json:"rules_passing"`   // pass on every Mac with a result
+	RulesFailing  int                `json:"rules_failing"`
+	RulesUnknown  int                `json:"rules_unknown"`
+	Profiles      int                `json:"profiles"` // profiles the baseline needs
+	Rules         []ComplianceRule   `json:"rules"`
+	Devices       []ComplianceDevice `json:"devices"`
+	Source        string             `json:"source"` // attribution
+	EAName        string             `json:"ea_name"`
+}
+
+// ComplianceService serves the macOS compliance baselines.
+type ComplianceService interface {
+	Baselines() []ComplianceBaseline
+	Report(ctx context.Context, baseline, macos string) (*ComplianceReport, error)
+	// Profiles returns a zip of .mobileconfig files enforcing the
+	// baseline's profile rules (only: limit to these rule IDs).
+	Profiles(baseline, macos string, only []string) (data []byte, filename string, err error)
+	// Script returns the compliance check script (kind "check") or the
+	// Jamf extension attribute that reports its results (kind "ea").
+	Script(baseline, macos, kind string) (text, filename string, err error)
+}

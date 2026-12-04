@@ -35,6 +35,12 @@ func (a *API) fleetRoutes() {
 	a.handle(p+"posture/apps", route{get: a.postureAppInventory})
 	a.handle(p+"posture/encryption", route{get: a.postureEncryption})
 	a.handle(p+"posture/encryption.csv", route{get: a.postureEncryptionCSV})
+
+	// Compliance (macOS Security Compliance Project baselines)
+	a.handle(p+"compliance/baselines", route{get: a.complianceBaselines})
+	a.handle(p+"compliance/report", route{get: a.complianceReport})
+	a.handle(p+"compliance/profiles.zip", route{get: a.complianceProfiles})
+	a.handle(p+"compliance/script", route{get: a.complianceScript})
 	a.handle(p+"posture/apps.csv", route{get: a.postureAppInventoryCSV})
 	a.handle(p+"posture/devices/{id}", route{get: a.postureDevice})
 	a.handle(p+"posture/vulnerabilities", route{get: a.postureVulnerabilities})
@@ -1748,4 +1754,77 @@ func (a *API) listNotificationActions(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	a.writeJSON(w, http.StatusOK, listResponse(out, page))
+}
+
+// --- Compliance -------------------------------------------------------------
+
+func (a *API) complianceBaselines(w http.ResponseWriter, r *http.Request) {
+	s := a.cfg.Services.Compliance
+	if !a.available(w, r, s) {
+		return
+	}
+	a.writeJSON(w, http.StatusOK, map[string]any{"items": s.Baselines()})
+}
+
+func (a *API) complianceReport(w http.ResponseWriter, r *http.Request) {
+	s := a.cfg.Services.Compliance
+	if !a.available(w, r, s) {
+		return
+	}
+	q := r.URL.Query()
+	rep, err := s.Report(r.Context(), firstNonEmptyStr(q.Get("baseline"), "cis_lvl1"), q.Get("macos"))
+	if err != nil {
+		a.fail(w, r, err)
+		return
+	}
+	a.writeJSON(w, http.StatusOK, rep)
+}
+
+func (a *API) complianceProfiles(w http.ResponseWriter, r *http.Request) {
+	s := a.cfg.Services.Compliance
+	if !a.available(w, r, s) {
+		return
+	}
+	q := r.URL.Query()
+	var only []string
+	if v := q.Get("rules"); v != "" {
+		only = strings.Split(v, ",")
+	}
+	data, name, err := s.Profiles(firstNonEmptyStr(q.Get("baseline"), "cis_lvl1"), firstNonEmptyStr(q.Get("macos"), "26"), only)
+	if err != nil {
+		a.fail(w, r, err)
+		return
+	}
+	w.Header().Set("Content-Type", "application/zip")
+	w.Header().Set("Content-Disposition", `attachment; filename="`+name+`"`)
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(data)
+}
+
+func (a *API) complianceScript(w http.ResponseWriter, r *http.Request) {
+	s := a.cfg.Services.Compliance
+	if !a.available(w, r, s) {
+		return
+	}
+	q := r.URL.Query()
+	text, name, err := s.Script(firstNonEmptyStr(q.Get("baseline"), "cis_lvl1"), firstNonEmptyStr(q.Get("macos"), "26"), q.Get("kind"))
+	if err != nil {
+		a.fail(w, r, err)
+		return
+	}
+	w.Header().Set("Content-Type", "text/x-shellscript; charset=utf-8")
+	w.Header().Set("Content-Disposition", `attachment; filename="`+name+`"`)
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(http.StatusOK)
+	_, _ = io.WriteString(w, text)
+}
+
+func firstNonEmptyStr(v ...string) string {
+	for _, s := range v {
+		if s = strings.TrimSpace(s); s != "" {
+			return s
+		}
+	}
+	return ""
 }

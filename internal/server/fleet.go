@@ -11,6 +11,7 @@ import (
 
 	"github.com/sebastiansantos1986/ordinode/internal/agentapi"
 	"github.com/sebastiansantos1986/ordinode/internal/api"
+	"github.com/sebastiansantos1986/ordinode/internal/compliance"
 	"github.com/sebastiansantos1986/ordinode/internal/config"
 	"github.com/sebastiansantos1986/ordinode/internal/connectors"
 	"github.com/sebastiansantos1986/ordinode/internal/connectors/crowdstrike"
@@ -40,6 +41,7 @@ const DefaultFeedCheckInterval = 10 * time.Minute
 type fleet struct {
 	feeds      *feeds.Service
 	intel      *intel.Service
+	compliance *compliance.Service
 	sources    *connectors.Service
 	posture    *posture.Service
 	patching   *patching.Service
@@ -272,6 +274,15 @@ func newFleet(ctx context.Context, d fleetDeps) (*fleet, error) {
 		return nil, fmt.Errorf("posture: %w", err)
 	}
 
+	// Compliance baselines (embedded catalog; device data from posture).
+	if f.posture != nil {
+		csvc, cerr := compliance.New(compliance.Config{Posture: f.posture, Organization: cfg.OrgName})
+		if cerr != nil {
+			return nil, fmt.Errorf("compliance: %w", cerr)
+		}
+		f.compliance = csvc
+	}
+
 	// Patching (needs posture for device data).
 	if f.posture != nil {
 		tsvc, err := patching.NewService(patching.Config{
@@ -325,6 +336,9 @@ func newFleet(ctx context.Context, d fleetDeps) (*fleet, error) {
 	}
 	if f.posture != nil {
 		d.svcs.Posture = f.posture
+	}
+	if f.compliance != nil {
+		d.svcs.Compliance = f.compliance
 	}
 	if f.patching != nil {
 		d.svcs.Patching = f.patching

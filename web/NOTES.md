@@ -140,6 +140,10 @@ New calls in **app.js**:
 * `PUT /update-plans/{id}` body `UpdatePlan`
 * `DELETE /update-plans/{id}`
 * `GET /update-plans/{id}/devices.csv` (download)
+* `GET /compliance/baselines`
+* `GET /compliance/report` `?baseline=&macos=`
+* `GET /compliance/profiles.zip` `?baseline=&macos=&rules=` (download)
+* `GET /compliance/script` `?baseline=&macos=&kind=check|ea` (download)
 * `GET /update-plans/deploy/titles` `?q=` (admin; Jamf App Catalog titles; 501 unless `MDM_JAMF_DEPLOY=true`)
 * `GET /update-plans/{id}/rings/{ring}/deploy` (admin; ring from 1; Macs that would be updated, skipped reasons)
 * `POST /update-plans/{id}/rings/{ring}/deploy` body `{app_title_id, confirm_computers}` (admin; confirm must equal the preview count)

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/sebastiansantos1986/ordinode/internal/compliance"
 	"log/slog"
 	"net/http"
 	"net/url"
@@ -37,6 +38,9 @@ func withFleet(h *harness) *fleetFakes {
 		return &core.Device{ID: id}, nil
 	}
 	s.PlanDeploy = fakePlanDeploy{}
+	if c, err := compliance.New(compliance.Config{}); err == nil {
+		s.Compliance = c
+	}
 	h.api.cfg.AgentLinks = &fakeLinks{links: []PendingAgentLink{{AgentID: "x1", DeviceID: "ph", CandidateDeviceID: "cand"}}}
 	return f
 }

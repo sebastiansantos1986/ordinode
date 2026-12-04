@@ -5942,6 +5942,187 @@
           }
         }
       }
+    },
+    "/compliance/baselines": {
+      "get": {
+        "operationId": "complianceBaselines",
+        "summary": "List compliance baselines",
+        "tags": [
+          "Compliance"
+        ],
+        "description": "macOS Security Compliance Project baselines (CIS, NIST 800-53, 800-171, CMMC, DISA STIG) for macOS 27, 26 and 15.",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "List compliance baselines",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          }
+        }
+      }
+    },
+    "/compliance/report": {
+      "get": {
+        "operationId": "complianceReport",
+        "summary": "Fleet compliance report for a baseline",
+        "tags": [
+          "Compliance"
+        ],
+        "description": "macOS Security Compliance Project baselines (CIS, NIST 800-53, 800-171, CMMC, DISA STIG) for macOS 27, 26 and 15.",
+        "parameters": [
+          {
+            "name": "baseline",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "cis_lvl1 (default), cis_lvl2, cisv8, 800-53r5_low, 800-53r5_moderate, 800-53r5_high, 800-171, cmmc_lvl1, cmmc_lvl2, disa_stig"
+          },
+          {
+            "name": "macos",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "27, 26 or 15 (report default: the version most Macs run)"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Fleet compliance report for a baseline",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          }
+        }
+      }
+    },
+    "/compliance/profiles.zip": {
+      "get": {
+        "operationId": "complianceProfiles",
+        "summary": "Configuration profiles enforcing a baseline (zip of .mobileconfig)",
+        "tags": [
+          "Compliance"
+        ],
+        "description": "macOS Security Compliance Project baselines (CIS, NIST 800-53, 800-171, CMMC, DISA STIG) for macOS 27, 26 and 15.",
+        "parameters": [
+          {
+            "name": "baseline",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "cis_lvl1 (default), cis_lvl2, cisv8, 800-53r5_low, 800-53r5_moderate, 800-53r5_high, 800-171, cmmc_lvl1, cmmc_lvl2, disa_stig"
+          },
+          {
+            "name": "macos",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "27, 26 or 15 (report default: the version most Macs run)"
+          },
+          {
+            "name": "rules",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "comma-separated rule IDs to include (default: all)"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Configuration profiles enforcing a baseline (zip of .mobileconfig)",
+            "content": {
+              "application/zip": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          }
+        }
+      }
+    },
+    "/compliance/script": {
+      "get": {
+        "operationId": "complianceScript",
+        "summary": "Compliance check script or Jamf extension attribute",
+        "tags": [
+          "Compliance"
+        ],
+        "description": "macOS Security Compliance Project baselines (CIS, NIST 800-53, 800-171, CMMC, DISA STIG) for macOS 27, 26 and 15.",
+        "parameters": [
+          {
+            "name": "baseline",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "cis_lvl1 (default), cis_lvl2, cisv8, 800-53r5_low, 800-53r5_moderate, 800-53r5_high, 800-171, cmmc_lvl1, cmmc_lvl2, disa_stig"
+          },
+          {
+            "name": "macos",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "27, 26 or 15 (report default: the version most Macs run)"
+          },
+          {
+            "name": "kind",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "check (default) or ea"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Compliance check script or Jamf extension attribute",
+            "content": {
+              "text/x-shellscript": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          }
+        }
+      }
     }
   },
   "components": {

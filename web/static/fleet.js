@@ -1169,6 +1169,144 @@
   }
 
   // ---------------------------------------------------------------------
+  // Compliance: macOS benchmarks (macOS Security Compliance Project)
+
+  var ENFORCE = { profile: ['Profile', 'blue'], script: ['Check script', 'gray'], manual: ['Manual', 'gray'], inherent: ['Built in', 'green'] };
+  function enforcePill(e) { var v = ENFORCE[e] || [e, 'gray']; return pill(v[0], v[1]); }
+
+  function resultBar(r) {
+    if (!r.scored) return h('span', { class: 'muted small', text: 'Not scored' });
+    var total = r.pass + r.fail + r.unknown;
+    if (!total) return h('span', { class: 'muted small', text: '—' });
+    if (!r.pass && !r.fail) return h('span', { class: 'muted small', text: 'No result yet' });
+    return h('div', null,
+      r.fail ? statusText(nf(r.fail) + ' failing', 'red') : statusText('Passing', 'green'),
+      h('div', { class: 'cell-sub', text: nf(r.pass) + ' pass' + (r.unknown ? ' · ' + nf(r.unknown) + ' no result' : '') + (r.source === 'inventory' ? ' · from Jamf inventory' : '') }));
+  }
+
+  function viewCompliance(ctx) {
+    var q = ctx.query;
+    var baseline = q.get('baseline') || 'cis_lvl1';
+    var macos = q.get('macos') || '';
+    return Promise.all([get('/compliance/baselines'), get('/compliance/report', { baseline: baseline, macos: macos })]).then(function (res) {
+      var baselines = items(res[0]);
+      var rep = res[1];
+      macos = rep.macos;
+      function go(b, m) { location.hash = '#/compliance?' + new URLSearchParams({ baseline: b, macos: m }).toString(); }
+      var bSel = select(baselines.map(function (b) { return [b.id, b.title]; }), baseline, { 'aria-label': 'Baseline' });
+      var vSel = select(['27', '26', '15'].map(function (v) { return [v, 'macOS ' + v + ' (' + plural((rep.macs_by_version || {})[v] || 0, 'Mac') + ')']; }), macos, { 'aria-label': 'macOS version' });
+      bSel.addEventListener('change', function () { go(bSel.value, vSel.value); });
+      vSel.addEventListener('change', function () { go(bSel.value, vSel.value); });
+      var title = (rep.baseline || {}).title || baseline;
+      var base = { baseline: baseline, macos: macos };
+      function dl(label, path, params, file, cls) {
+        var b = button(label, null, cls || 'btn-small');
+        b.addEventListener('click', O.busy(b, function () { return O.download(path + '?' + new URLSearchParams(params).toString(), file); }));
+        return b;
+      }
+      var selected = {};
+      var selBtn = button('Download profiles for selected rules', null, 'btn-small');
+      selBtn.disabled = true;
+      selBtn.addEventListener('click', O.busy(selBtn, function () {
+        var ids = Object.keys(selected).filter(function (k) { return selected[k]; });
+        return O.download('/compliance/profiles.zip' + '?' + new URLSearchParams(Object.assign({ rules: ids.join(',') }, base)).toString(), 'profiles.zip');
+      }));
+      function updateSel() {
+        var n = Object.keys(selected).filter(function (k) { return selected[k]; }).length;
+        selBtn.disabled = !n;
+        selBtn.textContent = n ? 'Download profiles for ' + plural(n, 'selected rule') : 'Download profiles for selected rules';
+      }
+
+      var rules = rep.rules || [];
+      var tiles = h('div', { class: 'stats' },
+        O.statTile('Compliance score', rep.score != null ? rep.score + '%' : '—', rep.score != null ? 'passing checks on macOS ' + macos + ' Macs' : 'no results yet', null),
+        O.statTile('Rules failing', nf(rep.rules_failing), 'of ' + nf(rules.filter(function (r) { return r.scored; }).length) + ' scored rules', null),
+        O.statTile('Macs with full results', nf(rep.script_macs) + ' / ' + nf(rep.macs), 'running the Ordinode check', null),
+        O.statTile('Profiles to deploy', nf(rep.profiles), 'enforce ' + nf(rules.filter(function (r) { return r.enforcement === 'profile'; }).length) + ' rules', null));
+
+      var setup = h('section', { class: 'card setup-card', 'aria-labelledby': 'cmp-setup' },
+        h('h2', { id: 'cmp-setup', text: rep.script_macs ? 'Deploy and keep checking' : 'Get full results in 3 steps' }),
+        h('ol', { class: 'steps' },
+          h('li', null, h('b', { text: 'Enforce the settings. ' }), 'Download the configuration profiles and upload them to Jamf Pro (Computers › Configuration Profiles › Upload). Scope them to a test group first.',
+            h('div', { class: 'form-actions' }, dl('Download ' + plural(rep.profiles, 'profile') + ' (.zip)', '/compliance/profiles.zip', base, 'profiles.zip', 'btn-small btn-primary'), selBtn)),
+          h('li', null, h('b', { text: 'Check every Mac. ' }), 'Add the check script to Jamf (Settings › Scripts) and run it from a policy: trigger Recurring check-in, once a day, scoped to your macOS ' + macos + ' Macs. It only reads settings; it changes nothing.',
+            h('div', { class: 'form-actions' }, dl('Download check script', '/compliance/script', Object.assign({ kind: 'check' }, base), 'check.sh'))),
+          h('li', null, h('b', { text: 'Report the results. ' }), 'Create a computer extension attribute named "' + (rep.ea_name || 'Ordinode Compliance') + '" (data type String, input type Script) with this script. Ordinode reads it at the next Jamf sync and scores every rule on every Mac.',
+            h('div', { class: 'form-actions' }, dl('Download extension attribute', '/compliance/script', Object.assign({ kind: 'ea' }, base), 'ea.sh')))),
+        !rep.script_macs ? h('p', { class: 'card-note', text: 'Until then, Ordinode scores the rules it can see in Jamf inventory (FileVault, Gatekeeper, System Integrity Protection, firewall).' }) : null);
+
+      var qText = h('input', { type: 'search', placeholder: 'Search rules, CIS or NIST IDs', 'aria-label': 'Search rules' });
+      var stSel = select([['', 'Any result'], ['fail', 'Failing'], ['pass', 'Passing'], ['unknown', 'No result yet']], '', { 'aria-label': 'Result' });
+      var enSel = select([['', 'Any enforcement'], ['profile', 'Profile'], ['script', 'Check script'], ['manual', 'Manual'], ['inherent', 'Built in']], '', { 'aria-label': 'Enforcement' });
+      var listEl = h('div');
+      function drawRules() {
+        clear(listEl);
+        var t = qText.value.trim().toLowerCase();
+        var rows = rules.filter(function (r) {
+          if (enSel.value && r.enforcement !== enSel.value) return false;
+          if (stSel.value === 'fail' && !r.fail) return false;
+          if (stSel.value === 'pass' && (r.fail || !r.pass)) return false;
+          if (stSel.value === 'unknown' && (r.pass || r.fail || !r.scored)) return false;
+          if (!t) return true;
+          return [r.id, r.title].concat(r.cis || [], r.nist || []).some(function (x) { return String(x).toLowerCase().indexOf(t) >= 0; });
+        });
+        var sections = [];
+        rows.forEach(function (r) { if (sections.indexOf(r.section) < 0) sections.push(r.section); });
+        if (!rows.length) listEl.append(h('p', { class: 'empty card', text: 'No rules match these filters.' }));
+        sections.forEach(function (sec) {
+          var rs = rows.filter(function (r) { return r.section === sec; });
+          var failing = rs.filter(function (r) { return r.fail; }).length;
+          listEl.append(h('details', { class: 'card', open: failing > 0 || sections.length === 1 ? true : null },
+            h('summary', null, h('b', { text: sec }), ' · ' + plural(rs.length, 'rule') + (failing ? ' · ' : ''), failing ? statusText(failing + ' failing', 'red') : null),
+            h('div', { class: 'inner-table' }, h('table', { class: 'tbl tbl-min-960' },
+              h('thead', null, h('tr', null, ['', 'Rule', 'How it is enforced', 'Value', 'Result'].map(function (x) { return h('th', { scope: 'col', text: x }); }))),
+              h('tbody', null, rs.map(function (r) {
+                var box = null;
+                if (r.enforcement === 'profile') {
+                  box = h('input', { type: 'checkbox', 'aria-label': 'Select ' + r.title });
+                  box.checked = !!selected[r.id];
+                  box.addEventListener('change', function () { selected[r.id] = box.checked; updateSel(); });
+                }
+                var more = h('details', { class: 'rule-more' }, h('summary', { text: 'Details' }),
+                  r.discussion ? h('p', { class: 'small pre-wrap', text: r.discussion }) : null,
+                  r.fix ? h('p', { class: 'small', text: 'How to fix: ' + r.fix }) : null,
+                  r.value_hint ? h('p', { class: 'small', text: 'Value: ' + r.value_hint }) : null,
+                  r.check ? h('div', null, h('div', { class: 'cell-sub', text: 'Check (expected: ' + r.expected + ')' }), h('pre', { class: 'code-block', text: r.check })) : null,
+                  (r.nist || []).length ? h('p', { class: 'cell-sub', text: 'NIST 800-53: ' + r.nist.join(', ') }) : null);
+                return h('tr', null,
+                  h('td', null, box),
+                  h('td', { class: 'wrap' }, h('b', { text: r.title }), h('div', { class: 'cell-sub mono', text: r.id + ((r.cis || []).length ? ' · CIS ' + r.cis.join(', ') : '') }), more),
+                  h('td', null, enforcePill(r.enforcement), r.severity ? h('div', { class: 'cell-sub', text: 'STIG severity: ' + r.severity }) : null),
+                  h('td', { class: 'mono', text: r.value || '—' }),
+                  h('td', null, resultBar(r)));
+              }))))));
+        });
+      }
+      [qText].forEach(function (el) { el.addEventListener('input', drawRules); });
+      [stSel, enSel].forEach(function (el) { el.addEventListener('change', drawRules); });
+      drawRules();
+
+      var devs = rep.devices || [];
+      var devTable = h('details', { class: 'card' }, h('summary', null, h('b', { text: 'Macs' }), ' · ' + plural(devs.length, 'Mac') + ' on macOS ' + macos + ' (lowest score first)'),
+        h('div', { class: 'inner-table' }, table('tbl-min-720', 'Mac compliance', ['Mac', 'User', 'macOS', 'Score', 'Failing rules', 'Results from'], devs.slice(0, 500).map(function (d) {
+          return h('tr', null, h('td', null, h('a', { href: '#/posture/devices/' + enc(d.id), text: d.hostname })),
+            h('td', { text: d.user || '—' }), h('td', { text: d.os || '—' }),
+            h('td', { text: d.score != null ? d.score + '%' : '—' }),
+            h('td', { class: 'wrap-sm', title: (d.failed || []).join(', '), text: d.fail ? nf(d.fail) : (d.score != null ? '0' : '—') }),
+            h('td', null, d.source === 'script' ? h('span', null, 'Check script', d.checked_at ? h('div', { class: 'cell-sub' }, timeEl(d.checked_at, true)) : null) : d.source === 'inventory' ? 'Jamf inventory' : '—'));
+        }), 'No Macs on macOS ' + macos + '.')));
+
+      ctx.mount(crumbs([['Security posture'], ['Compliance']]),
+        pageHead('Compliance', 'macOS security benchmarks: ' + title + ' on macOS ' + macos + '. Rules from the macOS Security Compliance Project (NIST, Apple, CIS, DISA).', []),
+        h('div', { class: 'toolbar' }, bSel, vSel),
+        tiles, setup,
+        h('div', { class: 'toolbar' }, h('label', { class: 'filter-box' }, qText), stSel, enSel),
+        listEl, devTable,
+        h('p', { class: 'muted small', text: 'Rules: ' + (rep.source || 'macOS Security Compliance Project') + '. CIS Benchmark references are mapping IDs only.' }));
+    });
+  }
+
+  // ---------------------------------------------------------------------
   // Device rules (software / OS rules, tracked Windows updates)
 
   function tallyCell(t, platform, mode) {
@@ -1824,6 +1962,7 @@
   O.route(/^\/posture\/dashboards\/([^/]+)$/, viewDashboard, 'dashboards', 'Dashboard');
   O.route(/^\/posture\/vulnerabilities$/, viewVulnerabilities, 'vulnerabilities', 'Vulnerabilities');
   O.route(/^\/fix-first$/, viewFixFirst, 'fixfirst', 'Fix first');
+  O.route(/^\/compliance$/, viewCompliance, 'compliance', 'Compliance');
   O.route(/^\/posture\/rules$/, viewRules, 'rules', 'Device rules');
   O.route(/^\/encryption$/, viewEncryption, 'encryption', 'Encryption');
   O.route(/^\/apps$/, viewAppInventory, 'apps', 'App inventory');

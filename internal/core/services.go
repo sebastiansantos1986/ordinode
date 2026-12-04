@@ -35,6 +35,7 @@ type Services struct {
 	Posture       PostureService
 	Patching      PatchService
 	PlanDeploy    PlanDeployService // nil unless a management tool can deploy (Jamf)
+	Compliance    ComplianceService // macOS compliance baselines (mSCP)
 }
 
 // Deps are the dependencies of NewServices.
