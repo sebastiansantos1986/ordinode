@@ -161,7 +161,7 @@ func TestUI(t *testing.T) {
 		// PatchOps-merge entities: placeholders (an unknown ID answers 404
 		// from the service, which the fleet check below accepts).
 		"dashboards": "dash_ui", "sources": "jamf", "update-plans": "plan_ui", "agents": "agent_ui",
-		"catalog": "cat_ui", "agent-tokens": "atok_ui",
+		"catalog": "cat_ui", "agent-tokens": "atok_ui", "policies": "00000000-0000-0000-0000-000000000000",
 	}
 	resolve := func(p string) string {
 		segs := strings.Split(p, "/")
