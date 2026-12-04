@@ -1005,7 +1005,7 @@
         O.statTile('Critical', nf(crit), 'CVEs rated critical', null),
         O.statTile('Known exploited', nf(kev), 'In the CISA KEV catalog', null),
         O.statTile('Devices reporting', nf(sum.devices_reporting), 'with vulnerability data', null));
-      var feeds = (rep.feeds || []).concat(rep.source && rep.source.name ? [Object.assign({ kind: 'crowdstrike' }, rep.source)] : []);
+      var feeds = (rep.feeds || []).concat(rep.intel || [], rep.source && rep.source.name ? [Object.assign({ kind: 'crowdstrike' }, rep.source)] : []);
       var feedLine = h('ul', { class: 'source-strip' }, feeds.map(function (f) {
         return h('li', { class: 'source-chip' }, h('div', null, h('b', { text: f.label || f.kind }), h('div', { class: 'cell-sub', text: f.synced_at ? 'Updated ' + fmtAgo(f.synced_at) + (f.count ? ' · ' + nf(f.count) + ' records' : '') : (f.error || '') })), sourceState(f.state));
       }));
@@ -1013,7 +1013,8 @@
       var qText = h('input', { type: 'search', placeholder: 'Search CVE, product or KB', 'aria-label': 'Search vulnerabilities' });
       var sev = select([['', 'All severities'], ['critical', 'Critical'], ['high', 'High'], ['medium', 'Medium'], ['low', 'Low']], '', { 'aria-label': 'Severity' });
       var expl = select([['', 'Any exploit status'], ['kev', 'Known exploited (CISA KEV)'], ['available', 'Exploit available or worse']], '', { 'aria-label': 'Exploitation' });
-      var src = select([['', 'All sources'], ['crowdstrike', 'CrowdStrike'], ['apple', 'Apple'], ['microsoft', 'Microsoft']], '', { 'aria-label': 'Source' });
+      var src = select([['', 'All sources'], ['crowdstrike', 'CrowdStrike'], ['nvd', 'NIST NVD (apps)'], ['apple', 'Apple'], ['microsoft', 'Microsoft']], '', { 'aria-label': 'Source' });
+      var pri = select([['', 'Any priority'], ['fix_now', 'Fix now'], ['this_week', 'This week'], ['this_month', 'This month'], ['watch', 'Watch']], '', { 'aria-label': 'Priority' });
       var tbody = h('tbody');
       var foot = h('div', { class: 'table-foot' });
       var shown = 100;
@@ -1021,6 +1022,7 @@
         var t = qText.value.trim().toLowerCase();
         var rows = list.filter(function (v) {
           if (sev.value && String(v.severity).toLowerCase() !== sev.value) return false;
+          if (pri.value && v.priority !== pri.value) return false;
           if (expl.value === 'kev' && !v.kev) return false;
           if (expl.value === 'available' && !(v.kev || /available|easily|actively/i.test(v.exploit || ''))) return false;
           if (src.value && (v.sources || []).indexOf(src.value) < 0) return false;
@@ -1030,31 +1032,128 @@
         clear(tbody);
         rows.slice(0, shown).forEach(function (v) {
           tbody.append(h('tr', null,
-            h('td', { class: 'mono' }, v.cve),
+            h('td', { class: 'mono' }, h('a', { href: 'https://nvd.nist.gov/vuln/detail/' + enc(v.cve), target: '_blank', rel: 'noopener', text: v.cve })),
+            h('td', null, priorityPill(v.priority), h('div', { class: 'cell-sub', text: 'Risk ' + (v.risk || 0) })),
             h('td', null, sevPill(String(v.severity || '').toLowerCase())),
             h('td', { text: v.score != null ? String(v.score) : '—' }),
+            h('td', { text: v.epss != null ? epssText(v.epss) : '—', title: 'Chance of exploitation in the next 30 days (FIRST EPSS)' }),
             h('td', null, v.kev ? pill('Known exploited', 'red') : (v.exploit || '—')),
             h('td', { class: 'wrap-sm', text: (v.products || []).join(', ') || '—' }),
             h('td', null, h('a', { href: exploreHref('e/ Device r/ ( e/ Vulnerability f/ CVE = ' + v.cve + ' )'), text: nf(v.devices) })),
             h('td', { class: 'wrap-sm', text: v.fixed_in || (v.kbs || []).join(', ') || (v.remediation || []).join(', ') || '—' }),
             h('td', { text: (v.sources || []).join(', ') || '—' })));
         });
-        if (!rows.length) tbody.append(h('tr', null, h('td', { class: 'empty', colspan: 8, text: list.length ? 'No vulnerabilities match these filters.' : 'No vulnerability data yet. Connect CrowdStrike Spotlight or wait for the Apple / Microsoft feeds to load.' })));
+        if (!rows.length) tbody.append(h('tr', null, h('td', { class: 'empty', colspan: 10, text: list.length ? 'No vulnerabilities match these filters.' : 'No vulnerability data yet. Connect CrowdStrike Spotlight or wait for the Apple / Microsoft feeds to load.' })));
         clear(foot);
         foot.append(h('span', { class: 'muted', text: 'Showing ' + nf(Math.min(shown, rows.length)) + ' of ' + nf(rows.length) }));
         if (rows.length > shown) foot.append(button('Show more', function () { shown += 100; draw(); }, 'btn-small'));
       }
-      [qText, sev, expl, src].forEach(function (el) { el.addEventListener(el === qText ? 'input' : 'change', function () { shown = 100; draw(); }); });
+      [qText, sev, pri, expl, src].forEach(function (el) { el.addEventListener(el === qText ? 'input' : 'change', function () { shown = 100; draw(); }); });
       draw();
       ctx.mount(crumbs([['Security posture'], ['Vulnerabilities']]),
-        pageHead('Vulnerabilities', 'Open CVEs from CrowdStrike Spotlight and the Apple / Microsoft feeds, with CISA KEV'),
-        rep.feeds_loading ? h('p', { class: 'notice', role: 'status', text: 'The vulnerability feeds are still loading; counts will grow.' }) : null,
+        pageHead('Vulnerabilities', 'Open CVEs ranked by risk: apps (NIST NVD), macOS and Windows (Apple / Microsoft), CrowdStrike Spotlight, with CISA KEV and EPSS', [
+          h('a', { class: 'btn btn-primary', href: '#/fix-first' }, 'Fix first')]),
+        rep.feeds_loading || rep.intel_loading ? h('p', { class: 'notice', role: 'status', text: (rep.intel_progress || 'The vulnerability feeds are still loading') + '; counts will grow.' }) : null,
         tiles, feeds.length ? feedLine : null,
         h('section', { class: 'table-card', 'aria-label': 'Vulnerabilities' },
-          h('div', { class: 'toolbar' }, h('label', { class: 'filter-box' }, qText), sev, expl, src),
+          h('div', { class: 'toolbar' }, h('label', { class: 'filter-box' }, qText), pri, sev, expl, src),
           h('div', { class: 'scroll-x' }, h('table', { class: 'tbl tbl-min-960' }, h('caption', { class: 'sr-only', text: 'Vulnerabilities' }),
-            h('thead', null, h('tr', null, ['CVE', 'Severity', 'CVSS', 'Exploit', 'Affected product', 'Devices', 'Fix', 'Source'].map(function (t) { return h('th', { scope: 'col', text: t }); }))), tbody)),
+            h('thead', null, h('tr', null, ['CVE', 'Priority', 'Severity', 'CVSS', 'EPSS', 'Exploit', 'Affected product', 'Devices', 'Fix', 'Source'].map(function (t) { return h('th', { scope: 'col', text: t }); }))), tbody)),
           foot));
+    });
+  }
+
+  // ---------------------------------------------------------------------
+  // Fix first: ranked recommendations (what to patch first and why)
+
+  var PRIORITY = { fix_now: ['Fix now', 'red'], this_week: ['This week', 'orange'], this_month: ['This month', 'blue'], watch: ['Watch', 'gray'] };
+  function priorityPill(p) { var v = PRIORITY[p] || PRIORITY.watch; return pill(v[0], v[1]); }
+  function epssText(x) { var p = x * 100; return (p >= 10 ? p.toFixed(0) : p >= 1 ? p.toFixed(1) : p.toFixed(2)) + '%'; }
+  var SOURCE_NAMES = { nvd: 'NIST NVD', crowdstrike: 'CrowdStrike', apple: 'Apple', microsoft: 'Microsoft' };
+
+  function recActions(r) {
+    var acts = [];
+    var appName = ((r.plan_app || '').match(/"([^"]+)"/) || [])[1];
+    if (r.kind === 'app' && appName && (r.platform === 'macos' || r.platform === 'windows')) {
+      var qs = new URLSearchParams({ app: appName, platform: r.platform });
+      if (r.target) qs.set('target', r.target);
+      acts.push(h('a', { class: 'btn btn-small btn-primary', 'data-write': true, href: '#/update-plans/new?' + qs.toString() }, 'Create update plan'));
+      var inv = new URLSearchParams({ name: appName, platform: r.platform });
+      acts.push(h('a', { class: 'btn btn-small', href: '#/apps?' + inv.toString() }, 'See devices'));
+    } else if ((r.top_cves || []).length) {
+      acts.push(h('a', { class: 'btn btn-small', href: exploreHref('e/ Device r/ ( e/ Vulnerability f/ CVE = ' + r.top_cves[0] + ' )') }, 'See devices'));
+    }
+    if (r.kind === 'os' && r.platform === 'macos') acts.push(h('a', { class: 'btn btn-small', href: '#/patch-tuesday' }, 'Patch Tuesday'));
+    return acts;
+  }
+
+  function recCard(r, rank) {
+    var facts = [
+      ['Devices', nf(r.devices)], ['CVEs', nf(r.cves)],
+      ['Actively exploited', nf(r.exploited)], ['Critical', nf(r.critical)],
+      ['Exploit chance (30 days)', r.max_epss != null ? epssText(r.max_epss) : '—'], ['Risk', String(r.risk) + ' / 100']];
+    return h('article', { class: 'card rec-card rec-' + (r.priority || 'watch'), 'aria-label': r.title },
+      h('div', { class: 'rec-head' },
+        h('span', { class: 'rec-rank', text: '#' + rank }),
+        priorityPill(r.priority),
+        h('span', { class: 'muted small', text: (r.kind === 'os' ? 'Operating system' : 'App') + ' · ' + platformLabel(r.platform) })),
+      h('h3', { class: 'rec-title', text: r.title }),
+      h('p', { class: 'rec-why', text: r.why }),
+      h('dl', { class: 'rec-facts' }, facts.map(function (f) { return h('div', null, h('dt', { text: f[0] }), h('dd', { text: f[1] })); })),
+      r.remediation && !r.target ? h('p', { class: 'small', text: 'How to fix: ' + r.remediation }) : null,
+      h('div', { class: 'rec-cves' }, h('span', { class: 'muted small', text: 'Top CVEs: ' }),
+        (r.top_cves || []).map(function (c) { return h('a', { class: 'chip mono', href: 'https://nvd.nist.gov/vuln/detail/' + enc(c), target: '_blank', rel: 'noopener', text: c }); })),
+      h('div', { class: 'rec-foot' },
+        h('span', { class: 'muted small', text: 'Source: ' + (r.sources || []).map(function (s) { return SOURCE_NAMES[s] || s; }).join(', ') }),
+        h('div', { class: 'form-actions' }, recActions(r))));
+  }
+
+  function viewFixFirst(ctx) {
+    return get('/posture/vulnerabilities').then(function (rep) {
+      var recs = rep.recommendations || [];
+      var q = ctx.query;
+      var plat = select([['', 'Macs and Windows'], ['macos', 'Macs'], ['windows', 'Windows']], q.get('platform') || '', { 'aria-label': 'Platform' });
+      var pri = select([['', 'Any priority'], ['fix_now', 'Fix now'], ['this_week', 'This week'], ['this_month', 'This month'], ['watch', 'Watch']], q.get('priority') || '', { 'aria-label': 'Priority' });
+      var kind = select([['', 'Apps and OS'], ['app', 'Apps'], ['os', 'Operating system']], q.get('kind') || '', { 'aria-label': 'Kind' });
+      var listEl = h('div', { class: 'rec-list' });
+      var count = function (p) { return recs.filter(function (r) { return r.priority === p; }).length; };
+      var exploited = recs.reduce(function (n, r) { return n + (r.exploited || 0); }, 0);
+      var tiles = h('div', { class: 'stats' },
+        O.statTile('Fix now', nf(count('fix_now')), 'actively exploited or critical and likely', null),
+        O.statTile('This week', nf(count('this_week')), 'high risk', null),
+        O.statTile('Exploited CVEs', nf(exploited), 'across the suggested fixes', null),
+        O.statTile('Fixes suggested', nf(recs.length), 'ranked by risk and reach', null));
+      function draw() {
+        clear(listEl);
+        var rows = recs.filter(function (r) {
+          return (!plat.value || r.platform === plat.value) && (!pri.value || r.priority === pri.value) && (!kind.value || r.kind === kind.value);
+        });
+        if (!rows.length) {
+          listEl.append(h('p', { class: 'empty card', text: recs.length ? 'No suggestions match these filters.' :
+            (rep.intel_loading || rep.feeds_loading ? 'Ordinode is still downloading vulnerability data (' + (rep.intel_progress || 'feeds') + '). Suggestions appear as it arrives.' :
+              'No open vulnerabilities found. Nothing to fix right now.') }));
+          return;
+        }
+        rows.forEach(function (r, i) { listEl.append(recCard(r, i + 1)); });
+      }
+      [plat, pri, kind].forEach(function (el) { el.addEventListener('change', draw); });
+      draw();
+      var intel = (rep.intel || []).concat(rep.feeds || []);
+      var strip = h('ul', { class: 'source-strip' }, intel.map(function (f) {
+        return h('li', { class: 'source-chip' }, h('div', null, h('b', { text: f.label || f.kind }),
+          h('div', { class: 'cell-sub', text: f.state === 'syncing' ? 'Downloading…' : f.synced_at ? 'Updated ' + fmtAgo(f.synced_at) + (f.count ? ' · ' + nf(f.count) + ' records' : '') : (f.error || '') })), sourceState(f.state));
+      }));
+      ctx.mount(crumbs([['Security posture'], ['Fix first']]),
+        pageHead('Fix first', 'What to patch first and why: every open vulnerability on your Macs and PCs, grouped into the fix that clears it and ranked by exploitation, severity and how many devices it reaches', [
+          h('a', { class: 'btn', href: '#/posture/vulnerabilities' }, 'All vulnerabilities')]),
+        rep.intel_loading ? h('p', { class: 'notice', role: 'status', text: (rep.intel_progress || 'Downloading vulnerability data') + '. The first download takes a few minutes; suggestions update as it arrives.' }) : null,
+        tiles,
+        h('div', { class: 'toolbar' }, plat, pri, kind),
+        listEl,
+        h('details', { class: 'card' }, h('summary', { text: 'How Ordinode ranks fixes' }),
+          h('p', { class: 'small', text: 'Each CVE gets a risk score from 0 to 100: its severity (CVSS × 7), plus its chance of being exploited in the next 30 days (FIRST EPSS), plus 10 when a public exploit exists. CVEs in the CISA Known Exploited Vulnerabilities catalog score at least 85. Fix now = 80 or more, This week = 60 or more, This month = 35 or more.' }),
+          h('p', { class: 'small', text: 'CVEs are grouped into the update that clears them (an app or the OS on one platform). Fixes are ordered by their worst CVE, weighted by how many devices they reach. App vulnerabilities come from the NIST National Vulnerability Database for common apps (browsers, Zoom, Slack, Acrobat, 7-Zip and more), matched to the versions Jamf, Intune and CrowdStrike report.' }),
+          strip));
     });
   }
 
@@ -1713,6 +1812,7 @@
   O.route(/^\/posture\/dashboards$/, viewDashboards, 'dashboards', 'Dashboards');
   O.route(/^\/posture\/dashboards\/([^/]+)$/, viewDashboard, 'dashboards', 'Dashboard');
   O.route(/^\/posture\/vulnerabilities$/, viewVulnerabilities, 'vulnerabilities', 'Vulnerabilities');
+  O.route(/^\/fix-first$/, viewFixFirst, 'fixfirst', 'Fix first');
   O.route(/^\/posture\/rules$/, viewRules, 'rules', 'Device rules');
   O.route(/^\/encryption$/, viewEncryption, 'encryption', 'Encryption');
   O.route(/^\/apps$/, viewAppInventory, 'apps', 'App inventory');

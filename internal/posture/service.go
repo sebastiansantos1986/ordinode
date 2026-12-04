@@ -39,6 +39,7 @@ type Config struct {
 	Store    Store                // required
 	Sources  core.SourceService   // nil = no external sources
 	Feeds    core.FeedService     // nil = no public feeds
+	Intel    core.IntelService    // nil = no NVD app CVEs / EPSS
 	Audit    core.AuditService    // nil = not audited (tests)
 	Settings core.PostureSettings // zero fields -> defaults (14 days, 30 min, build 22000)
 	// Location is the calendar of daily history points (nil -> time.Local).
@@ -392,6 +393,9 @@ func (s *Service) snapshot(ctx context.Context, fresh, history bool) (*core.Post
 		in.Feeds = s.cfg.Feeds
 		in.Published = s.cfg.Feeds.Baselines()
 	}
+	if s.cfg.Intel != nil && s.cfg.Intel.Ready() {
+		in.Intel = s.cfg.Intel
+	}
 	in.AgentStaleAfter = 3 * 900 * time.Second
 	if b, ok, err := s.getSetting(ctx, core.SettingAgentPolicy); err == nil && ok {
 		var p core.AgentPolicy
@@ -734,6 +738,18 @@ func (s *Service) Vulnerabilities(ctx context.Context) (*core.VulnerabilityRepor
 			r.Feeds = st
 		}
 		r.FeedsLoading = s.cfg.Feeds.Refreshing()
+	}
+	r.Intel = []core.FeedStatus{}
+	if s.cfg.Intel != nil {
+		if st, err := s.cfg.Intel.Statuses(ctx); err == nil {
+			r.Intel = st
+		}
+		r.IntelLoading = s.cfg.Intel.Refreshing()
+		r.IntelProgress = s.cfg.Intel.Progress()
+	}
+	r.Recommendations = snap.Recommendations
+	if r.Recommendations == nil {
+		r.Recommendations = []core.Recommendation{}
 	}
 	return r, nil
 }

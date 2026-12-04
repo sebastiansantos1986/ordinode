@@ -296,7 +296,7 @@ var feedTests = []fleetTest{
 		wantEqual(t, got, st2, "overwritten state")
 	}},
 	{"Invalid", func(t *testing.T, s core.FullStore) {
-		wantErr(t, s.PutFeedState(ctx, &core.FeedState{Kind: "nvd", UpdatedAt: t0}), core.ErrInvalid, "kind")
+		wantErr(t, s.PutFeedState(ctx, &core.FeedState{Kind: "osv", UpdatedAt: t0}), core.ErrInvalid, "kind")
 		wantErr(t, s.PutFeedState(ctx, &core.FeedState{Kind: core.FeedMicrosoft, Data: json.RawMessage("{x"), UpdatedAt: t0}),
 			core.ErrInvalid, "data")
 		_, err := s.GetFeedState(ctx, core.FeedMicrosoft)

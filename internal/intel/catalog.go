@@ -1,0 +1,107 @@
+package intel
+
+import (
+	"regexp"
+	"strings"
+)
+
+// product is one third-party app checked against NVD. Names are matched
+// against the installed app name (lowercased, ".app" removed): equal to a
+// name, or a name followed by " " or " (" ("7-Zip 24.08 (x64)",
+// "Mozilla Firefox (x64 en-US)"). Exclude wins over Names. Order matters:
+// the first product that matches is used ("Adobe Acrobat Reader" before
+// "Adobe Acrobat").
+type product struct {
+	ID      string
+	Name    string
+	CPEs    []string // "vendor:product" as NVD writes it (escaped)
+	Names   []string
+	Exclude []string
+}
+
+// catalog is the curated list. CPE names come from NVD; an unknown CPE
+// only means no data, never wrong data.
+var catalog = []product{
+	{ID: "chrome", Name: "Google Chrome", CPEs: []string{"google:chrome"}, Names: []string{"google chrome"}},
+	{ID: "edge", Name: "Microsoft Edge", CPEs: []string{"microsoft:edge_chromium"}, Names: []string{"microsoft edge"},
+		Exclude: []string{"microsoft edge webview2", "microsoft edge webview", "microsoft edge update"}},
+	{ID: "firefox-esr", Name: "Firefox ESR", CPEs: []string{"mozilla:firefox_esr"}, Names: []string{"mozilla firefox esr", "firefox esr"}},
+	{ID: "firefox", Name: "Mozilla Firefox", CPEs: []string{"mozilla:firefox"}, Names: []string{"mozilla firefox", "firefox"},
+		Exclude: []string{"mozilla firefox esr", "firefox esr", "firefox developer edition", "firefox nightly"}},
+	{ID: "thunderbird", Name: "Mozilla Thunderbird", CPEs: []string{"mozilla:thunderbird"}, Names: []string{"mozilla thunderbird", "thunderbird"}},
+	{ID: "zoom", Name: "Zoom", CPEs: []string{"zoom:meetings", "zoom:workplace_desktop", "zoom:zoom"},
+		Names: []string{"zoom.us", "zoom workplace", "zoom"}, Exclude: []string{"zoom outlook plugin", "zoom plugin", "zoom rooms"}},
+	{ID: "slack", Name: "Slack", CPEs: []string{"slack:slack"}, Names: []string{"slack"}},
+	{ID: "acrobat-reader", Name: "Adobe Acrobat Reader", CPEs: []string{"adobe:acrobat_reader_dc", "adobe:acrobat_reader"},
+		Names: []string{"adobe acrobat reader", "adobe acrobat reader dc"}},
+	{ID: "acrobat", Name: "Adobe Acrobat", CPEs: []string{"adobe:acrobat_dc", "adobe:acrobat"}, Names: []string{"adobe acrobat", "adobe acrobat dc", "adobe acrobat pro"}},
+	{ID: "vscode", Name: "Visual Studio Code", CPEs: []string{"microsoft:visual_studio_code"}, Names: []string{"visual studio code", "microsoft visual studio code"}},
+	{ID: "vlc", Name: "VLC media player", CPEs: []string{"videolan:vlc_media_player"}, Names: []string{"vlc media player", "vlc"}},
+	{ID: "7zip", Name: "7-Zip", CPEs: []string{"7-zip:7-zip"}, Names: []string{"7-zip"}},
+	{ID: "notepadpp", Name: "Notepad++", CPEs: []string{`notepad-plus-plus:notepad\+\+`}, Names: []string{"notepad++"}},
+	{ID: "git", Name: "Git", CPEs: []string{"git-scm:git"}, Names: []string{"git"}},
+	{ID: "nodejs", Name: "Node.js", CPEs: []string{"nodejs:node.js"}, Names: []string{"node.js"}},
+	{ID: "wireshark", Name: "Wireshark", CPEs: []string{"wireshark:wireshark"}, Names: []string{"wireshark"}},
+	{ID: "winscp", Name: "WinSCP", CPEs: []string{"winscp:winscp"}, Names: []string{"winscp"}},
+	{ID: "filezilla", Name: "FileZilla", CPEs: []string{"filezilla-project:filezilla_client"}, Names: []string{"filezilla"},
+		Exclude: []string{"filezilla server"}},
+	{ID: "putty", Name: "PuTTY", CPEs: []string{"putty:putty", "simon_tatham:putty"}, Names: []string{"putty"}},
+	{ID: "keepass", Name: "KeePass", CPEs: []string{"keepass:keepass"}, Names: []string{"keepass password safe", "keepass"}},
+	{ID: "teamviewer", Name: "TeamViewer", CPEs: []string{"teamviewer:teamviewer"}, Names: []string{"teamviewer"}},
+	{ID: "anydesk", Name: "AnyDesk", CPEs: []string{"anydesk:anydesk"}, Names: []string{"anydesk"}},
+	{ID: "docker", Name: "Docker Desktop", CPEs: []string{"docker:desktop"}, Names: []string{"docker desktop", "docker"}},
+	{ID: "virtualbox", Name: "VirtualBox", CPEs: []string{"oracle:vm_virtualbox"}, Names: []string{"oracle vm virtualbox", "oracle virtualbox", "virtualbox"}},
+	{ID: "iterm2", Name: "iTerm2", CPEs: []string{"iterm2:iterm2"}, Names: []string{"iterm", "iterm2"}},
+}
+
+var productByID = func() map[string]*product {
+	m := map[string]*product{}
+	for i := range catalog {
+		m[catalog[i].ID] = &catalog[i]
+	}
+	return m
+}()
+
+// normName lowercases an app name and drops ".app".
+func normName(n string) string {
+	n = strings.ToLower(strings.TrimSpace(n))
+	return strings.TrimSuffix(n, ".app")
+}
+
+func nameHas(name, prefix string) bool {
+	return name == prefix || strings.HasPrefix(name, prefix+" ") || strings.HasPrefix(name, prefix+"(")
+}
+
+// matchProduct returns the catalog product for an installed app name.
+func matchProduct(appName string) *product {
+	n := normName(appName)
+	if n == "" {
+		return nil
+	}
+	for i := range catalog {
+		p := &catalog[i]
+		excluded := false
+		for _, x := range p.Exclude {
+			if nameHas(n, x) {
+				excluded = true
+				break
+			}
+		}
+		if excluded {
+			continue
+		}
+		for _, want := range p.Names {
+			if nameHas(n, want) {
+				return p
+			}
+		}
+	}
+	return nil
+}
+
+var leadingVersion = regexp.MustCompile(`\d+(?:\.\d+)*`)
+
+// cleanVersion keeps the first dotted number ("6.2.11 (45591)" -> "6.2.11").
+func cleanVersion(v string) string {
+	return leadingVersion.FindString(v)
+}

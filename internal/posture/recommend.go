@@ -1,0 +1,243 @@
+package posture
+
+import (
+	"fmt"
+	"math"
+	"regexp"
+	"sort"
+	"strconv"
+	"strings"
+
+	"github.com/sebastiansantos1986/ordinode/internal/core"
+)
+
+// maxRecommendations caps the ranked fix list.
+const maxRecommendations = 60
+
+var (
+	reTrailingVersion = regexp.MustCompile(`\s+v?\d[\w.\-()]*$`)
+	reNonSlug         = regexp.MustCompile(`[^a-z0-9]+`)
+)
+
+type recAcc struct {
+	core.Recommendation
+	devices   map[string]bool
+	cves      map[string]int // CVE -> risk
+	exploited map[string]bool
+	critical  map[string]bool
+	sources   map[string]bool
+	appNames  map[string]int
+	remedies  map[string]int
+}
+
+// recKey classifies one device vulnerability into the fix that clears it:
+// an app update (NVD app CVEs, or CrowdStrike product), or an OS update
+// (Apple / Microsoft feeds). ok false when it cannot be attributed.
+func recKey(d *core.FleetDevice, v core.Vulnerability) (kind, product string, ok bool) {
+	src := v.Sources
+	if len(src) == 0 {
+		src = []string{firstNonEmpty(v.Source, "crowdstrike")}
+	}
+	switch {
+	case containsStr(src, "apple"):
+		major := strings.SplitN(d.OS.Version, ".", 2)[0]
+		if major == "" {
+			return "os", "macOS", true
+		}
+		return "os", "macOS " + major, true
+	case containsStr(src, "microsoft"):
+		parts := strings.Split(d.OS.Version, ".")
+		if len(parts) >= 3 {
+			return "os", "Windows build " + parts[2], true
+		}
+		return "os", "Windows", true
+	case v.App != "":
+		return "app", v.App, true
+	}
+	p := strings.TrimSpace(reTrailingVersion.ReplaceAllString(strings.TrimSpace(v.Product), ""))
+	if p == "" {
+		return "", "", false
+	}
+	if strings.HasPrefix(strings.ToLower(p), "macos") || strings.HasPrefix(strings.ToLower(p), "windows") {
+		return "os", p, true
+	}
+	return "app", p, true
+}
+
+func platformNoun(platform string, n int) string {
+	switch platform {
+	case string(core.PlatformMacOS):
+		if n == 1 {
+			return "1 Mac"
+		}
+		return strconv.Itoa(n) + " Macs"
+	case string(core.PlatformWindows):
+		if n == 1 {
+			return "1 Windows PC"
+		}
+		return strconv.Itoa(n) + " Windows PCs"
+	}
+	return plural(n, "device")
+}
+
+// recommend groups the open CVEs of every device into ranked fixes: one per
+// (kind, platform, product). Each names the version that fixes all its CVEs
+// on all its devices (the highest fixed-in version), how many are actively
+// exploited, the highest exploit likelihood, and a ranking score that
+// weighs the worst CVE risk by how many devices it reaches.
+func recommend(devices []core.FleetDevice) []core.Recommendation {
+	acc := map[string]*recAcc{}
+	var order []string
+	for i := range devices {
+		d := &devices[i]
+		for _, v := range d.Vulnerabilities {
+			kind, product, ok := recKey(d, v)
+			if !ok {
+				continue
+			}
+			key := kind + "|" + d.Platform + "|" + strings.ToLower(product)
+			a := acc[key]
+			if a == nil {
+				a = &recAcc{Recommendation: core.Recommendation{Kind: kind, Platform: d.Platform, Product: product},
+					devices: map[string]bool{}, cves: map[string]int{}, exploited: map[string]bool{}, critical: map[string]bool{},
+					sources: map[string]bool{}, appNames: map[string]int{}, remedies: map[string]int{}}
+				acc[key] = a
+				order = append(order, key)
+			}
+			a.devices[d.ID] = true
+			risk := core.VulnRisk(v.Severity, v.Score, v.EPSS, v.KEV, v.Exploit)
+			if risk > a.cves[v.CVE] {
+				a.cves[v.CVE] = risk
+			}
+			if v.KEV || v.Exploit == "Actively used" {
+				a.exploited[v.CVE] = true
+			}
+			if v.Severity == core.SeverityCritical {
+				a.critical[v.CVE] = true
+			}
+			if v.EPSS != nil && (a.MaxEPSS == nil || *v.EPSS > *a.MaxEPSS) {
+				x := *v.EPSS
+				a.MaxEPSS = &x
+			}
+			if risk > a.Risk {
+				a.Risk = risk
+			}
+			if v.FixedIn != "" && (a.Target == "" || core.CompareVersions(v.FixedIn, a.Target) > 0) {
+				a.Target = v.FixedIn
+			}
+			srcs := v.Sources
+			if len(srcs) == 0 {
+				srcs = []string{firstNonEmpty(v.Source, "crowdstrike")}
+			}
+			for _, s := range srcs {
+				a.sources[s] = true
+			}
+			if v.AppName != "" {
+				a.appNames[v.AppName]++
+			}
+			for _, r := range v.Remediation {
+				a.remedies[r]++
+			}
+		}
+	}
+	out := make([]core.Recommendation, 0, len(order))
+	for _, key := range order {
+		a := acc[key]
+		r := a.Recommendation
+		r.Devices, r.CVEs, r.Exploited, r.Critical = len(a.devices), len(a.cves), len(a.exploited), len(a.critical)
+		r.Priority = core.VulnPriority(r.Risk)
+		r.Score = math.Round((float64(r.Risk)*(1+math.Log10(float64(r.Devices)))+math.Min(float64(r.CVEs), 50)*0.2)*10) / 10
+		r.Sources = sortedKeys(a.sources)
+		type cr struct {
+			id   string
+			risk int
+		}
+		cl := make([]cr, 0, len(a.cves))
+		for id, rk := range a.cves {
+			cl = append(cl, cr{id, rk})
+		}
+		sort.Slice(cl, func(i, j int) bool {
+			if cl[i].risk != cl[j].risk {
+				return cl[i].risk > cl[j].risk
+			}
+			return cl[i].id > cl[j].id
+		})
+		for _, c := range cl[:min(5, len(cl))] {
+			r.TopCVEs = append(r.TopCVEs, c.id)
+		}
+		r.Remediation = topKey(a.remedies)
+		who := platformNoun(r.Platform, r.Devices)
+		switch {
+		case r.Kind == "os" && strings.HasPrefix(r.Product, "macOS"):
+			if r.Target != "" {
+				r.Title = fmt.Sprintf("Update %s to %s on %s", r.Product, r.Target, who)
+			} else {
+				r.Title = fmt.Sprintf("Update %s on %s", r.Product, who)
+			}
+		case r.Kind == "os":
+			r.Title = fmt.Sprintf("Install the latest Windows cumulative update on %s (%s)", who, r.Product)
+		case r.Target != "":
+			r.Title = fmt.Sprintf("Update %s to %s on %s", r.Product, r.Target, who)
+		default:
+			r.Title = fmt.Sprintf("Update %s on %s", r.Product, who)
+		}
+		why := []string{plural(r.CVEs, "vulnerability")}
+		why[0] = strings.Replace(why[0], "vulnerabilitys", "vulnerabilities", 1)
+		if r.Exploited > 0 {
+			why = append(why, fmt.Sprintf("%d actively exploited", r.Exploited))
+		}
+		if r.Critical > 0 {
+			why = append(why, fmt.Sprintf("%d critical", r.Critical))
+		}
+		if r.MaxEPSS != nil && *r.MaxEPSS >= 0.01 {
+			why = append(why, fmt.Sprintf("up to %s chance of exploitation in the next 30 days (EPSS)", pctText(*r.MaxEPSS)))
+		}
+		r.Why = strings.Join(why, ", ") + "."
+		r.ID = r.Kind + "-" + r.Platform + "-" + strings.Trim(reNonSlug.ReplaceAllString(strings.ToLower(r.Product), "-"), "-")
+		if r.Kind == "app" {
+			if n := topKey(a.appNames); n != "" {
+				r.PlanApp = `e/ Software f/ Name = "` + strings.ReplaceAll(n, `"`, "") + `"`
+			}
+		}
+		out = append(out, r)
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		a, b := out[i], out[j]
+		if pa, pb := core.PriorityRank(a.Priority), core.PriorityRank(b.Priority); pa != pb {
+			return pa < pb
+		}
+		if a.Score != b.Score {
+			return a.Score > b.Score
+		}
+		return a.ID < b.ID
+	})
+	return out[:min(maxRecommendations, len(out))]
+}
+
+func pctText(f float64) string {
+	p := f * 100
+	if p >= 10 {
+		return fmt.Sprintf("%.0f%%", p)
+	}
+	return fmt.Sprintf("%.1f%%", p)
+}
+
+func sortedKeys(m map[string]bool) []string {
+	out := make([]string, 0, len(m))
+	for k := range m {
+		out = append(out, k)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// topKey returns the most frequent key (ties: alphabetical).
+func topKey(m map[string]int) string {
+	best, n := "", 0
+	for k, c := range m {
+		if c > n || (c == n && k < best) {
+			best, n = k, c
+		}
+	}
+	return best
+}

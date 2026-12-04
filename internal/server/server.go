@@ -21,6 +21,7 @@ import (
 	"github.com/sebastiansantos1986/ordinode/internal/config"
 	"github.com/sebastiansantos1986/ordinode/internal/core"
 	"github.com/sebastiansantos1986/ordinode/internal/feeds"
+	"github.com/sebastiansantos1986/ordinode/internal/intel"
 	"github.com/sebastiansantos1986/ordinode/internal/pki"
 	"github.com/sebastiansantos1986/ordinode/internal/store/memory"
 	"github.com/sebastiansantos1986/ordinode/internal/store/postgres"
@@ -51,6 +52,7 @@ type Options struct {
 	// FeedURLs / FeedsHTTPClient override the public feed endpoints (tests;
 	// zero -> production URLs, default client).
 	FeedURLs        feeds.URLs
+	IntelURLs       intel.URLs
 	FeedsHTTPClient *http.Client
 	// IntuneGraphURL / IntuneGraphBetaURL / IntuneLoginURL override the
 	// Microsoft endpoints of the Intune connector (tests only).

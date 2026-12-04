@@ -531,7 +531,7 @@ func (s *Store) PutSourceState(ctx context.Context, st *core.SourceState) error 
 // --- Public feeds ------------------------------------------------------------------
 
 func validFeedKind(k core.FeedKind) bool {
-	for _, f := range core.FeedKinds {
+	for _, f := range append(append([]core.FeedKind{}, core.FeedKinds...), core.IntelFeedKinds...) {
 		if f == k {
 			return true
 		}

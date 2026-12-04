@@ -98,15 +98,23 @@ type SensorInfo struct {
 // CVEs derived from the Apple SOFA / Microsoft MSRC feeds, enriched with
 // CISA KEV).
 type Vulnerability struct {
-	CVE         string     `json:"cve"`
-	Source      string     `json:"source,omitempty"`  // reporting source: "crowdstrike" | "apple" | "microsoft"
-	Sources     []string   `json:"sources,omitempty"` // after merge: every source that reported it
-	Severity    string     `json:"severity"`
-	Score       *float64   `json:"score,omitempty"` // CVSS base score
-	ExPRT       string     `json:"exprt,omitempty"`
-	Exploit     string     `json:"exploit,omitempty"` // "Unproven" | "Available" | "Easily accessible" | "Actively used"
-	KEV         bool       `json:"kev"`
-	Product     string     `json:"product,omitempty"`
+	CVE      string   `json:"cve"`
+	Source   string   `json:"source,omitempty"`  // reporting source: "crowdstrike" | "apple" | "microsoft"
+	Sources  []string `json:"sources,omitempty"` // after merge: every source that reported it
+	Severity string   `json:"severity"`
+	Score    *float64 `json:"score,omitempty"` // CVSS base score
+	ExPRT    string   `json:"exprt,omitempty"`
+	Exploit  string   `json:"exploit,omitempty"` // "Unproven" | "Available" | "Easily accessible" | "Actively used"
+	KEV      bool     `json:"kev"`
+	// EPSS: probability (0..1) of exploitation in the next 30 days
+	// (FIRST EPSS); nil when the CVE is not scored or below the kept floor.
+	EPSS           *float64 `json:"epss,omitempty"`
+	EPSSPercentile *float64 `json:"epss_percentile,omitempty"`
+	Product        string   `json:"product,omitempty"`
+	// App is the catalog product of an NVD app CVE ("Google Chrome");
+	// AppName the installed app name it was found on.
+	App         string     `json:"app,omitempty"`
+	AppName     string     `json:"app_name,omitempty"`
 	Status      string     `json:"status,omitempty"`
 	Remediation []string   `json:"remediation,omitempty"`
 	KBs         []string   `json:"kbs,omitempty"`
@@ -259,7 +267,63 @@ const (
 	FeedApple     FeedKind = "apple"     // SOFA macOS data feed
 	FeedMicrosoft FeedKind = "microsoft" // MSRC CVRF security updates
 	FeedKEV       FeedKind = "kev"       // CISA Known Exploited Vulnerabilities
+	// Threat-intel feeds (IntelService; not in FeedKinds).
+	FeedNVD  FeedKind = "nvd"  // NIST NVD: CVEs of common third-party apps
+	FeedEPSS FeedKind = "epss" // FIRST EPSS exploit probability
 )
+
+// IntelFeedKinds lists the IntelService feeds.
+var IntelFeedKinds = []FeedKind{FeedNVD, FeedEPSS}
+
+// Vulnerability priorities (CVESummary.Priority, Recommendation.Priority).
+const (
+	PriorityFixNow    = "fix_now"    // risk >= 80 (actively exploited, or critical and likely)
+	PriorityThisWeek  = "this_week"  // risk >= 60
+	PriorityThisMonth = "this_month" // risk >= 35
+	PriorityWatch     = "watch"
+)
+
+// EPSSScore is one FIRST EPSS score.
+type EPSSScore struct {
+	Score      float64 `json:"score"`
+	Percentile float64 `json:"percentile"`
+}
+
+// IntelProduct is one third-party app Ordinode checks against NVD.
+type IntelProduct struct {
+	ID   string   `json:"id"`
+	Name string   `json:"name"`
+	CPEs []string `json:"cpes"` // "vendor:product"
+	CVEs int      `json:"cves"`
+}
+
+// Recommendation is one ranked fix ("Update Google Chrome on 212 Macs").
+type Recommendation struct {
+	ID       string `json:"id"`
+	Kind     string `json:"kind"` // "app" | "os"
+	Platform string `json:"platform"`
+	Product  string `json:"product"`
+	Title    string `json:"title"`
+	Why      string `json:"why"`
+	// Target is the version that fixes every listed CVE on every device
+	// ("" when no source gives one: follow Remediation).
+	Target      string   `json:"target,omitempty"`
+	Remediation string   `json:"remediation,omitempty"`
+	Devices     int      `json:"devices"`
+	CVEs        int      `json:"cves"`
+	Exploited   int      `json:"exploited"` // KEV or actively used
+	Critical    int      `json:"critical"`
+	MaxEPSS     *float64 `json:"max_epss,omitempty"`
+	Risk        int      `json:"risk"`  // highest CVE risk
+	Score       float64  `json:"score"` // ranking: risk weighted by reach
+	Priority    string   `json:"priority"`
+	TopCVEs     []string `json:"top_cves"`
+	Sources     []string `json:"sources"`
+	// Query lists the affected devices (Ordinode search).
+	Query string `json:"query,omitempty"`
+	// PlanApp is the update-plan Software clause (apps only).
+	PlanApp string `json:"plan_app,omitempty"`
+}
 
 // FeedKinds lists every feed.
 var FeedKinds = []FeedKind{FeedApple, FeedMicrosoft, FeedKEV}
@@ -562,12 +626,17 @@ type PatchTally struct {
 
 // CVESummary is one CVE across the fleet.
 type CVESummary struct {
-	CVE         string   `json:"cve"`
-	Severity    string   `json:"severity"`
-	Score       *float64 `json:"score,omitempty"`
-	ExPRT       string   `json:"exprt,omitempty"`
-	Exploit     string   `json:"exploit,omitempty"`
-	KEV         bool     `json:"kev"`
+	CVE      string   `json:"cve"`
+	Severity string   `json:"severity"`
+	Score    *float64 `json:"score,omitempty"`
+	ExPRT    string   `json:"exprt,omitempty"`
+	Exploit  string   `json:"exploit,omitempty"`
+	KEV      bool     `json:"kev"`
+	EPSS     *float64 `json:"epss,omitempty"`
+	// Risk (0..100) combines exploitation (KEV, EPSS) and severity;
+	// Priority is its band (PriorityFixNow ... PriorityWatch).
+	Risk        int      `json:"risk"`
+	Priority    string   `json:"priority"`
 	Products    []string `json:"products,omitempty"`
 	Sources     []string `json:"sources,omitempty"`
 	Devices     int      `json:"devices"`
@@ -596,6 +665,7 @@ type PostureSnapshot struct {
 	Patches            []PatchTally                `json:"patches"`
 	KBReportingDevices int                         `json:"kb_reporting_devices"`
 	Vulnerabilities    VulnAggregate               `json:"vulnerabilities"`
+	Recommendations    []Recommendation            `json:"recommendations"`
 	OS                 map[string][]OSVersionCount `json:"os"`
 	Apps               []AppSummary                `json:"apps"`
 	Devices            []FleetDevice               `json:"devices"`
@@ -645,6 +715,11 @@ type VulnerabilityReport struct {
 	Feeds        []FeedStatus     `json:"feeds"`
 	FeedsLoading bool             `json:"feeds_loading"`
 	Summary      VulnAggregate    `json:"summary"` // List = every CVE
+	// Intel: NVD / EPSS feed states; Recommendations: ranked fixes.
+	Intel           []FeedStatus     `json:"intel"`
+	IntelLoading    bool             `json:"intel_loading"`
+	IntelProgress   string           `json:"intel_progress,omitempty"`
+	Recommendations []Recommendation `json:"recommendations"`
 }
 
 // FeedStatus is the state of one public feed.

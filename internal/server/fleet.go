@@ -19,6 +19,7 @@ import (
 	"github.com/sebastiansantos1986/ordinode/internal/core"
 	"github.com/sebastiansantos1986/ordinode/internal/feeds"
 	"github.com/sebastiansantos1986/ordinode/internal/identity"
+	"github.com/sebastiansantos1986/ordinode/internal/intel"
 	"github.com/sebastiansantos1986/ordinode/internal/patching"
 	"github.com/sebastiansantos1986/ordinode/internal/pki"
 	"github.com/sebastiansantos1986/ordinode/internal/posture"
@@ -38,6 +39,7 @@ const DefaultFeedCheckInterval = 10 * time.Minute
 // fleet holds the module services and their background work.
 type fleet struct {
 	feeds      *feeds.Service
+	intel      *intel.Service
 	sources    *connectors.Service
 	posture    *posture.Service
 	patching   *patching.Service
@@ -49,6 +51,7 @@ type fleet struct {
 	checkInterval time.Duration
 
 	refreshNow chan struct{} // manual "refresh feeds now" (buffered 1)
+	intelNow   chan struct{} // same, for the intel feeds
 	cancel     context.CancelFunc
 	wg         sync.WaitGroup
 	stopSync   func()
@@ -181,7 +184,7 @@ type fleetDeps struct {
 // newFleet builds the module services and sets them on d.svcs.
 func newFleet(ctx context.Context, d fleetDeps) (*fleet, error) {
 	cfg, log := d.cfg, d.log
-	f := &fleet{log: log, checkInterval: d.opts.FeedCheckInterval, refreshNow: make(chan struct{}, 1)}
+	f := &fleet{log: log, checkInterval: d.opts.FeedCheckInterval, refreshNow: make(chan struct{}, 1), intelNow: make(chan struct{}, 1)}
 	if f.checkInterval <= 0 {
 		f.checkInterval = DefaultFeedCheckInterval
 	}
@@ -210,6 +213,16 @@ func newFleet(ctx context.Context, d fleetDeps) (*fleet, error) {
 	case notReady(log, "vulnerability feeds", err):
 	default:
 		return nil, fmt.Errorf("feeds: %w", err)
+	}
+
+	// Threat-intel feeds (NVD app CVEs, EPSS).
+	f.intel = intel.New(intel.Config{
+		Enabled: cfg.IntelFeeds && cfg.CVEFeeds, Store: fs, HTTP: d.opts.FeedsHTTPClient, URLs: d.opts.IntelURLs,
+		NVDAPIKey: cfg.NVDAPIKey, RefreshInterval: time.Duration(cfg.CVERefreshHours) * time.Hour,
+		Log: log.With("component", "intel"),
+	})
+	if lerr := f.intel.Load(ctx); lerr != nil && !errors.Is(lerr, core.ErrNotImplemented) {
+		log.Warn("intel: stored state not loaded; intel feeds start empty", "err", lerr)
 	}
 
 	// Read-only connectors.
@@ -246,6 +259,9 @@ func newFleet(ctx context.Context, d fleetDeps) (*fleet, error) {
 	}
 	if f.feeds != nil {
 		pcfg.Feeds = f.feeds
+	}
+	if f.intel != nil {
+		pcfg.Intel = f.intel
 	}
 	psvc, err := posture.NewService(pcfg)
 	switch {
@@ -335,6 +351,10 @@ func (f *fleet) requestFeedRefresh() {
 	case f.refreshNow <- struct{}{}:
 	default: // one already pending
 	}
+	select {
+	case f.intelNow <- struct{}{}:
+	default:
+	}
 }
 
 // start runs the background work until stop: the connector scheduler
@@ -346,6 +366,38 @@ func (f *fleet) start() {
 	f.cancel = cancel
 	if f.sources != nil {
 		f.stopSync = f.sources.Start(ctx)
+	}
+	if f.intel != nil {
+		f.wg.Add(1)
+		go func() {
+			defer f.wg.Done()
+			refresh := func(force bool) {
+				if f.intel.Refreshing() {
+					return
+				}
+				if err := f.intel.Refresh(ctx, force); err != nil && ctx.Err() == nil {
+					f.log.Warn("intel refresh failed", "err", err)
+				}
+				f.invalidatePosture()
+			}
+			if f.intel.Due() {
+				refresh(false)
+			}
+			t := time.NewTicker(f.checkInterval)
+			defer t.Stop()
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case <-f.intelNow:
+					refresh(true)
+				case <-t.C:
+					if f.intel.Due() {
+						refresh(false)
+					}
+				}
+			}
+		}()
 	}
 	if f.feeds == nil {
 		return

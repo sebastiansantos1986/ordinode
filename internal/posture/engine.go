@@ -982,21 +982,70 @@ func localeLess(a, b string) bool {
 	return a < b
 }
 
-// mergeVulnerabilities combines vendor (CrowdStrike) CVEs with the OS CVEs
-// of the public feeds; nil when neither has data.
-func mergeVulnerabilities(d *core.FleetDevice, feeds core.FeedService) []core.Vulnerability {
+// mergeVulnerabilities combines vendor (CrowdStrike) CVEs, the OS CVEs of
+// the public feeds and the app CVEs of the intel feeds (NVD, for apps in
+// its catalog), and adds EPSS scores; nil when no source has data for the
+// device.
+func mergeVulnerabilities(d *core.FleetDevice, feeds core.FeedService, intel core.IntelService) []core.Vulnerability {
 	vendor := d.Vulnerabilities
 	var fromFeeds []core.Vulnerability
 	if feeds != nil {
 		fromFeeds = feeds.OSVulnerabilities(d.Platform, d.OS.Name, d.OS.Version)
 	}
-	if vendor == nil && fromFeeds == nil {
+	var fromApps []core.Vulnerability
+	appsKnown := intel != nil && d.AppsSource != ""
+	if appsKnown {
+		for _, a := range d.Apps {
+			fromApps = append(fromApps, intel.AppVulnerabilities(d.Platform, a)...)
+		}
+	}
+	if vendor == nil && fromFeeds == nil && !appsKnown {
 		return nil
 	}
 	out := []core.Vulnerability{}
 	index := map[string]int{}
 	for _, v := range vendor {
 		v.Sources = []string{firstNonEmpty(v.Source, "crowdstrike")}
+		if i, ok := index[v.CVE]; ok {
+			out[i] = v
+			continue
+		}
+		index[v.CVE] = len(out)
+		out = append(out, v)
+	}
+	for _, list := range [][]core.Vulnerability{fromFeeds, fromApps} {
+		for _, v := range list {
+			if i, ok := index[v.CVE]; ok {
+				e := &out[i]
+				if !containsStr(e.Sources, v.Source) {
+					e.Sources = append(e.Sources, v.Source)
+				}
+				if e.FixedIn == "" || (v.Source == "nvd" && v.FixedIn != "" && core.CompareVersions(v.FixedIn, e.FixedIn) > 0) {
+					if v.FixedIn != "" {
+						e.FixedIn = v.FixedIn
+					}
+				}
+				if v.KEV {
+					e.KEV = true
+				}
+				if e.App == "" {
+					e.App, e.AppName = v.App, v.AppName
+				}
+				if e.Score == nil && v.Score != nil {
+					e.Score = v.Score
+				}
+				if e.Description == "" {
+					e.Description = v.Description
+				}
+				continue
+			}
+			v.Sources = []string{v.Source}
+			index[v.CVE] = len(out)
+			out = append(out, v)
+		}
+	}
+	for i := range out {
+		v := &out[i]
 		if feeds != nil {
 			if _, kev := feeds.KEV(v.CVE); kev {
 				v.KEV = true
@@ -1005,30 +1054,23 @@ func mergeVulnerabilities(d *core.FleetDevice, feeds core.FeedService) []core.Vu
 				}
 			}
 		}
-		if i, ok := index[v.CVE]; ok {
-			out[i] = v
-			continue
-		}
-		index[v.CVE] = len(out)
-		out = append(out, v)
-	}
-	for _, v := range fromFeeds {
-		if i, ok := index[v.CVE]; ok {
-			e := &out[i]
-			e.Sources = append(e.Sources, v.Source)
-			if e.FixedIn == "" {
-				e.FixedIn = v.FixedIn
+		if intel != nil && v.EPSS == nil {
+			if e, ok := intel.EPSS(v.CVE); ok {
+				sc, pc := e.Score, e.Percentile
+				v.EPSS, v.EPSSPercentile = &sc, &pc
 			}
-			if v.KEV {
-				e.KEV = true
-			}
-			continue
 		}
-		v.Sources = []string{v.Source}
-		index[v.CVE] = len(out)
-		out = append(out, v)
 	}
 	return out
+}
+
+func containsStr(list []string, v string) bool {
+	for _, x := range list {
+		if x == v {
+			return true
+		}
+	}
+	return false
 }
 
 // ---------------------------------------------------------------------------
@@ -1043,7 +1085,8 @@ type Input struct {
 	Catalog    []core.CatalogEntry
 	Rules      []core.SoftwareRule
 	Patches    []core.TrackedPatch
-	Feeds      core.FeedService // nil = no OS CVEs / KEV
+	Feeds      core.FeedService  // nil = no OS CVEs / KEV
+	Intel      core.IntelService // nil = no app CVEs (NVD) / EPSS
 	UserGroups core.UserGroups
 	DeviceIDs  map[string]string // see Merge
 	// AgentStaleAfter: agent not reporting threshold (0 -> 3 x 900s).
@@ -1093,7 +1136,7 @@ func evaluateDevice(d *core.FleetDevice, in *Input, base osBaseline, apps map[st
 	if staleDays <= 0 {
 		staleDays = 14
 	}
-	d.Vulnerabilities = mergeVulnerabilities(d, in.Feeds)
+	d.Vulnerabilities = mergeVulnerabilities(d, in.Feeds, in.Intel)
 	var issues []core.PostureIssue
 	add := func(i core.PostureIssue) { issues = append(issues, i) }
 	age, haveAge := ageDays(now, d.LastCheckIn)
@@ -1635,6 +1678,7 @@ func Compute(records []core.SourceRecord, in Input) (*core.PostureSnapshot, erro
 	}
 	snap.KBReportingDevices = count(func(d *core.FleetDevice) bool { return d.ReportedKBs != nil })
 	snap.Vulnerabilities = aggregateVulnerabilities(devices)
+	snap.Recommendations = recommend(devices)
 	return snap, nil
 }
 
@@ -1692,6 +1736,10 @@ func aggregateVulnerabilities(devices []core.FleetDevice) core.VulnAggregate {
 			if v.KEV {
 				e.KEV = true
 			}
+			if v.EPSS != nil && (e.EPSS == nil || *v.EPSS > *e.EPSS) {
+				x := *v.EPSS
+				e.EPSS = &x
+			}
 			if v.Score != nil && (e.Score == nil || *v.Score > *e.Score) {
 				sc := *v.Score
 				e.Score = &sc
@@ -1708,6 +1756,8 @@ func aggregateVulnerabilities(devices []core.FleetDevice) core.VulnAggregate {
 		c.Products = e.products[:min(6, len(e.products))]
 		c.Remediation = e.remediation[:min(3, len(e.remediation))]
 		c.KBs, c.Sources = e.kbs, e.sources
+		c.Risk = core.VulnRisk(c.Severity, c.Score, c.EPSS, c.KEV, c.Exploit)
+		c.Priority = core.VulnPriority(c.Risk)
 		list = append(list, c)
 	}
 	exploited := func(c core.CVESummary) int {
@@ -1724,6 +1774,9 @@ func aggregateVulnerabilities(devices []core.FleetDevice) core.VulnAggregate {
 	}
 	sort.SliceStable(list, func(i, j int) bool {
 		a, b := list[i], list[j]
+		if a.Risk != b.Risk {
+			return a.Risk > b.Risk
+		}
 		if exploited(a) != exploited(b) {
 			return exploited(a) > exploited(b)
 		}

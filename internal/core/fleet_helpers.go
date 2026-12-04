@@ -1,6 +1,7 @@
 package core
 
 import (
+	"math"
 	"strconv"
 	"strings"
 )
@@ -245,4 +246,65 @@ func MacReleaseIndex(major int) int {
 		return 15 + (major - 25)
 	}
 	return major
+}
+
+// VulnRisk scores one CVE from 0 to 100: severity (CVSS x 7, or the
+// severity band), plus exploit likelihood (40 x sqrt(EPSS)), plus 10 when a
+// public exploit exists; actively exploited CVEs (CISA KEV or "Actively
+// used") score at least 85.
+func VulnRisk(severity string, score, epss *float64, kev bool, exploit string) int {
+	var r float64
+	if score != nil && *score > 0 {
+		r = *score * 7
+	} else {
+		switch severity {
+		case SeverityCritical:
+			r = 63
+		case SeverityHigh:
+			r = 52
+		case SeverityMedium:
+			r = 35
+		case SeverityLow:
+			r = 14
+		default:
+			r = 4
+		}
+	}
+	if epss != nil && *epss > 0 {
+		r += 40 * math.Sqrt(*epss)
+	}
+	switch exploit {
+	case "Available", "Easily accessible":
+		r += 10
+	}
+	if kev || exploit == "Actively used" {
+		r = math.Max(r+25, 85)
+	}
+	return int(math.Min(100, math.Round(r)))
+}
+
+// VulnPriority is the band of a VulnRisk score.
+func VulnPriority(risk int) string {
+	switch {
+	case risk >= 80:
+		return PriorityFixNow
+	case risk >= 60:
+		return PriorityThisWeek
+	case risk >= 35:
+		return PriorityThisMonth
+	}
+	return PriorityWatch
+}
+
+// PriorityRank orders priorities (fix_now first).
+func PriorityRank(p string) int {
+	switch p {
+	case PriorityFixNow:
+		return 0
+	case PriorityThisWeek:
+		return 1
+	case PriorityThisMonth:
+		return 2
+	}
+	return 3
 }

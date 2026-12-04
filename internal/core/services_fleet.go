@@ -197,6 +197,23 @@ type FeedService interface {
 	KEV(cve string) (KEVEntry, bool)
 }
 
+// IntelService provides third-party app CVEs (NIST NVD, for a curated
+// product catalog) and EPSS exploit probabilities. Methods other than
+// Refresh/Statuses never do I/O.
+type IntelService interface {
+	Refresh(ctx context.Context, force bool) error
+	Due() bool
+	Refreshing() bool
+	Progress() string
+	Statuses(ctx context.Context) ([]FeedStatus, error)
+	Ready() bool
+	// AppVulnerabilities returns the NVD CVEs affecting this installed app
+	// version (nil when the app is not in the catalog).
+	AppVulnerabilities(platform string, app SourceApp) []Vulnerability
+	EPSS(cve string) (EPSSScore, bool)
+	Products() []IntelProduct
+}
+
 // PostureService merges every source into FleetDevices, evaluates the
 // checks, and serves Posture, Explore, Dashboards, Vulnerabilities and
 // Device rules.

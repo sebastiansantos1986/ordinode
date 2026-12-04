@@ -55,6 +55,8 @@
 //	MDM_CVE_FEEDS                  cve_feeds                      true           download Apple SOFA, MSRC and CISA KEV
 //	MDM_CVE_MSRC_MONTHS            cve_msrc_months                12             MSRC monthly documents indexed (1..36)
 //	MDM_CVE_REFRESH_HOURS          cve_refresh_hours              24             feed refresh interval (1..720)
+//	MDM_INTEL_FEEDS                intel_feeds                    true           download NIST NVD app CVEs and FIRST EPSS
+//	MDM_NVD_API_KEY[_FILE]         nvd_api_key[_file]             ""             optional NVD API key (faster sync)
 //	MDM_INTUNE_TENANT_ID           intune_tenant_id               ""             Entra tenant (Intune connector on when tenant, client ID and secret are set)
 //	MDM_INTUNE_CLIENT_ID           intune_client_id               ""
 //	MDM_INTUNE_CLIENT_SECRET[_FILE] intune_client_secret[_file]   ""             secret
@@ -167,6 +169,10 @@ type Config struct {
 	CVEFeeds        bool `json:"cve_feeds"`
 	CVEMSRCMonths   int  `json:"cve_msrc_months"`
 	CVERefreshHours int  `json:"cve_refresh_hours"`
+	// Threat-intel feeds (NVD app CVEs, EPSS).
+	IntelFeeds    bool   `json:"intel_feeds"`
+	NVDAPIKey     string `json:"nvd_api_key"`
+	NVDAPIKeyFile string `json:"nvd_api_key_file"`
 
 	// Microsoft Intune connector (read-only).
 	IntuneTenantID         string `json:"intune_tenant_id"`
@@ -225,6 +231,7 @@ func Defaults() Config {
 		CVEFeeds:                   true,
 		CVEMSRCMonths:              12,
 		CVERefreshHours:            24,
+		IntelFeeds:                 true,
 		IntuneIncludeApps:          true,
 		IntuneAppConcurrency:       4,
 		JamfPageSize:               200,
@@ -351,6 +358,9 @@ var envVars = []envVar{
 	{"MDM_CVE_FEEDS", boolean("MDM_CVE_FEEDS", func(c *Config) *bool { return &c.CVEFeeds })},
 	{"MDM_CVE_MSRC_MONTHS", integer("MDM_CVE_MSRC_MONTHS", func(c *Config) *int { return &c.CVEMSRCMonths })},
 	{"MDM_CVE_REFRESH_HOURS", integer("MDM_CVE_REFRESH_HOURS", func(c *Config) *int { return &c.CVERefreshHours })},
+	{"MDM_INTEL_FEEDS", boolean("MDM_INTEL_FEEDS", func(c *Config) *bool { return &c.IntelFeeds })},
+	{"MDM_NVD_API_KEY", str(func(c *Config) *string { return &c.NVDAPIKey })},
+	{"MDM_NVD_API_KEY_FILE", str(func(c *Config) *string { return &c.NVDAPIKeyFile })},
 	{"MDM_INTUNE_TENANT_ID", str(func(c *Config) *string { return &c.IntuneTenantID })},
 	{"MDM_INTUNE_CLIENT_ID", str(func(c *Config) *string { return &c.IntuneClientID })},
 	{"MDM_INTUNE_CLIENT_SECRET", str(func(c *Config) *string { return &c.IntuneClientSecret })},
