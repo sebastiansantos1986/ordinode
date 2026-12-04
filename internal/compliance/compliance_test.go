@@ -172,3 +172,92 @@ func TestScript(t *testing.T) {
 		}
 	}
 }
+
+type fakeDeployer struct {
+	calls  []string
+	scoped map[string]string
+	failEA bool
+}
+
+func (f *fakeDeployer) ComputerGroups(context.Context) ([]core.JamfGroup, error) {
+	return []core.JamfGroup{{ID: "7", Name: "Test Macs", Smart: true}}, nil
+}
+func (f *fakeDeployer) UpsertScript(_ context.Context, name, contents, _ string) (string, bool, error) {
+	f.calls = append(f.calls, "script")
+	if !strings.Contains(contents, "check os_gatekeeper_enable") {
+		return "", false, errors.New("bad script")
+	}
+	return "11", true, nil
+}
+func (f *fakeDeployer) UpsertExtensionAttribute(context.Context, string, string, string) (string, bool, error) {
+	f.calls = append(f.calls, "ea")
+	if f.failEA {
+		return "", false, errors.New("Jamf refused")
+	}
+	return "12", false, nil
+}
+func (f *fakeDeployer) UpsertProfile(_ context.Context, name, _ string, data []byte, group string) (string, bool, error) {
+	f.calls = append(f.calls, "profile")
+	var m map[string]any
+	if err := plist.Unmarshal(data, &m); err != nil {
+		return "", false, err
+	}
+	f.scoped[name] = group
+	return "20", true, nil
+}
+func (f *fakeDeployer) UpsertPolicy(_ context.Context, _, scriptID, group string) (string, bool, error) {
+	f.calls = append(f.calls, "policy:"+scriptID+":"+group)
+	return "30", true, nil
+}
+func (f *fakeDeployer) ConsoleURL() string { return "https://jamf.example" }
+
+type recAudit struct{ events []core.AuditEvent }
+
+func (a *recAudit) Record(_ context.Context, e core.AuditEvent) error {
+	a.events = append(a.events, e)
+	return nil
+}
+func (a *recAudit) List(context.Context, core.AuditFilter) ([]core.AuditEvent, error) {
+	return nil, nil
+}
+
+func TestSetupJamf(t *testing.T) {
+	ctx := context.Background()
+	off, _ := New(Config{})
+	if _, err := off.SetupJamf(ctx, core.ComplianceSetupRequest{}); !errors.Is(err, core.ErrNotImplemented) {
+		t.Fatal("setup without a deployer must be off")
+	}
+	f := &fakeDeployer{scoped: map[string]string{}}
+	au := &recAudit{}
+	s, _ := New(Config{Deployer: f, Audit: au})
+	if _, err := s.SetupJamf(ctx, core.ComplianceSetupRequest{Baseline: "cis_lvl1", MacOS: "26", Check: true}); !errors.Is(err, core.ErrInvalid) {
+		t.Fatal("the check needs a group")
+	}
+	res, err := s.SetupJamf(ctx, core.ComplianceSetupRequest{Baseline: "cis_lvl1", MacOS: "26", GroupID: "7", Check: true, Profiles: true})
+	if err != nil || res.Failed != 0 {
+		t.Fatal(err, res)
+	}
+	if f.calls[0] != "script" || f.calls[1] != "ea" || f.calls[2] != "policy:11:7" || len(res.Items) < 8 {
+		t.Fatalf("calls %v", f.calls)
+	}
+	for name, g := range f.scoped {
+		if g != "" {
+			t.Fatalf("profile %q scoped to %q; profiles are unscoped unless asked", name, g)
+		}
+	}
+	if res.Items[0].URL != "https://jamf.example/view/settings/computer-management/scripts/11" || res.Items[1].Action != "updated" {
+		t.Fatalf("items %+v", res.Items[:2])
+	}
+	if len(au.events) != 1 || au.events[0].Action != "compliance.jamf_setup" {
+		t.Fatalf("audit %+v", au.events)
+	}
+	// Scoped profiles for one rule; a failure is reported, the rest continues.
+	f.calls, f.failEA = nil, true
+	res, err = s.SetupJamf(ctx, core.ComplianceSetupRequest{Baseline: "cis_lvl1", MacOS: "26", GroupID: "7", Check: true, Profiles: true, ScopeProfiles: true, Rules: []string{"os_gatekeeper_enable"}})
+	if err != nil || res.Failed != 1 || res.Items[1].Action != "failed" || res.Items[2].Kind != "policy" || res.Items[2].Action == "failed" {
+		t.Fatalf("%v %+v", err, res)
+	}
+	if g := f.scoped["Ordinode · CIS Benchmark Level 1 · macOS 26 · com.apple.systempolicy.control"]; g != "7" {
+		t.Fatalf("scoped %v", f.scoped)
+	}
+}

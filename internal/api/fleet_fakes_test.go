@@ -349,3 +349,22 @@ func (fakePlanDeploy) StopRing(context.Context, string, int) (*core.RingDeployme
 func (fakePlanDeploy) RingDeployStatus(context.Context, string, int) (map[string]any, error) {
 	return map[string]any{}, nil
 }
+
+type fakeComplianceDeployer struct{}
+
+func (fakeComplianceDeployer) ComputerGroups(context.Context) ([]core.JamfGroup, error) {
+	return nil, nil
+}
+func (fakeComplianceDeployer) UpsertScript(context.Context, string, string, string) (string, bool, error) {
+	return "1", true, nil
+}
+func (fakeComplianceDeployer) UpsertExtensionAttribute(context.Context, string, string, string) (string, bool, error) {
+	return "2", true, nil
+}
+func (fakeComplianceDeployer) UpsertProfile(context.Context, string, string, []byte, string) (string, bool, error) {
+	return "3", true, nil
+}
+func (fakeComplianceDeployer) UpsertPolicy(context.Context, string, string, string) (string, bool, error) {
+	return "4", true, nil
+}
+func (fakeComplianceDeployer) ConsoleURL() string { return "https://jamf.example" }

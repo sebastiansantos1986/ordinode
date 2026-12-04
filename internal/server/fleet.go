@@ -276,7 +276,15 @@ func newFleet(ctx context.Context, d fleetDeps) (*fleet, error) {
 
 	// Compliance baselines (embedded catalog; device data from posture).
 	if f.posture != nil {
-		csvc, cerr := compliance.New(compliance.Config{Posture: f.posture, Organization: cfg.OrgName})
+		ccfg := compliance.Config{Posture: f.posture, Organization: cfg.OrgName, Audit: d.svcs.Audit}
+		if cfg.JamfDeploy {
+			for _, c := range conns {
+				if jc, ok := c.(*jamf.Connector); ok {
+					ccfg.Deployer = jc
+				}
+			}
+		}
+		csvc, cerr := compliance.New(ccfg)
 		if cerr != nil {
 			return nil, fmt.Errorf("compliance: %w", cerr)
 		}

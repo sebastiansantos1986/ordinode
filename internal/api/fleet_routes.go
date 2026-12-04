@@ -40,6 +40,8 @@ var FleetRoutes = []FleetRoute{
 	{"GET", "compliance/report", "Compliance", "?baseline=&macos=", "ComplianceReport", false},
 	{"GET", "compliance/profiles.zip", "Compliance", "?baseline=&macos=&rules=", "application/zip of .mobileconfig", false},
 	{"GET", "compliance/script", "Compliance", "?baseline=&macos=&kind=check|ea", "text/x-shellscript", false},
+	{"GET", "compliance/jamf/groups", "Compliance", "(admin)", "{items: JamfGroup[]}; 501 unless MDM_JAMF_DEPLOY", true},
+	{"POST", "compliance/jamf/setup", "Compliance", "ComplianceSetupRequest (admin)", "ComplianceSetupResult", true},
 	{"GET", "posture/apps", "Posture", "?name=&app=&version=&platform=&show=&sort=&offset=&limit=", "AppInventoryResult", false},
 	{"GET", "posture/apps.csv", "Posture", "?name=&app=&version=&platform=&show=&tz=", "text/csv", false},
 	{"GET", "posture/app-paths.csv", "Posture", "?app=|rule=&platform=&show=&tz=", "text/csv", false},

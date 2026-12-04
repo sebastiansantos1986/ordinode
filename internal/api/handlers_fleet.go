@@ -41,6 +41,8 @@ func (a *API) fleetRoutes() {
 	a.handle(p+"compliance/report", route{get: a.complianceReport})
 	a.handle(p+"compliance/profiles.zip", route{get: a.complianceProfiles})
 	a.handle(p+"compliance/script", route{get: a.complianceScript})
+	a.handle(p+"compliance/jamf/groups", route{get: a.adminOnly(a.complianceJamfGroups)})
+	a.handle(p+"compliance/jamf/setup", route{post: a.adminOnly(a.complianceJamfSetup)})
 	a.handle(p+"posture/apps.csv", route{get: a.postureAppInventoryCSV})
 	a.handle(p+"posture/devices/{id}", route{get: a.postureDevice})
 	a.handle(p+"posture/vulnerabilities", route{get: a.postureVulnerabilities})
@@ -1827,4 +1829,35 @@ func firstNonEmptyStr(v ...string) string {
 		}
 	}
 	return ""
+}
+
+func (a *API) complianceJamfGroups(w http.ResponseWriter, r *http.Request) {
+	s := a.cfg.Services.Compliance
+	if !a.available(w, r, s) {
+		return
+	}
+	g, err := s.JamfGroups(r.Context())
+	if err != nil {
+		a.fail(w, r, err)
+		return
+	}
+	a.writeJSON(w, http.StatusOK, map[string]any{"items": g})
+}
+
+func (a *API) complianceJamfSetup(w http.ResponseWriter, r *http.Request) {
+	s := a.cfg.Services.Compliance
+	if !a.available(w, r, s) {
+		return
+	}
+	var req core.ComplianceSetupRequest
+	if err := decodeJSON(w, r, &req, false); err != nil {
+		a.fail(w, r, err)
+		return
+	}
+	res, err := s.SetupJamf(r.Context(), req)
+	if err != nil {
+		a.fail(w, r, err)
+		return
+	}
+	a.writeJSON(w, http.StatusOK, res)
 }

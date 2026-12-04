@@ -1184,6 +1184,64 @@
       h('div', { class: 'cell-sub', text: nf(r.pass) + ' pass' + (r.unknown ? ' · ' + nf(r.unknown) + ' no result' : '') + (r.source === 'inventory' ? ' · from Jamf inventory' : '') }));
   }
 
+  // jamfSetupPanel: one-click compliance setup in Jamf (admin only).
+  function jamfSetupPanel(slot, rep, baseline, macos, title, selected) {
+    clear(slot);
+    var err = h('p', { class: 'form-error', role: 'alert' });
+    var groupSel = select([['', 'Loading Jamf groups…']], '', { 'aria-label': 'Jamf computer group' });
+    groupSel.disabled = true;
+    get('/compliance/jamf/groups').then(function (r) {
+      var gs = items(r);
+      clear(groupSel);
+      groupSel.append(h('option', { value: '', text: 'Choose a computer group…' }));
+      gs.forEach(function (g) { groupSel.append(h('option', { value: g.id, text: g.name + (g.smart ? ' (smart)' : ' (static)') })); });
+      groupSel.disabled = false;
+    }, function (e) { err.textContent = errMsg(e); });
+    var ids = Object.keys(selected).filter(function (k) { return selected[k]; });
+    var chkCheck = h('input', { type: 'checkbox', id: 'js-check' }); chkCheck.checked = true;
+    var chkProf = h('input', { type: 'checkbox', id: 'js-prof' });
+    var scopeNo = h('input', { type: 'radio', name: 'js-scope', id: 'js-scope-no', value: 'no' }); scopeNo.checked = true;
+    var scopeYes = h('input', { type: 'radio', name: 'js-scope', id: 'js-scope-yes', value: 'yes' });
+    var confirmBox = h('input', { type: 'checkbox', id: 'js-ok' });
+    var resultEl = h('div');
+    var go = button('Set up in Jamf', null, 'btn-primary', { 'data-write': true });
+    var nProfiles = ids.length ? 'the profiles of the ' + plural(ids.length, 'selected rule') : 'all ' + plural(rep.profiles, 'profile');
+    go.addEventListener('click', O.busy(go, function () {
+      err.textContent = '';
+      if (!chkCheck.checked && !chkProf.checked) { err.textContent = 'Choose the compliance check, the profiles, or both.'; return null; }
+      if ((chkCheck.checked || scopeYes.checked && chkProf.checked) && !groupSel.value) { err.textContent = 'Choose the Jamf computer group.'; return null; }
+      if (!confirmBox.checked) { err.textContent = 'Tick the confirmation box first.'; return null; }
+      var body = { baseline: baseline, macos: macos, group_id: groupSel.value, check: chkCheck.checked, profiles: chkProf.checked, scope_profiles: chkProf.checked && scopeYes.checked };
+      if (ids.length) body.rules = ids;
+      return api('POST', '/compliance/jamf/setup', body).then(function (res) {
+        clear(resultEl);
+        var its = res.items || [];
+        var kinds = { script: 'Script', extension_attribute: 'Extension attribute', policy: 'Policy', profile: 'Profile' };
+        resultEl.append(h('p', null, res.failed ? statusText(plural(res.failed, 'item') + ' failed', 'red') : statusText('Done', 'green'),
+          ' ' + plural(its.filter(function (i) { return i.action === 'created'; }).length, 'object') + ' created, ' +
+          its.filter(function (i) { return i.action === 'updated'; }).length + ' updated in Jamf.'),
+          table('tbl-min-560', 'Jamf setup result', ['What', 'Name', 'Result'], its.map(function (i) {
+            return h('tr', null, h('td', { text: kinds[i.kind] || i.kind }),
+              h('td', { class: 'wrap' }, i.url ? h('a', { href: i.url, target: '_blank', rel: 'noopener', text: i.name || '—' }) : (i.name || '—')),
+              h('td', null, i.action === 'failed' ? h('span', null, statusText('Failed', 'red'), h('div', { class: 'cell-sub', text: i.error })) : statusText(i.action === 'created' ? 'Created' : 'Updated', 'green')));
+          }), ''),
+          chkCheck.checked ? h('p', { class: 'card-note', text: 'The Macs in the group run the check at their next check-in (once a day). Results appear here after the next Jamf sync.' }) : null);
+        toast(res.failed ? 'Jamf setup finished with errors' : 'Set up in Jamf');
+      }, function (e) { err.textContent = errMsg(e); });
+    }));
+    slot.append(h('div', { class: 'card deploy-card' },
+      h('div', { class: 'card-head' }, h('h3', { text: 'Set up ' + title + ' (macOS ' + macos + ') in Jamf' }), button('Close', function () { clear(slot); }, 'btn-small')),
+      field('Jamf computer group', groupSel, 'Use a small test group first. The check policy runs on it; the profiles can be scoped to it too.'),
+      h('label', { class: 'check', for: 'js-check' }, chkCheck, h('span', null, h('b', { text: 'Compliance check. ' }), 'Script, "' + (rep.ea_name || 'Ordinode Compliance') + '" extension attribute, and a policy that runs it daily on the group. Read-only: it changes nothing on the Macs.')),
+      h('label', { class: 'check', for: 'js-prof' }, chkProf, h('span', null, h('b', { text: 'Configuration profiles. ' }), 'Upload ' + nProfiles + '. These change settings on the Macs (for example password rules, screen lock, sharing).')),
+      h('div', { class: 'radio-row' },
+        h('label', { class: 'check', for: 'js-scope-no' }, scopeNo, ' Upload unscoped: I scope them in Jamf when ready (safest)'),
+        h('label', { class: 'check', for: 'js-scope-yes' }, scopeYes, ' Scope them to the group now')),
+      h('label', { class: 'check', for: 'js-ok' }, confirmBox, ' I understand Ordinode creates or updates these objects in Jamf Pro (found by name, never duplicated).'),
+      err, h('div', { class: 'form-actions' }, go), resultEl));
+    slot.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }
+
   function viewCompliance(ctx) {
     var q = ctx.query;
     var baseline = q.get('baseline') || 'cis_lvl1';
@@ -1219,13 +1277,19 @@
 
       var rules = rep.rules || [];
       var tiles = h('div', { class: 'stats' },
-        O.statTile('Compliance score', rep.score != null ? rep.score + '%' : '—', rep.score != null ? 'passing checks on macOS ' + macos + ' Macs' : 'no results yet', null),
+        O.statTile(rep.partial && rep.score != null ? 'Partial score' : 'Compliance score', rep.score != null ? rep.score + '%' : '—',
+          rep.score == null ? 'no results yet' : rep.partial ? 'only FileVault, Gatekeeper, SIP and firewall (from Jamf) until the check runs' : 'passing checks on macOS ' + macos + ' Macs', null),
         O.statTile('Rules failing', nf(rep.rules_failing), 'of ' + nf(rules.filter(function (r) { return r.scored; }).length) + ' scored rules', null),
         O.statTile('Macs with full results', nf(rep.script_macs) + ' / ' + nf(rep.macs), 'running the Ordinode check', null),
         O.statTile('Profiles to deploy', nf(rep.profiles), 'enforce ' + nf(rules.filter(function (r) { return r.enforcement === 'profile'; }).length) + ' rules', null));
 
+      var jamfSlot = h('div');
       var setup = h('section', { class: 'card setup-card', 'aria-labelledby': 'cmp-setup' },
-        h('h2', { id: 'cmp-setup', text: rep.script_macs ? 'Deploy and keep checking' : 'Get full results in 3 steps' }),
+        rep.jamf_setup ? h('div', { class: 'card-head' }, h('h2', { id: 'cmp-setup', text: rep.script_macs ? 'Keep Jamf up to date' : 'Get full results' }),
+          button('Set up in Jamf', function () { jamfSetupPanel(jamfSlot, rep, baseline, macos, title, selected); }, 'btn-primary', { 'data-write': true })) : null,
+        rep.jamf_setup ? h('p', { class: 'small', text: 'Ordinode creates the check script, the "' + (rep.ea_name || 'Ordinode Compliance') + '" extension attribute, a daily policy and (if you choose) the profiles in Jamf for you. Or do it by hand:' }) : null,
+        jamfSlot,
+        h(rep.jamf_setup ? 'h3' : 'h2', { id: rep.jamf_setup ? null : 'cmp-setup', text: rep.jamf_setup ? 'By hand' : (rep.script_macs ? 'Deploy and keep checking' : 'Get full results in 3 steps') }),
         h('ol', { class: 'steps' },
           h('li', null, h('b', { text: 'Enforce the settings. ' }), 'Download the configuration profiles and upload them to Jamf Pro (Computers › Configuration Profiles › Upload). Scope them to a test group first.',
             h('div', { class: 'form-actions' }, dl('Download ' + plural(rep.profiles, 'profile') + ' (.zip)', '/compliance/profiles.zip', base, 'profiles.zip', 'btn-small btn-primary'), selBtn)),

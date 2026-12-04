@@ -38,7 +38,7 @@ func withFleet(h *harness) *fleetFakes {
 		return &core.Device{ID: id}, nil
 	}
 	s.PlanDeploy = fakePlanDeploy{}
-	if c, err := compliance.New(compliance.Config{}); err == nil {
+	if c, err := compliance.New(compliance.Config{Deployer: fakeComplianceDeployer{}}); err == nil {
 		s.Compliance = c
 	}
 	h.api.cfg.AgentLinks = &fakeLinks{links: []PendingAgentLink{{AgentID: "x1", DeviceID: "ph", CandidateDeviceID: "cand"}}}
@@ -72,6 +72,8 @@ func routeBody(r FleetRoute) any {
 		return `{"items":[]}`
 	case "agents/{id}/link":
 		return `{"device_id":"d1"}`
+	case "compliance/jamf/setup":
+		return `{"baseline":"cis_lvl1","macos":"26","group_id":"7","check":true}`
 	}
 	return "{}"
 }

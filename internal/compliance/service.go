@@ -17,6 +17,9 @@ type Config struct {
 	Posture      core.PostureService // device data (nil: catalog only)
 	Organization string              // PayloadOrganization ("" -> "Ordinode")
 	Clock        core.Clock
+	// Deployer creates the objects in Jamf Pro (nil: setup unavailable).
+	Deployer core.ComplianceDeployer
+	Audit    core.AuditService
 }
 
 // Service implements core.ComplianceService.
@@ -174,7 +177,7 @@ func (s *Service) Report(ctx context.Context, baseline, macos string) (*core.Com
 		return nil, err
 	}
 	rep := &core.ComplianceReport{GeneratedAt: generated, MacOS: macos, MacsByVersion: map[string]int{}, Rules: []core.ComplianceRule{},
-		Devices: []core.ComplianceDevice{}, Source: d.Source, EAName: EAName}
+		Devices: []core.ComplianceDevice{}, Source: d.Source, EAName: EAName, JamfSetup: s.cfg.Deployer != nil}
 	for _, v := range Versions {
 		rep.MacsByVersion[v] = byVer[v]
 	}
@@ -280,6 +283,7 @@ func (s *Service) Report(ctx context.Context, baseline, macos string) (*core.Com
 		fail += cd.Fail
 		rep.Devices = append(rep.Devices, cd)
 	}
+	rep.Partial = rep.ScriptMacs == 0
 	if pass+fail > 0 {
 		sc := math.Round(float64(pass)/float64(pass+fail)*1000) / 10
 		rep.Score = &sc

@@ -6123,6 +6123,89 @@
           }
         }
       }
+    },
+    "/compliance/jamf/groups": {
+      "get": {
+        "operationId": "complianceJamfGroups",
+        "summary": "Jamf computer groups (for scoping)",
+        "tags": [
+          "Compliance"
+        ],
+        "description": "Admin only. 501 unless MDM_JAMF_DEPLOY=true and Jamf is configured.",
+        "responses": {
+          "200": {
+            "description": "groups",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/compliance/jamf/setup": {
+      "post": {
+        "operationId": "complianceJamfSetup",
+        "summary": "Create the compliance profiles, check script, extension attribute and policy in Jamf",
+        "tags": [
+          "Compliance"
+        ],
+        "description": "Admin only. Objects are found by name and updated, never duplicated. Profiles are uploaded unscoped unless scope_profiles is true.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "baseline": {
+                    "type": "string"
+                  },
+                  "macos": {
+                    "type": "string"
+                  },
+                  "group_id": {
+                    "type": "string"
+                  },
+                  "scope_profiles": {
+                    "type": "boolean"
+                  },
+                  "profiles": {
+                    "type": "boolean"
+                  },
+                  "check": {
+                    "type": "boolean"
+                  },
+                  "rules": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "result",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          }
+        }
+      }
     }
   },
   "components": {

@@ -69,85 +69,29 @@ func (s *Service) Profiles(baseline, macos string, only []string) ([]byte, strin
 	if err != nil {
 		return nil, "", err
 	}
-	want := map[string]bool{}
-	for _, id := range only {
-		if id = strings.TrimSpace(id); id != "" {
-			want[id] = true
-		}
+	groups, err := profileGroups(rs, baseline, macos, only)
+	if err != nil {
+		return nil, "", err
 	}
-	groups := map[string]*payloadGroup{}
-	for _, r := range rs {
-		v := r.Versions[macos]
-		if !r.scored() || len(v.Mobileconfig) == 0 || (len(want) > 0 && !want[r.ID]) {
-			continue
-		}
-		odv := odvValue(r, baseline)
-		for _, p := range v.Mobileconfig {
-			for _, content := range p.PayloadContent {
-				if p.PayloadType == "com.apple.ManagedClient.preferences" {
-					for domain, prefs := range content {
-						key := "mcx:" + domain
-						g := groups[key]
-						if g == nil {
-							g = &payloadGroup{key: key, ptype: p.PayloadType, domain: domain, keys: map[string]any{}}
-							groups[key] = g
-						}
-						if m, ok := substituteValue(prefs, odv).(map[string]any); ok {
-							for k, val := range m {
-								g.keys[k] = val
-							}
-						}
-						g.ruleIDs = appendOnce(g.ruleIDs, r.ID)
-					}
-					continue
-				}
-				g := groups[p.PayloadType]
-				if g == nil {
-					g = &payloadGroup{key: p.PayloadType, ptype: p.PayloadType, keys: map[string]any{}}
-					groups[p.PayloadType] = g
-				}
-				for k, val := range content {
-					g.keys[k] = substituteValue(val, odv)
-				}
-				g.ruleIDs = appendOnce(g.ruleIDs, r.ID)
-			}
-		}
+	files, err := s.buildProfiles(d, baseline, macos, groups)
+	if err != nil {
+		return nil, "", err
 	}
-	if len(groups) == 0 {
-		return nil, "", invalidf("no configuration profile settings in this selection")
-	}
-	keys := make([]string, 0, len(groups))
-	for k := range groups {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
 	var buf bytes.Buffer
 	zw := zip.NewWriter(&buf)
-	title := baselineTitle(d, baseline)
-	stamp := s.now().UTC()
 	readme := &strings.Builder{}
 	fmt.Fprintf(readme, "Ordinode compliance profiles: %s, macOS %s\nGenerated %s from the macOS Security Compliance Project (%s).\n\n",
-		title, macos, stamp.Format(time.RFC3339), d.Source)
+		baselineTitle(d, baseline), macos, s.now().UTC().Format(time.RFC3339), d.Source)
 	fmt.Fprintf(readme, "Upload each .mobileconfig to Jamf Pro (Computers > Configuration Profiles > Upload) and scope it to a test group first.\nUnsigned: Jamf signs profiles when it deploys them.\n\n")
-	for _, k := range keys {
-		g := groups[k]
-		name := g.ptype
-		if g.domain != "" {
-			name = g.domain
-		}
-		data, err := s.mobileconfig(baseline, macos, title, name, g)
+	for _, f := range files {
+		w, err := zw.Create(f.file)
 		if err != nil {
 			return nil, "", err
 		}
-		fname := fmt.Sprintf("ordinode-%s-macos%s-%s.mobileconfig", baseline, macos, strings.NewReplacer("/", "_", " ", "_").Replace(name))
-		w, err := zw.Create(fname)
-		if err != nil {
+		if _, err := w.Write(f.data); err != nil {
 			return nil, "", err
 		}
-		if _, err := w.Write(data); err != nil {
-			return nil, "", err
-		}
-		fmt.Fprintf(readme, "%s\n  rules: %s\n", fname, strings.Join(g.ruleIDs, ", "))
+		fmt.Fprintf(readme, "%s\n  rules: %s\n", f.file, strings.Join(f.ruleIDs, ", "))
 	}
 	w, _ := zw.Create("README.txt")
 	w.Write([]byte(readme.String()))
@@ -303,4 +247,92 @@ fi
 r() { /usr/bin/defaults read "$p" "$1" 2>/dev/null }
 echo "<result>ordinode-compliance v1 baseline=$(r baseline) macos=$(r macos) checked_at=$(r checked_at) checked=$(r checked) failed=$(r failed)</result>"
 `, EAName, resultPlist)
+}
+
+// profileGroups merges the profile payloads of a baseline's rules by
+// payload type (Managed Client preferences: by domain).
+func profileGroups(rs []*rule, baseline, macos string, only []string) (map[string]*payloadGroup, error) {
+	want := map[string]bool{}
+	for _, id := range only {
+		if id = strings.TrimSpace(id); id != "" {
+			want[id] = true
+		}
+	}
+	groups := map[string]*payloadGroup{}
+	for _, r := range rs {
+		v := r.Versions[macos]
+		if !r.scored() || len(v.Mobileconfig) == 0 || (len(want) > 0 && !want[r.ID]) {
+			continue
+		}
+		odv := odvValue(r, baseline)
+		for _, p := range v.Mobileconfig {
+			for _, content := range p.PayloadContent {
+				if p.PayloadType == "com.apple.ManagedClient.preferences" {
+					for domain, prefs := range content {
+						key := "mcx:" + domain
+						g := groups[key]
+						if g == nil {
+							g = &payloadGroup{key: key, ptype: p.PayloadType, domain: domain, keys: map[string]any{}}
+							groups[key] = g
+						}
+						if m, ok := substituteValue(prefs, odv).(map[string]any); ok {
+							for k, val := range m {
+								g.keys[k] = val
+							}
+						}
+						g.ruleIDs = appendOnce(g.ruleIDs, r.ID)
+					}
+					continue
+				}
+				g := groups[p.PayloadType]
+				if g == nil {
+					g = &payloadGroup{key: p.PayloadType, ptype: p.PayloadType, keys: map[string]any{}}
+					groups[p.PayloadType] = g
+				}
+				for k, val := range content {
+					g.keys[k] = substituteValue(val, odv)
+				}
+				g.ruleIDs = appendOnce(g.ruleIDs, r.ID)
+			}
+		}
+	}
+	if len(groups) == 0 {
+		return nil, invalidf("no configuration profile settings in this selection")
+	}
+	return groups, nil
+}
+
+type profileFile struct {
+	name    string // display name in Jamf
+	file    string
+	data    []byte
+	ruleIDs []string
+}
+
+func (s *Service) buildProfiles(d *catalogDoc, baseline, macos string, groups map[string]*payloadGroup) ([]profileFile, error) {
+	keys := make([]string, 0, len(groups))
+	for k := range groups {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	title := baselineTitle(d, baseline)
+	out := make([]profileFile, 0, len(keys))
+	for _, k := range keys {
+		g := groups[k]
+		name := g.ptype
+		if g.domain != "" {
+			name = g.domain
+		}
+		data, err := s.mobileconfig(baseline, macos, title, name, g)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, profileFile{
+			name:    fmt.Sprintf("Ordinode · %s · macOS %s · %s", title, macos, name),
+			file:    fmt.Sprintf("ordinode-%s-macos%s-%s.mobileconfig", baseline, macos, strings.NewReplacer("/", "_", " ", "_").Replace(name)),
+			data:    data,
+			ruleIDs: g.ruleIDs,
+		})
+	}
+	return out, nil
 }

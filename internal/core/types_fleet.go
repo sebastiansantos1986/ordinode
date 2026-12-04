@@ -1564,6 +1564,10 @@ type ComplianceReport struct {
 	Devices       []ComplianceDevice `json:"devices"`
 	Source        string             `json:"source"` // attribution
 	EAName        string             `json:"ea_name"`
+	// Partial: no Mac has check script results yet (score from Jamf
+	// inventory only); JamfSetup: one-click setup is available.
+	Partial   bool `json:"partial"`
+	JamfSetup bool `json:"jamf_setup"`
 }
 
 // ComplianceService serves the macOS compliance baselines.
@@ -1576,4 +1580,56 @@ type ComplianceService interface {
 	// Script returns the compliance check script (kind "check") or the
 	// Jamf extension attribute that reports its results (kind "ea").
 	Script(baseline, macos, kind string) (text, filename string, err error)
+	// JamfGroups / SetupJamf create the objects in Jamf Pro (admin only;
+	// ErrNotImplemented when no deployer is configured).
+	JamfGroups(ctx context.Context) ([]JamfGroup, error)
+	SetupJamf(ctx context.Context, req ComplianceSetupRequest) (*ComplianceSetupResult, error)
+}
+
+// JamfGroup is one Jamf Pro computer group.
+type JamfGroup struct {
+	ID    string `json:"id"`
+	Name  string `json:"name"`
+	Smart bool   `json:"smart"`
+}
+
+// ComplianceDeployer creates the compliance objects in a management tool
+// (Jamf Pro). Every Upsert finds the object by name and updates it, or
+// creates it; created reports which.
+type ComplianceDeployer interface {
+	ComputerGroups(ctx context.Context) ([]JamfGroup, error)
+	UpsertScript(ctx context.Context, name, contents, notes string) (id string, created bool, err error)
+	UpsertExtensionAttribute(ctx context.Context, name, description, script string) (id string, created bool, err error)
+	UpsertProfile(ctx context.Context, name, description string, mobileconfig []byte, groupID string) (id string, created bool, err error)
+	UpsertPolicy(ctx context.Context, name, scriptID, groupID string) (id string, created bool, err error)
+	ConsoleURL() string
+}
+
+// ComplianceSetupRequest is POST /compliance/jamf/setup.
+type ComplianceSetupRequest struct {
+	Baseline string `json:"baseline"`
+	MacOS    string `json:"macos"`
+	// GroupID scopes the check policy (required) and, with ScopeProfiles,
+	// the profiles; otherwise profiles are uploaded unscoped.
+	GroupID       string   `json:"group_id"`
+	ScopeProfiles bool     `json:"scope_profiles"`
+	Profiles      bool     `json:"profiles"` // upload the profiles
+	Check         bool     `json:"check"`    // script + extension attribute + policy
+	Rules         []string `json:"rules,omitempty"`
+}
+
+// ComplianceSetupItem is one object setup created or updated.
+type ComplianceSetupItem struct {
+	Kind   string `json:"kind"` // script | extension_attribute | policy | profile
+	Name   string `json:"name"`
+	ID     string `json:"id,omitempty"`
+	Action string `json:"action"` // created | updated | failed
+	Error  string `json:"error,omitempty"`
+	URL    string `json:"url,omitempty"`
+}
+
+// ComplianceSetupResult is the result of a setup run.
+type ComplianceSetupResult struct {
+	Items  []ComplianceSetupItem `json:"items"`
+	Failed int                   `json:"failed"`
 }
