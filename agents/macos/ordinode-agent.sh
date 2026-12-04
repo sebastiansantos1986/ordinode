@@ -39,7 +39,7 @@ umask 077
 LOCKED=0
 SCRIPT_PATH="${0:A}"   # $0 is the function name inside functions
 
-AGENT_VERSION="2.1.0"
+AGENT_VERSION="2.1.1"
 ROOT="${ORDINODE_ROOT:-}"                       # tests only: install under a prefix
 DIR="$ROOT/Library/Application Support/Ordinode"
 LOGDIR="$ROOT/Library/Logs/Ordinode"
@@ -411,9 +411,22 @@ checkin() {
 # Splits GET /notifications into records (\x1e) of fields (\x1f):
 # id mode primary_action button url title body later_label
 POPUP_SPLIT_JS='function run(a){var s=$.NSString.stringWithContentsOfFileEncodingError(a[0],4,null).js;var d=JSON.parse(s);var out=[];(d.items||[]).forEach(function(n){var ap=n.appearance||{};var b=n.button||ap.primary_label||"OK";out.push([n.id,n.mode||"",n.primary_action||"ok",b,n.url||"",n.title||"",n.body||"",ap.secondary_label||"Later"].map(function(x){return String(x).replace(/[\x1e\x1f]/g," ")}).join("\x1f"))});return out.join("\x1e")}'
-# Shows one popup (runs as the user): title body primary later seconds ->
-# prints primary | secondary | timeout
-POPUP_SHOW_JS='function run(a){var app=Application.currentApplication();app.includeStandardAdditions=true;app.activate();try{var r=app.displayDialog(a[1],{withTitle:a[0],buttons:[a[3],a[2]],defaultButton:a[2],cancelButton:a[3],withIcon:"caution",givingUpAfter:parseInt(a[4],10)});if(r.gaveUp)return "timeout";return r.buttonReturned==a[2]?"primary":"secondary"}catch(e){return "secondary"}}'
+# Shows one popup (runs as the user, plain AppleScript): title body primary
+# later seconds -> prints primary | secondary | timeout | error:<n> <text>.
+# No cancel button: only a click on a button answers (a cancel button makes
+# macOS report -128 "User canceled" when the dialog is dismissed otherwise).
+POPUP_SHOW_AS=(
+  -e 'on run argv'
+  -e 'try'
+  -e 'set r to display dialog (item 2 of argv) with title (item 1 of argv) buttons {(item 4 of argv), (item 3 of argv)} default button 2 with icon caution giving up after ((item 5 of argv) as integer)'
+  -e 'if gave up of r then return "timeout"'
+  -e 'if button returned of r is (item 3 of argv) then return "primary"'
+  -e 'return "secondary"'
+  -e 'on error msg number n'
+  -e 'return "error:" & n & " " & msg'
+  -e 'end try'
+  -e 'end run'
+)
 
 new_action_id() { uuidgen 2>/dev/null || openssl rand -hex 16; }
 
@@ -422,7 +435,13 @@ new_action_id() { uuidgen 2>/dev/null || openssl rand -hex 16; }
 show_popup() {
   local id="$1" act="$3" button="${4:-OK}" url="$5" title="$6" body="$7" later="${8:-Later}" choice action tmp
   [[ "$button" == "$later" ]] && later="Later"
-  choice="$(as_user "$OSASCRIPT" -l JavaScript -e "$POPUP_SHOW_JS" "$title" "$body" "$button" "$later" "$POPUP_WAIT" 2>>"$LOG")"
+  choice="$(as_user "$OSASCRIPT" "${POPUP_SHOW_AS[@]}" "$title" "$body" "$button" "$later" "$POPUP_WAIT" 2>>"$LOG")"
+  if [[ "$choice" == error:* || -z "$choice" ]]; then
+    # Not answered: leave the popup unanswered in the console (it shows as
+    # "On screen") rather than reporting a choice the user did not make.
+    log "popup $id: could not show it: ${choice:-no output from osascript}"
+    return 0
+  fi
   action=defer
   if [[ "$choice" == primary ]]; then
     case "$act" in
