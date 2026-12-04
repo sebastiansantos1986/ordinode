@@ -3,6 +3,7 @@ package agentapi
 import (
 	"context"
 	"errors"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -16,6 +17,9 @@ const (
 	MaxActionIDLen       = 100
 	NotificationCategory = "ORDINODE_UPDATE"
 )
+
+// iconRefRe matches a resolved popup icon.
+var iconRefRe = regexp.MustCompile(`^(sf:[a-z0-9][a-z0-9.]{0,80}|img:[0-9a-f]{64})$`)
 
 // Settings implements core.NotificationService.
 func (s *Service) Settings(ctx context.Context) (*core.NotificationSettings, error) {
@@ -98,6 +102,17 @@ func (s *Service) CreateNotification(ctx context.Context, req core.CreateNotific
 			n.PrimaryAction = core.PopupActionOK
 		}
 		n.Button = cleanString(req.Button, 40)
+		if iconRefRe.MatchString(req.Icon) {
+			n.Icon = req.Icon
+		}
+		n.Style = core.PopupStyleAlert
+		if req.Style == core.PopupStyleToast {
+			n.Style = core.PopupStyleToast
+			n.Position = "top_right"
+			if slices.Contains(core.PopupPositions, req.Position) {
+				n.Position = req.Position
+			}
+		}
 		if n.PrimaryAction == core.PopupActionURL {
 			n.URL = cleanString(req.URL, 500)
 		}

@@ -231,6 +231,7 @@ func clampDefault(v, lo, hi, def int) int {
 
 var (
 	hexColorRe    = regexp.MustCompile(`^#[0-9A-Fa-f]{6}$`)
+	logoRe        = regexp.MustCompile(`^(sf:[a-z0-9][a-z0-9.]{0,80}|icon:[A-Za-z0-9_-]{1,64})$`)
 	validPosition = map[string]bool{"center": true, "top_right": true, "top_left": true, "bottom_right": true, "bottom_left": true, "top": true, "bottom": true}
 )
 
@@ -299,6 +300,12 @@ func SanitizeNotificationSettings(prev, in core.NotificationSettings) core.Notif
 	}
 	if !hexColorRe.MatchString(out.AccentColor) {
 		out.AccentColor = core.DefaultNotificationSettings().AccentColor
+	}
+	switch l := strings.TrimSpace(in.Logo); {
+	case l == "-":
+		out.Logo = ""
+	case logoRe.MatchString(l):
+		out.Logo = l
 	}
 	out.ShowClose = in.ShowClose
 	out.RequireDeferralReason = in.RequireDeferralReason

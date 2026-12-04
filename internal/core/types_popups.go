@@ -96,6 +96,13 @@ type PopupRule struct {
 	Action   string `json:"action"`
 	Button   string `json:"button,omitempty"` // primary button label
 	URL      string `json:"url,omitempty"`
+	// Icon: "" = the organization's logo (Notification appearance), "sf:<SF
+	// Symbol>" or "icon:<id>" (icon library).
+	Icon string `json:"icon,omitempty"`
+	// Style: "alert" (centered, default) or "toast" (a corner of the
+	// screen, Position: top_right, top_left, bottom_right, bottom_left).
+	Style    string `json:"style,omitempty"`
+	Position string `json:"position,omitempty"`
 	// RepeatHours: 1..720 (default 24).
 	RepeatHours int       `json:"repeat_hours"`
 	CreatedBy   string    `json:"created_by,omitempty"`
@@ -106,6 +113,45 @@ type PopupRule struct {
 	Failing   int        `json:"failing"`  // computers in scope failing the check at the last run
 	Sent      int        `json:"sent"`     // popups queued in total
 	NoAgent   int        `json:"no_agent"` // failing computers without an Ordinode Agent at the last run
+}
+
+// Popup styles.
+const (
+	PopupStyleAlert = "alert"
+	PopupStyleToast = "toast"
+)
+
+// PopupPositions are the corners a toast can use.
+var PopupPositions = []string{"top_right", "top_left", "bottom_right", "bottom_left"}
+
+// Icon library limits.
+const (
+	MaxPopupIcons     = 100
+	MaxPopupIconBytes = 256 << 10
+	MaxPopupIconSide  = 1024
+)
+
+// PopupIcon is an image in the icon library (PNG or JPEG), used for popups
+// and the organization logo. Agents download it by SHA-256 from
+// /agent/download/icons/<sha256> (public, content-addressed).
+type PopupIcon struct {
+	ID          string    `json:"id"`
+	Name        string    `json:"name"`
+	SHA256      string    `json:"sha256"`
+	ContentType string    `json:"content_type"`
+	Size        int       `json:"size"`
+	Width       int       `json:"width"`
+	Height      int       `json:"height"`
+	CreatedBy   string    `json:"created_by,omitempty"`
+	CreatedAt   time.Time `json:"created_at"`
+	URL         string    `json:"url"` // /agent/download/icons/<sha256>
+}
+
+// AddPopupIconRequest is the body of POST /popup-icons (Data: base64 PNG or
+// JPEG, at most MaxPopupIconBytes, at most MaxPopupIconSide pixels a side).
+type AddPopupIconRequest struct {
+	Name string `json:"name"`
+	Data string `json:"data"`
 }
 
 // PopupPreview is who a rule would reach now.
@@ -142,4 +188,11 @@ type PopupService interface {
 	SendNow(ctx context.Context, r PopupRule) (*PopupSendResult, error)
 	// Evaluate runs every enabled rule once (the background loop).
 	Evaluate(ctx context.Context) error
+
+	ListIcons(ctx context.Context) ([]PopupIcon, error)
+	AddIcon(ctx context.Context, req AddPopupIconRequest) (*PopupIcon, error)
+	DeleteIcon(ctx context.Context, id string) error
+	// IconImage returns an icon's bytes and content type by SHA-256
+	// (ErrNotFound when no icon has it).
+	IconImage(ctx context.Context, sha256 string) ([]byte, string, error)
 }

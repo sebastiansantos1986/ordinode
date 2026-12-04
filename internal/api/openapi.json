@@ -6944,6 +6944,101 @@
           }
         }
       }
+    },
+    "/popup-icons": {
+      "get": {
+        "operationId": "listPopupIcons",
+        "summary": "List popup icons",
+        "tags": [
+          "Popups"
+        ],
+        "description": "Icon library: organization logo and popup icons. Images are public at url (/agent/download/icons/<sha256>).",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "List popup icons",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          }
+        }
+      },
+      "post": {
+        "operationId": "addPopupIcon",
+        "summary": "Add a popup icon",
+        "tags": [
+          "Popups"
+        ],
+        "description": "Base64 PNG or JPEG, at most 256 KB and 1024 px a side.",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "Add a popup icon",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/popup-icons/{id}": {
+      "delete": {
+        "operationId": "deletePopupIcon",
+        "summary": "Delete a popup icon",
+        "tags": [
+          "Popups"
+        ],
+        "description": "409 when a popup or the organization logo uses it.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Delete a popup icon",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          }
+        }
+      }
     }
   },
   "components": {

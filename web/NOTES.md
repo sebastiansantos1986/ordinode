@@ -197,6 +197,8 @@ New calls in **app.js**:
 * `POST /popup-rules/send` body `PopupRule` (admins; send once now)
 * `GET /notifications` `?limit=100` (recent popups: `mode` live)
 * `GET /devices` `?limit=500` (computer names)
+* `GET /popup-icons`, `POST /popup-icons` body `AddPopupIconRequest`, `DELETE /popup-icons/{id}` (icon library; images at `url`)
+* `GET /notification-settings`, `PUT /notification-settings` body `NotificationSettings` (organization, logo, accent color)
 
 For the e2e placeholder resolver, these collection names need IDs: `agents`,
 `agent-tokens`, `catalog`, `update-plans`, `posture/dashboards` (segment

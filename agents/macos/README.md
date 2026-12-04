@@ -29,6 +29,19 @@ clicked. The primary button can open a link (https, Jamf Self Service,
 Company Portal) or ask macOS for a normal restart, as the Apple menu does,
 so apps can still ask to save. Nothing happens unless the user clicks it.
 
+When **Regina Pro** is installed (`/Applications/Utilities/Regina Pro.app`,
+deployed with its own package), popups use it: centered alerts or corner
+toasts (top/bottom, left/right) with the popup's icon and the organization
+name. Without it the agent shows a native macOS alert with the icon. Either
+way the answer is an exit code: 10 primary, 11 later, 12 no answer, anything
+else an error (left unanswered in the console).
+
+Icons come from **Computers › User popups › Icons & branding** (uploaded PNG
+or JPEG, or a built-in SF Symbol). The agent downloads an uploaded icon once
+from `/agent/download/icons/<sha256>`, checks its SHA-256 and keeps it in
+`/Library/Application Support/Ordinode Icons` (root-owned, readable by
+users so the popup can show it).
+
 ## Upgrading
 
 Run the console's macOS command again on an enrolled Mac and press Return

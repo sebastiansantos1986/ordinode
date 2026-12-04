@@ -1410,6 +1410,9 @@ type NotificationSettings struct {
 	SupportEmail          string `json:"support_email"`
 	SupportPhone          string `json:"support_phone"`
 	HelpURL               string `json:"help_url"`
+	// Logo is the organization's icon on popups: "" (agent default),
+	// "sf:<SF Symbol>" or "icon:<id>" (icon library).
+	Logo string `json:"logo,omitempty"`
 }
 
 // DefaultNotificationSettings returns the PatchOps defaults, rebranded.
@@ -1447,9 +1450,14 @@ type AgentNotification struct {
 	Mode         string               `json:"mode"` // "simulation" (PatchOps) | "live" (popup rules)
 	RuleID       string               `json:"rule_id,omitempty"`
 	// Live popups: what the primary button does (ok | url | restart).
-	PrimaryAction  string     `json:"primary_action,omitempty"`
-	Button         string     `json:"button,omitempty"`
-	URL            string     `json:"url,omitempty"`
+	PrimaryAction string `json:"primary_action,omitempty"`
+	Button        string `json:"button,omitempty"`
+	URL           string `json:"url,omitempty"`
+	// Icon: "sf:<SF Symbol>" or "img:<sha256>" (download from
+	// /agent/download/icons/<sha256> and check the hash); "" = default.
+	Icon           string     `json:"icon,omitempty"`
+	Style          string     `json:"style,omitempty"`    // alert | toast
+	Position       string     `json:"position,omitempty"` // toast corner
 	Status         string     `json:"status"`
 	Action         string     `json:"action,omitempty"`
 	CreatedBy      string     `json:"created_by,omitempty"`
@@ -1467,6 +1475,9 @@ type CreateNotificationRequest struct {
 	Action       string                `json:"-"`
 	Button       string                `json:"-"`
 	URL          string                `json:"-"`
+	Icon         string                `json:"-"` // resolved: "sf:<symbol>" | "img:<sha256>"
+	Style        string                `json:"-"`
+	Position     string                `json:"-"`
 	Title        string                `json:"title"`
 	Subtitle     string                `json:"subtitle,omitempty"`
 	Body         string                `json:"body"`

@@ -686,3 +686,19 @@ h2.section-title { font-size: 15px; margin: 18px 0 4px; }
 td.right .btn-link + .btn-link { margin-left: 14px; }
 .field textarea { height: auto; min-height: 96px; padding: 8px 10px; resize: vertical; }
 .toolbar .filter-box.grow { flex: 1 1 auto; }
+
+.popup-mock-head { display: flex; gap: 12px; align-items: flex-start; }
+.popup-mock-iconwrap { flex: none; }
+.popup-mock-icon { width: 40px; height: 40px; border-radius: 9px; object-fit: contain; display: inline-grid; place-items: center; }
+.popup-mock-icon.glyph { font-size: 26px; background: var(--surface-2); }
+.popup-screen { position: relative; border: 1px dashed var(--border); border-radius: 12px; padding: 14px; min-height: 210px; display: flex; }
+.popup-screen.alert { align-items: center; justify-content: center; }
+.popup-screen.toast .popup-mock { max-width: 300px; font-size: 12px; }
+.popup-screen.toast.pos-top_right { justify-content: flex-end; align-items: flex-start; }
+.popup-screen.toast.pos-top_left { justify-content: flex-start; align-items: flex-start; }
+.popup-screen.toast.pos-bottom_right { justify-content: flex-end; align-items: flex-end; }
+.popup-screen.toast.pos-bottom_left { justify-content: flex-start; align-items: flex-end; }
+.icon-grid { display: flex; flex-wrap: wrap; gap: 12px; }
+.icon-tile { margin: 0; width: 96px; display: flex; flex-direction: column; align-items: center; gap: 4px; font-size: 12px; text-align: center; }
+.icon-tile img { width: 56px; height: 56px; object-fit: contain; border-radius: 12px; background: var(--surface-2); padding: 4px; }
+.icon-tile figcaption { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 96px; }

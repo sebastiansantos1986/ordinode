@@ -181,7 +181,7 @@ func buildHandler(a app) (http.Handler, error) {
 	}
 
 	// Agent downloads (public: installing still needs an enrollment token).
-	mux.Handle(pathAgentDownload, agentDownloads(caPEM, a.ca.Certificate().Raw))
+	mux.Handle(pathAgentDownload, agentDownloads(caPEM, a.ca.Certificate().Raw, func() core.PopupService { return a.svcs.Popups }))
 
 	// Unauthenticated health endpoints (more specific than /api/v1/).
 	mux.HandleFunc(core.PathHealth, func(w http.ResponseWriter, r *http.Request) {
@@ -454,7 +454,7 @@ const pathAgentDownload = "/agent/download/"
 
 // agentDownloads serves the agent files: macos.sh (script agent),
 // windows.zip (PowerShell kit with the CA certificate) and ca.pem.
-func agentDownloads(caPEM, caDER []byte) http.Handler {
+func agentDownloads(caPEM, caDER []byte, popups func() core.PopupService) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet && r.Method != http.MethodHead {
 			w.Header().Set("Allow", "GET, HEAD")
@@ -464,7 +464,27 @@ func agentDownloads(caPEM, caDER []byte) http.Handler {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("Cache-Control", "no-cache")
 		var body []byte
-		switch strings.TrimPrefix(r.URL.Path, pathAgentDownload) {
+		name := strings.TrimPrefix(r.URL.Path, pathAgentDownload)
+		if sha, ok := strings.CutPrefix(name, "icons/"); ok {
+			// Popup icons by SHA-256 (content-addressed; never changes).
+			p := popups()
+			if p == nil {
+				http.NotFound(w, r)
+				return
+			}
+			img, ct, err := p.IconImage(r.Context(), sha)
+			if err != nil {
+				http.NotFound(w, r)
+				return
+			}
+			w.Header().Set("Content-Type", ct)
+			w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+			w.Header().Set("Content-Security-Policy", "default-src 'none'; sandbox")
+			w.Header().Set("X-Checksum-Sha256", sha)
+			_, _ = w.Write(img)
+			return
+		}
+		switch name {
 		case "macos.sh":
 			body = agents.MacOSScript()
 			w.Header().Set("Content-Type", "text/x-shellscript; charset=utf-8")

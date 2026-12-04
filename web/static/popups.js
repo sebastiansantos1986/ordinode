@@ -205,31 +205,70 @@
   };
   var CHECK_ORDER = ['reboot', 'crowdstrike', 'app_missing', 'encryption', 'firewall', 'os_updates', 'os_outdated', 'compliance', 'query', 'none'];
 
+  // Built-in icons are SF Symbols (drawn by macOS); the console previews
+  // them with a similar glyph.
+  var BUILTIN_ICONS = [
+    ['sf:arrow.clockwise.circle.fill', 'Restart', '⟳'],
+    ['sf:shield.lefthalf.filled', 'Security shield', '🛡'],
+    ['sf:lock.shield.fill', 'Lock', '🔒'],
+    ['sf:arrow.down.circle.fill', 'Update', '⬇'],
+    ['sf:exclamationmark.triangle.fill', 'Warning', '⚠'],
+    ['sf:bell.badge.fill', 'Bell', '🔔'],
+    ['sf:info.circle.fill', 'Info', 'ℹ'],
+    ['sf:building.2.fill', 'Building', '🏢'],
+    ['sf:checkmark.seal.fill', 'Approved', '✔']
+  ];
+  var POSITIONS = [['top_right', 'Top right'], ['top_left', 'Top left'], ['bottom_right', 'Bottom right'], ['bottom_left', 'Bottom left']];
+
+  // iconChoices: the select options for an icon ('' = organization logo).
+  function iconChoices(icons, withLogo) {
+    var o = withLogo ? [['', 'Organization logo']] : [['-', 'None (agent default)']];
+    icons.forEach(function (i) { o.push(['icon:' + i.id, i.name + ' (uploaded)']); });
+    BUILTIN_ICONS.forEach(function (b) { o.push([b[0], b[1]]); });
+    return o;
+  }
+  // iconPreview draws an icon reference for the preview (img or glyph).
+  function iconPreview(ref, icons, logo) {
+    if (!ref) ref = logo || '';
+    if (ref.indexOf('icon:') === 0) {
+      var ic = icons.filter(function (i) { return 'icon:' + i.id === ref; })[0];
+      if (ic) return h('img', { class: 'popup-mock-icon', src: ic.url, alt: '' });
+    }
+    var b = BUILTIN_ICONS.filter(function (x) { return x[0] === ref; })[0];
+    return h('span', { class: 'popup-mock-icon glyph', 'aria-hidden': 'true', text: b ? b[2] : '⚠' });
+  }
+  function findIcon(icons, word) {
+    var i = icons.filter(function (x) { return x.name.toLowerCase().indexOf(word) >= 0; })[0];
+    return i ? 'icon:' + i.id : '';
+  }
+
   var TEMPLATES = [
     { label: 'Restart reminder', rule: { name: 'Restart reminder', check: 'reboot', threshold: 14, title: 'Time to restart your computer',
       body: 'Hi {user}, {computer} hasn’t restarted in {days} days. Restarting installs security updates and keeps it running smoothly. Save your work and restart when you can.',
-      action: 'restart', button: 'Restart now', repeat_hours: 24 } },
+      action: 'restart', button: 'Restart now', repeat_hours: 24, icon: 'sf:arrow.clockwise.circle.fill' } },
     { label: 'CrowdStrike missing', rule: { name: 'CrowdStrike missing', check: 'crowdstrike', title: 'Security software needs attention',
       body: 'CrowdStrike Falcon isn’t running on {computer}. It protects you and the company from threats. Open Self Service to reinstall it, or contact IT.',
-      action: 'url', button: 'Open Self Service', url: 'jamfselfservice://content', repeat_hours: 8 } },
+      action: 'url', button: 'Open Self Service', url: 'jamfselfservice://content', repeat_hours: 8, icon: 'falcon', style: 'toast', position: 'top_right' } },
     { label: 'FileVault / BitLocker off', rule: { name: 'Disk encryption off', check: 'encryption', title: 'Turn on disk encryption',
-      body: 'Your disk isn’t encrypted. If {computer} is lost or stolen, your files could be read. Please contact IT to turn it on.', action: 'ok', button: 'OK', repeat_hours: 24 } },
+      body: 'Your disk isn’t encrypted. If {computer} is lost or stolen, your files could be read. Please contact IT to turn it on.', action: 'ok', button: 'OK', repeat_hours: 24, icon: 'sf:lock.shield.fill' } },
     { label: 'Updates waiting', rule: { name: 'OS updates waiting', check: 'os_updates', threshold: 1, title: 'Updates are ready to install',
-      body: '{updates} update(s) are waiting on {computer}. Install them today to stay protected.', action: 'ok', button: 'OK', repeat_hours: 24 } },
+      body: '{updates} update(s) are waiting on {computer}. Install them today to stay protected.', action: 'ok', button: 'OK', repeat_hours: 24, icon: 'sf:arrow.down.circle.fill', style: 'toast', position: 'top_right' } },
     { label: 'Announcement', rule: { name: 'Announcement', check: 'none', title: 'Message from IT', body: 'Type your message here.', action: 'ok', button: 'OK', repeat_hours: 720 } }
   ];
 
   var REPEATS = [['2', 'Every 2 hours'], ['4', 'Every 4 hours'], ['8', 'Every 8 hours'], ['24', 'Once a day'], ['72', 'Every 3 days'], ['168', 'Once a week'], ['720', 'Once (every 30 days)']];
 
   function viewPopups(ctx) {
-    return Promise.all([get('/popup-rules'), O.soft(get('/groups')), O.soft(get('/notifications', { limit: 100 })), O.soft(get('/devices', { limit: 500 }))]).then(function (r) {
+    return Promise.all([get('/popup-rules'), O.soft(get('/groups')), O.soft(get('/notifications', { limit: 100 })), O.soft(get('/devices', { limit: 500 })),
+      O.soft(get('/popup-icons')), O.soft(get('/notification-settings'))]).then(function (r) {
       var rules = items(r[0]), groups = items(r[1]), notes = items(r[2]).filter(function (n) { return n.mode === 'live'; }), devices = items(r[3]);
+      var icons = items(r[4]), appearance = r[5] || {};
       var groupName = {};
       groups.forEach(function (g) { groupName[g.id] = g.name; });
       var devName = {};
       devices.forEach(function (d) { devName[d.id] = O.deviceName(d); });
       var editor = h('div');
-      function edit(rule) { openRuleEditor(editor, rule, groups); }
+      function edit(rule) { openRuleEditor(editor, rule, groups, icons, appearance); }
       var newBtn = button('+ New popup', function () { edit(null); }, 'btn-primary', { 'data-write': true });
 
       var rows = rules.map(function (x) {
@@ -271,17 +310,20 @@
         editor,
         tableCard(null, table('tbl-min-960', 'Popup rules', ['Popup', 'When', 'Who', 'Status', 'Failing now', 'Shown', 'Repeat', srOnly('Actions')], rows,
           'No popups yet. Use + New popup and start from a template such as Restart reminder.')),
-        tableCard('Recent popups', table('tbl-min-720', 'Recent popups', ['Computer', 'Message', 'Answer', 'Sent', 'Seen / answered'], histRows, 'No popups sent yet.')));
+        tableCard('Recent popups', table('tbl-min-720', 'Recent popups', ['Computer', 'Message', 'Answer', 'Sent', 'Seen / answered'], histRows, 'No popups sent yet.')),
+        brandingCard(icons, appearance));
       var g = ctx.query.get('group');
       if (g) edit({ check: 'none', group_id: g, title: '', body: '', action: 'ok', repeat_hours: 720, name: '' });
     }, function (e) { ctx.mount(crumbs([['Computers'], ['User popups']]), pageHead('User popups'), unavailable(e)); });
   }
 
   // openRuleEditor shows the popup editor (with a live preview) in slot.
-  function openRuleEditor(slot, rule, groups) {
+  function openRuleEditor(slot, rule, groups, icons, appearance) {
     clear(slot);
+    icons = icons || [];
+    appearance = appearance || {};
     var isNew = !rule || !rule.id;
-    rule = Object.assign({ name: '', enabled: true, check: 'reboot', threshold: 14, app: '', query: '', platform: '', group_id: '', title: '', body: '', action: 'ok', button: '', url: '', repeat_hours: 24 }, rule || {});
+    rule = Object.assign({ name: '', enabled: true, check: 'reboot', threshold: 14, app: '', query: '', platform: '', group_id: '', title: '', body: '', action: 'ok', button: '', url: '', repeat_hours: 24, icon: '', style: 'alert', position: 'top_right' }, rule || {});
     var errEl = h('p', { class: 'form-error', role: 'alert' });
 
     var name = h('input', { type: 'text', maxlength: '80', placeholder: 'e.g. Restart reminder' });
@@ -302,6 +344,10 @@
     var urlField = field('Link', url, 'https://, jamfselfservice:// (Jamf Self Service) or companyportal: (Intune Company Portal)');
     var repeat = select(REPEATS, String(rule.repeat_hours), { 'aria-label': 'Repeat' });
     var enabled = h('input', { type: 'checkbox', id: 'pr-enabled' });
+    var icon = select(iconChoices(icons, true), rule.icon, { 'aria-label': 'Icon' });
+    var style = select([['alert', 'Alert (center of the screen)'], ['toast', 'Toast (corner, like a notification)']], rule.style || 'alert', { 'aria-label': 'Style' });
+    var position = select(POSITIONS, rule.position || 'top_right', { 'aria-label': 'Corner' });
+    var positionField = field('Corner', position);
 
     function setForm(r) {
       name.value = r.name || '';
@@ -319,6 +365,12 @@
       repeat.value = String(r.repeat_hours || 24);
       if (!repeat.value) repeat.value = '24';
       enabled.checked = r.enabled !== false;
+      var ic = r.icon || '';
+      if (ic === 'falcon') ic = findIcon(icons, 'falcon') || findIcon(icons, 'crowdstrike') || 'sf:shield.lefthalf.filled';
+      icon.value = ic;
+      if (icon.value !== ic) icon.value = '';
+      style.value = r.style || 'alert';
+      position.value = r.position || 'top_right';
       sync();
     }
 
@@ -327,6 +379,8 @@
     })) : null;
 
     // Live preview: a picture of the popup and who it would reach.
+    var pvIcon = h('span', { class: 'popup-mock-iconwrap' });
+    var pvScreen = h('div', { class: 'popup-screen' });
     var pvTitle = h('div', { class: 'popup-mock-title' });
     var pvBody = h('div', { class: 'popup-mock-body' });
     var pvLater = h('span', { class: 'popup-mock-btn', text: 'Later' });
@@ -334,7 +388,7 @@
     var reach = h('div', { 'aria-live': 'polite', class: 'card-note' });
     var reachList = h('div');
     var preview = h('div', { class: 'form' }, h('h3', { text: 'Preview' }),
-      h('div', { class: 'popup-mock', role: 'img', 'aria-label': 'Popup preview' }, pvTitle, pvBody, h('div', { class: 'popup-mock-actions' }, pvLater, pvBtn)),
+      pvScreen,
       reach, reachList);
 
     function bodyJSON() {
@@ -345,12 +399,22 @@
       if (c === 'app_missing') b.app = app.value.trim();
       if (c === 'query') b.query = sbx.value();
       if (b.action === 'url') b.url = url.value.trim();
+      b.icon = icon.value;
+      b.style = style.value;
+      if (b.style === 'toast') b.position = position.value;
       return b;
     }
 
     var seq = 0, timer = null;
+    var mock = h('div', { class: 'popup-mock', role: 'img', 'aria-label': 'Popup preview' },
+      h('div', { class: 'popup-mock-head' }, pvIcon, h('div', null, pvTitle, pvBody)), h('div', { class: 'popup-mock-actions' }, pvLater, pvBtn));
+    pvScreen.append(mock);
     function refreshPreview() {
       var b = bodyJSON();
+      clear(pvIcon);
+      pvIcon.append(iconPreview(b.icon, icons, appearance.logo));
+      pvScreen.className = 'popup-screen ' + (b.style === 'toast' ? 'toast pos-' + (b.position || 'top_right') : 'alert');
+      pvLater.textContent = appearance.secondary_label || 'Later';
       pvTitle.textContent = b.title || 'Title';
       pvBody.textContent = b.body || 'Message';
       pvBtn.textContent = b.button || (b.action === 'restart' ? 'Restart now' : b.action === 'url' ? 'Open' : 'OK');
@@ -381,11 +445,12 @@
       appField.hidden = check.value !== 'app_missing';
       queryField.hidden = check.value !== 'query';
       urlField.hidden = action.value !== 'url';
+      positionField.hidden = style.value !== 'toast';
       btnLabel.placeholder = action.value === 'restart' ? 'Restart now' : action.value === 'url' ? 'Open' : 'OK';
       schedule();
     }
-    [check, action].forEach(function (el) { el.addEventListener('change', sync); });
-    [threshold, app, platform, group, title, body, btnLabel, url, repeat].forEach(function (el) { el.addEventListener('input', schedule); el.addEventListener('change', schedule); });
+    [check, action, style].forEach(function (el) { el.addEventListener('change', sync); });
+    [threshold, app, platform, group, title, body, btnLabel, url, repeat, icon, position].forEach(function (el) { el.addEventListener('input', schedule); el.addEventListener('change', schedule); });
     sbx.input.addEventListener('input', schedule);
     check.addEventListener('change', function () {
       var c = CHECKS[check.value];
@@ -430,6 +495,7 @@
       field('Message', body, 'You can use {user}, {computer}, {days} (since restart), {updates}, {app}, {failed}'),
       h('div', { class: 'form-row' }, field('Button', action), field('Button label', btnLabel), field('Show again', repeat, 'While the computer keeps failing the check')),
       urlField,
+      h('div', { class: 'form-row' }, field('Icon', icon, 'Upload your own (e.g. the Falcon logo) under Icons & branding below'), field('Style', style, 'Toasts need Regina Pro on Macs; otherwise an alert is shown'), positionField),
       h('label', { class: 'check', for: 'pr-enabled' }, enabled, 'On: check computers every 5 minutes and show it automatically'),
       errEl,
       h('div', { class: 'form-actions' }, save, sendNow, button('Cancel', function () { clear(slot); })));
@@ -437,6 +503,59 @@
     O.applyRole(slot);
     setForm(rule);
     name.focus();
+  }
+
+  // Icons & branding: organization name and logo, icon library.
+  function brandingCard(icons, appearance) {
+    var errEl = h('p', { class: 'form-error', role: 'alert' });
+    var org = h('input', { type: 'text', maxlength: '200', value: appearance.organization || '', placeholder: 'e.g. Sebastian IT Consulting' });
+    var logo = select(iconChoices(icons, false), appearance.logo || '-', { 'aria-label': 'Organization logo' });
+    var accent = h('input', { type: 'text', maxlength: '7', value: appearance.accent_color || '#2563EB', placeholder: '#2563EB', class: 'mono' });
+    var saveBrand = actionButton('Save branding', 'btn-primary', function () {
+      errEl.textContent = '';
+      var b = Object.assign({}, appearance, { organization: org.value.trim(), logo: logo.value, accent_color: accent.value.trim() });
+      return api('PUT', '/notification-settings', b).then(function () { toast('Branding saved: new popups use it'); O.render(); }, function (e) { errEl.textContent = errMsg(e); });
+    });
+
+    var upName = h('input', { type: 'text', maxlength: '80', placeholder: 'e.g. Falcon' });
+    var upFile = h('input', { type: 'file', accept: 'image/png,image/jpeg', 'aria-label': 'Icon image' });
+    var upErr = h('p', { class: 'form-error', role: 'alert' });
+    var upload = actionButton('Upload icon', '', function () {
+      upErr.textContent = '';
+      var f = upFile.files && upFile.files[0];
+      if (!f) { upErr.textContent = 'Choose a PNG or JPEG (512 x 512 works best, up to 256 KB).'; return null; }
+      if (f.size > 256 * 1024) { upErr.textContent = 'That image is larger than 256 KB.'; return null; }
+      var name = upName.value.trim() || f.name.replace(/\.[a-z]+$/i, '');
+      return new Promise(function (resolve) {
+        var rd = new FileReader();
+        rd.onload = function () { resolve(String(rd.result)); };
+        rd.onerror = function () { resolve(''); };
+        rd.readAsDataURL(f);
+      }).then(function (data) {
+        if (!data) { upErr.textContent = 'Could not read the file.'; return null; }
+        return api('POST', '/popup-icons', { name: name, data: data }).then(function () { toast('Icon uploaded'); O.render(); }, function (e) { upErr.textContent = errMsg(e); });
+      });
+    });
+    var grid = h('div', { class: 'icon-grid' }, icons.map(function (i) {
+      return h('figure', { class: 'icon-tile' }, h('img', { src: i.url, alt: '' }), h('figcaption', { text: i.name }),
+        actionButton('Delete', 'btn-link', function () {
+          if (!window.confirm('Delete the icon "' + i.name + '"?')) return null;
+          return api('DELETE', '/popup-icons/' + enc(i.id)).then(function () { toast('Icon deleted'); O.render(); });
+        }, { 'aria-label': 'Delete icon ' + i.name }));
+    }));
+    if (!icons.length) grid.append(h('p', { class: 'muted', text: 'No icons yet. Upload your company logo and the logos of the apps your popups mention (Falcon, Zscaler, Self Service).' }));
+    return card('brand-h', 'Icons & branding', h('div', { class: 'grid-2' },
+      h('div', { class: 'form' },
+        h('h3', { text: 'Your organization' }),
+        field('Organization name', org, 'Shown on toasts (subtitle)'),
+        field('Logo', logo, 'Used by popups whose icon is “Organization logo”'),
+        field('Accent color', accent, 'Hex color, e.g. #2563EB'),
+        errEl, h('div', { class: 'form-actions' }, saveBrand)),
+      h('div', { class: 'form' },
+        h('h3', { text: 'Icon library' }), grid,
+        h('div', { class: 'form-row' }, field('Name', upName), field('Image (PNG or JPEG)', upFile)),
+        upErr, h('div', { class: 'form-actions' }, upload),
+        h('p', { class: 'card-note', text: 'Icons are sent to agents by fingerprint and checked before they are shown. Use logos you are allowed to use.' }))));
   }
 
   O.route(/^\/groups$/, viewGroups, 'groups', 'Groups');

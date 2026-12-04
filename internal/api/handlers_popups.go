@@ -18,6 +18,8 @@ func (a *API) registerPopupRoutes() {
 	a.handle(p+"popup-rules/preview", route{post: a.previewPopupRule})
 	a.handle(p+"popup-rules/send", route{post: a.adminOnly(a.sendPopupRule)})
 	a.handle(p+"popup-rules/{id}", route{put: a.updatePopupRule, del: a.deletePopupRule})
+	a.handle(p+"popup-icons", route{get: a.listPopupIcons, post: a.addPopupIcon})
+	a.handle(p+"popup-icons/{id}", route{del: a.deletePopupIcon})
 }
 
 func (a *API) popups(w http.ResponseWriter, r *http.Request) core.PopupService {
@@ -192,4 +194,50 @@ func (a *API) sendPopupRule(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	a.writeJSON(w, http.StatusOK, out)
+}
+
+func (a *API) listPopupIcons(w http.ResponseWriter, r *http.Request) {
+	s := a.popups(w, r)
+	if s == nil {
+		return
+	}
+	is, err := s.ListIcons(r.Context())
+	if err != nil {
+		a.fail(w, r, err)
+		return
+	}
+	a.writeJSON(w, http.StatusOK, map[string]any{"items": is})
+}
+
+// maxIconBody leaves room for base64 (4/3) and JSON around the image.
+const maxIconBody = core.MaxPopupIconBytes*4/3 + 4096
+
+func (a *API) addPopupIcon(w http.ResponseWriter, r *http.Request) {
+	s := a.popups(w, r)
+	if s == nil {
+		return
+	}
+	var in core.AddPopupIconRequest
+	if err := decodeJSONLimit(w, r, &in, false, maxIconBody); err != nil {
+		a.fail(w, r, err)
+		return
+	}
+	out, err := s.AddIcon(r.Context(), in)
+	if err != nil {
+		a.fail(w, r, err)
+		return
+	}
+	a.writeJSON(w, http.StatusCreated, out)
+}
+
+func (a *API) deletePopupIcon(w http.ResponseWriter, r *http.Request) {
+	s := a.popups(w, r)
+	if s == nil {
+		return
+	}
+	if err := s.DeleteIcon(r.Context(), r.PathValue("id")); err != nil {
+		a.fail(w, r, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }

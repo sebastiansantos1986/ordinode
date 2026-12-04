@@ -39,7 +39,7 @@ umask 077
 LOCKED=0
 SCRIPT_PATH="${0:A}"   # $0 is the function name inside functions
 
-AGENT_VERSION="2.1.3"
+AGENT_VERSION="2.2.0"
 ROOT="${ORDINODE_ROOT:-}"                       # tests only: install under a prefix
 DIR="$ROOT/Library/Application Support/Ordinode"
 LOGDIR="$ROOT/Library/Logs/Ordinode"
@@ -54,6 +54,9 @@ API="/agent/v1"
 OSASCRIPT="${ORDINODE_OSASCRIPT:-/usr/bin/osascript}"
 OPEN="${ORDINODE_OPEN:-/usr/bin/open}"
 POPUP_WAIT="${ORDINODE_POPUP_WAIT:-3600}"     # seconds a popup stays up
+# Regina Pro (SwiftUI notifications: alerts and corner toasts) when installed.
+REGINA="${ORDINODE_REGINA:-/Applications/Utilities/Regina Pro.app/Contents/MacOS/Regina Pro}"
+ICONDIR="$ROOT/Library/Application Support/Ordinode Icons"   # root-owned, readable by users
 
 log() {
   mkdir -p "$LOGDIR" 2>/dev/null
@@ -409,8 +412,9 @@ checkin() {
 # --- popups ---------------------------------------------------------------------
 
 # Splits GET /notifications into records (\x1e) of fields (\x1f):
-# id mode primary_action button url title body later_label
-POPUP_SPLIT_JS='function run(a){var s=$.NSString.stringWithContentsOfFileEncodingError(a[0],4,null).js;var d=JSON.parse(s);var out=[];(d.items||[]).forEach(function(n){var ap=n.appearance||{};var b=n.button||ap.primary_label||"OK";out.push([n.id,n.mode||"",n.primary_action||"ok",b,n.url||"",n.title||"",n.body||"",ap.secondary_label||"Later"].map(function(x){return String(x).replace(/[\x1e\x1f]/g," ")}).join("\x1f"))});return out.join("\x1e")}'
+# id mode primary_action button url title body later_label icon style
+# position organization
+POPUP_SPLIT_JS='function run(a){var s=$.NSString.stringWithContentsOfFileEncodingError(a[0],4,null).js;var d=JSON.parse(s);var out=[];(d.items||[]).forEach(function(n){var ap=n.appearance||{};var b=n.button||ap.primary_label||"OK";out.push([n.id,n.mode||"",n.primary_action||"ok",b,n.url||"",n.title||"",n.body||"",ap.secondary_label||"Later",n.icon||"",n.style||"alert",n.position||"",ap.organization||""].map(function(x){return String(x).replace(/[\x1e\x1f]/g," ")}).join("\x1f"))});return out.join("\x1e")}'
 # Shows one popup (runs as the user): title body primary later seconds.
 # The answer is the exit code, the same as the Windows agent:
 #   10 primary button   11 later button   12 no answer in time   other: error
@@ -420,7 +424,56 @@ POPUP_SPLIT_JS='function run(a){var s=$.NSString.stringWithContentsOfFileEncodin
 POPUP_EXIT_PRIMARY=10
 POPUP_EXIT_LATER=11
 POPUP_EXIT_TIMEOUT=12
-POPUP_SHOW_JS='function run(a){ObjC.import("stdlib");var code=1;try{ObjC.import("AppKit");var app=$.NSApplication.sharedApplication;app.setActivationPolicy(1);var al=$.NSAlert.alloc.init;al.messageText=a[0];al.informativeText=a[1];al.alertStyle=0;al.addButtonWithTitle(a[2]);al.addButtonWithTitle(a[3]);try{ObjC.registerSubclass({name:"OrdinodePopupTimeout",methods:{"fire:":{types:["void",["id"]],implementation:function(t){$.NSApp.abortModal}}}});var tm=$.NSTimer.timerWithTimeIntervalTargetSelectorUserInfoRepeats(parseInt(a[4],10),$.OrdinodePopupTimeout.alloc.init,"fire:",$(),false);$.NSRunLoop.currentRunLoop.addTimerForMode(tm,$.NSModalPanelRunLoopMode)}catch(e){}app.activateIgnoringOtherApps(true);var r=al.runModal;code=r==1000?10:(r==1001?11:12)}catch(e){console.log("popup error: "+e)}$.exit(code)}'
+POPUP_SHOW_JS='function run(a){ObjC.import("stdlib");var code=1;try{ObjC.import("AppKit");var app=$.NSApplication.sharedApplication;app.setActivationPolicy(1);var al=$.NSAlert.alloc.init;al.messageText=a[0];al.informativeText=a[1];al.alertStyle=0;try{if(a[5]&&a[5].charAt(0)=="/"){var im=$.NSImage.alloc.initWithContentsOfFile(a[5]);if(im&&!im.isNil())al.icon=im}else if(a[5]){var sy=$.NSImage.imageWithSystemSymbolNameAccessibilityDescription(a[5],$());if(sy&&!sy.isNil())al.icon=sy}}catch(e){}al.addButtonWithTitle(a[2]);al.addButtonWithTitle(a[3]);try{ObjC.registerSubclass({name:"OrdinodePopupTimeout",methods:{"fire:":{types:["void",["id"]],implementation:function(t){$.NSApp.abortModal}}}});var tm=$.NSTimer.timerWithTimeIntervalTargetSelectorUserInfoRepeats(parseInt(a[4],10),$.OrdinodePopupTimeout.alloc.init,"fire:",$(),false);$.NSRunLoop.currentRunLoop.addTimerForMode(tm,$.NSModalPanelRunLoopMode)}catch(e){}app.activateIgnoringOtherApps(true);var r=al.runModal;code=r==1000?10:(r==1001?11:12)}catch(e){console.log("popup error: "+e)}$.exit(code)}'
+
+# popup_icon <icon>: prints what to show: an image path (downloaded once from
+# the server, checked against its SHA-256), an SF Symbol name, or nothing.
+popup_icon() {
+  local icon="$1" sha file server
+  case "$icon" in
+    sf:*) [[ "${icon#sf:}" =~ '^[a-z0-9][a-z0-9.]{0,80}$' ]] && print -rn -- "${icon#sf:}" ;;
+    img:*)
+      sha="${icon#img:}"
+      [[ "$sha" =~ '^[0-9a-f]{64}$' ]] || return 0
+      file="$ICONDIR/$sha.png"
+      if [[ ! -f "$file" ]]; then
+        mkdir -p "$ICONDIR" && chmod 755 "$ICONDIR"
+        server="$(conf_get server)"
+        local -a opts; opts=("${(@f)$(curl_base)}")
+        curl "${opts[@]}" -o "$file.part" "$server/agent/download/icons/$sha" 2>>"$LOG" || { rm -f "$file.part"; return 0; }
+        if [[ "$(sha256_of "$file.part")" != "$sha" ]]; then
+          log "icon $sha: checksum mismatch, not used"; rm -f "$file.part"; return 0
+        fi
+        mv -f "$file.part" "$file" && chmod 644 "$file"
+      fi
+      print -rn -- "$file" ;;
+  esac
+}
+
+# regina_popup <style> <position> <title> <body> <primary> <later> <icon> <subtitle>
+# Shows the popup with Regina Pro; prints nothing, exits 10/11/12 like
+# POPUP_SHOW_JS (Regina: 0 first button, 2 second, 11 dismissed, 20 timeout).
+regina_popup() {
+  local style="$1" pos="${2//_/-}" title="$3" body="$4" primary="${5//,/ }" later="${6//,/ }" icon="$7" sub="$8" rc
+  local -a args
+  if [[ "$style" == toast ]]; then
+    args=(--mode toast --toast-title "$title" --toast-message "$body" --toast-buttons "$primary,$later"
+          --toast-position "${pos:-top-right}" --toast-auto-dismiss "$POPUP_WAIT")
+    [[ -n "$icon" ]] && args+=(--toast-icon "$icon")
+    [[ -n "$sub" ]] && args+=(--toast-subtitle "$sub")
+  else
+    args=(--mode alert --title "$title" --message "$body" --alert-buttons "$primary,$later" --alert-timeout "$POPUP_WAIT")
+    [[ -n "$icon" ]] && args+=(--icon "$icon")
+  fi
+  as_user "$REGINA" "${args[@]}" >/dev/null 2>&1
+  rc=$?
+  case $rc in
+    0) return $POPUP_EXIT_PRIMARY ;;
+    2|11) return $POPUP_EXIT_LATER ;;
+    20) return $POPUP_EXIT_TIMEOUT ;;
+    *) return 100 ;;
+  esac
+}
 
 new_action_id() { uuidgen 2>/dev/null || openssl rand -hex 16; }
 
@@ -428,9 +481,19 @@ new_action_id() { uuidgen 2>/dev/null || openssl rand -hex 16; }
 # (in the background: the user may take a while to answer)
 show_popup() {
   local id="$1" act="$3" button="${4:-OK}" url="$5" title="$6" body="$7" later="${8:-Later}" choice action tmp
+  local style="${10:-alert}" position="${11:-}" org="${12:-}" icon shown=alert
   [[ "$button" == "$later" ]] && later="Later"
-  as_user "$OSASCRIPT" -l JavaScript -e "$POPUP_SHOW_JS" "$title" "$body" "$button" "$later" "$POPUP_WAIT" >/dev/null 2>>"$LOG"
-  local rc=$?
+  icon="$(popup_icon "$9")"
+  [[ "$org" == "Your Organization" ]] && org=""
+  local rc
+  if [[ -x "$REGINA" ]]; then
+    shown="regina $style"
+    regina_popup "$style" "$position" "$title" "$body" "$button" "$later" "$icon" "$org"
+    rc=$?
+  else
+    as_user "$OSASCRIPT" -l JavaScript -e "$POPUP_SHOW_JS" "$title" "$body" "$button" "$later" "$POPUP_WAIT" "$icon" >/dev/null 2>>"$LOG"
+    rc=$?
+  fi
   case $rc in
     $POPUP_EXIT_PRIMARY) choice=primary ;;
     $POPUP_EXIT_LATER) choice=later ;;
@@ -454,7 +517,7 @@ show_popup() {
       *) action=dismiss ;;
     esac
   fi
-  log "popup $id: exit $rc ($choice) -> $action"
+  log "popup $id ($shown): exit $rc ($choice) -> $action"
   tmp="$(mktemp -d "$DIR/.popup.XXXXXX")"
   print -rn -- "{\"action_id\":\"$(new_action_id)\",\"action\":\"$action\"}" > "$tmp/a.json"
   local code; code="$(api POST "/notifications/$id/actions" "$tmp/a.json" "$tmp/out.json" mtls)"

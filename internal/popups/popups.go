@@ -416,7 +416,33 @@ func (s *Service) sanitizeRule(ctx context.Context, in core.PopupRule) (core.Pop
 	r := core.PopupRule{ID: in.ID, Name: oneLine(in.Name, maxNameLen), Enabled: in.Enabled, Check: in.Check,
 		Threshold: in.Threshold, Platform: in.Platform, GroupID: strings.TrimSpace(in.GroupID),
 		Title: oneLine(in.Title, core.MaxPopupTitle), Body: clean(in.Body, core.MaxPopupBody),
-		Action: in.Action, Button: oneLine(in.Button, 40), RepeatHours: in.RepeatHours}
+		Action: in.Action, Button: strings.ReplaceAll(oneLine(in.Button, 40), ",", " "), RepeatHours: in.RepeatHours,
+		Icon: strings.TrimSpace(in.Icon), Style: in.Style, Position: in.Position}
+	if !validIconRef(r.Icon) {
+		return r, invalidf("unknown icon %q", r.Icon)
+	}
+	if id, ok := strings.CutPrefix(r.Icon, "icon:"); ok {
+		is, err := s.icons(ctx)
+		if err != nil {
+			return r, err
+		}
+		if !slices.ContainsFunc(is, func(x core.PopupIcon) bool { return x.ID == id }) {
+			return r, invalidf("the icon no longer exists")
+		}
+	}
+	switch r.Style {
+	case "", core.PopupStyleAlert:
+		r.Style, r.Position = core.PopupStyleAlert, ""
+	case core.PopupStyleToast:
+		if r.Position == "" {
+			r.Position = "top_right"
+		}
+		if !slices.Contains(core.PopupPositions, r.Position) {
+			return r, invalidf("toast position must be one of %s", strings.Join(core.PopupPositions, ", "))
+		}
+	default:
+		return r, invalidf("style must be alert or toast")
+	}
 	if !slices.Contains(core.PopupChecks, r.Check) {
 		return r, invalidf("unknown check %q", r.Check)
 	}
@@ -736,6 +762,7 @@ func (s *Service) send(ctx context.Context, r *core.PopupRule, t target) error {
 	_, err = s.cfg.Notifier.CreateNotification(ctx, core.CreateNotificationRequest{
 		DeviceID: devID, Title: fill(r.Title, t.vars), Body: fill(r.Body, t.vars), Presentation: "custom",
 		Live: true, RuleID: r.ID, Action: r.Action, Button: r.Button, URL: r.URL,
+		Icon: s.resolveIcon(ctx, r.Icon), Style: r.Style, Position: r.Position,
 	})
 	return err
 }

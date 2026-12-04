@@ -162,7 +162,7 @@ func TestUI(t *testing.T) {
 		// from the service, which the fleet check below accepts).
 		"dashboards": "dash_ui", "sources": "jamf", "update-plans": "plan_ui", "agents": "agent_ui",
 		"catalog": "cat_ui", "agent-tokens": "atok_ui", "policies": "00000000-0000-0000-0000-000000000000",
-		"groups": "group_ui", "popup-rules": "rule_ui",
+		"groups": "group_ui", "popup-rules": "rule_ui", "popup-icons": "icon_ui",
 	}
 	resolve := func(p string) string {
 		segs := strings.Split(p, "/")
