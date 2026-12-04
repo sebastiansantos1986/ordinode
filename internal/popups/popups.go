@@ -432,16 +432,19 @@ func (s *Service) sanitizeRule(ctx context.Context, in core.PopupRule) (core.Pop
 	}
 	switch r.Style {
 	case "", core.PopupStyleAlert:
-		r.Style, r.Position = core.PopupStyleAlert, ""
+		r.Style = core.PopupStyleAlert
+		if r.Position == "" {
+			r.Position = "center"
+		}
 	case core.PopupStyleToast:
 		if r.Position == "" {
 			r.Position = "top_right"
 		}
-		if !slices.Contains(core.PopupPositions, r.Position) {
-			return r, invalidf("toast position must be one of %s", strings.Join(core.PopupPositions, ", "))
-		}
 	default:
 		return r, invalidf("style must be alert or toast")
+	}
+	if !slices.Contains(core.PopupPositions, r.Position) {
+		return r, invalidf("position must be one of %s", strings.Join(core.PopupPositions, ", "))
 	}
 	if !slices.Contains(core.PopupChecks, r.Check) {
 		return r, invalidf("unknown check %q", r.Check)

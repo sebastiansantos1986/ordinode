@@ -20,7 +20,7 @@ const (
 	MaxGroupMembers   = 10000
 	MaxPopupRules     = 100
 	MaxPopupTitle     = 120
-	MaxPopupBody      = 500
+	MaxPopupBody      = 1000
 )
 
 // ComputerGroup is a smart (saved search) or static (hand-picked) group of
@@ -99,8 +99,9 @@ type PopupRule struct {
 	// Icon: "" = the organization's logo (Notification appearance), "sf:<SF
 	// Symbol>" or "icon:<id>" (icon library).
 	Icon string `json:"icon,omitempty"`
-	// Style: "alert" (centered, default) or "toast" (a corner of the
-	// screen, Position: top_right, top_left, bottom_right, bottom_left).
+	// Style: "alert" (default) or "toast" (compact, like a notification).
+	// Position: one of PopupPositions ("" = center for alerts, top_right
+	// for toasts). Message (Body) may use Markdown.
 	Style    string `json:"style,omitempty"`
 	Position string `json:"position,omitempty"`
 	// RepeatHours: 1..720 (default 24).
@@ -121,8 +122,9 @@ const (
 	PopupStyleToast = "toast"
 )
 
-// PopupPositions are the corners a toast can use.
-var PopupPositions = []string{"top_right", "top_left", "bottom_right", "bottom_left"}
+// PopupPositions are where a popup can appear (on the display the user is
+// working on). Alerts default to center, toasts to top_right.
+var PopupPositions = []string{"top_right", "top_left", "bottom_right", "bottom_left", "top", "bottom", "left", "right", "center"}
 
 // Icon library limits.
 const (

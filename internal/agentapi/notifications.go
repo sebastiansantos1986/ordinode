@@ -6,6 +6,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/sebastiansantos1986/ordinode/internal/core"
 )
@@ -13,10 +14,32 @@ import (
 // Notification limits (PatchOps createNotification).
 const (
 	MaxNotificationTitle = 120
-	MaxNotificationBody  = 500
+	MaxNotificationBody  = 1000
 	MaxActionIDLen       = 100
 	NotificationCategory = "ORDINODE_UPDATE"
 )
+
+// cleanBody is cleanString keeping line breaks (messages may use Markdown
+// bullets and paragraphs): \r\n and \r become \n, at most two in a row.
+func cleanBody(s string, max int) string {
+	s = strings.ReplaceAll(strings.ReplaceAll(s, "\r\n", "\n"), "\r", "\n")
+	lines := strings.Split(s, "\n")
+	for i := range lines {
+		lines[i] = strings.TrimRight(cleanString(lines[i], max), " \t")
+	}
+	s = strings.TrimSpace(strings.Join(lines, "\n"))
+	for strings.Contains(s, "\n\n\n") {
+		s = strings.ReplaceAll(s, "\n\n\n", "\n\n")
+	}
+	if len(s) > max {
+		cut := max
+		for cut > 0 && !utf8.RuneStart(s[cut]) {
+			cut--
+		}
+		s = strings.TrimSpace(s[:cut])
+	}
+	return s
+}
 
 // iconRefRe matches a resolved popup icon.
 var iconRefRe = regexp.MustCompile(`^(sf:[a-z0-9][a-z0-9.]{0,80}|img:[0-9a-f]{64})$`)
@@ -49,7 +72,7 @@ func (s *Service) SetSettings(ctx context.Context, in core.NotificationSettings)
 // CreateNotification implements core.NotificationService.
 func (s *Service) CreateNotification(ctx context.Context, req core.CreateNotificationRequest) (*core.AgentNotification, error) {
 	title := cleanString(req.Title, MaxNotificationTitle)
-	body := cleanString(req.Body, MaxNotificationBody)
+	body := cleanBody(req.Body, MaxNotificationBody)
 	if title == "" || body == "" {
 		return nil, invalidf("title and body are required")
 	}
@@ -105,13 +128,12 @@ func (s *Service) CreateNotification(ctx context.Context, req core.CreateNotific
 		if iconRefRe.MatchString(req.Icon) {
 			n.Icon = req.Icon
 		}
-		n.Style = core.PopupStyleAlert
+		n.Style, n.Position = core.PopupStyleAlert, "center"
 		if req.Style == core.PopupStyleToast {
-			n.Style = core.PopupStyleToast
-			n.Position = "top_right"
-			if slices.Contains(core.PopupPositions, req.Position) {
-				n.Position = req.Position
-			}
+			n.Style, n.Position = core.PopupStyleToast, "top_right"
+		}
+		if slices.Contains(core.PopupPositions, req.Position) {
+			n.Position = req.Position
 		}
 		if n.PrimaryAction == core.PopupActionURL {
 			n.URL = cleanString(req.URL, 500)

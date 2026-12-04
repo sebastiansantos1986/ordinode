@@ -702,3 +702,19 @@ td.right .btn-link + .btn-link { margin-left: 14px; }
 .icon-tile { margin: 0; width: 96px; display: flex; flex-direction: column; align-items: center; gap: 4px; font-size: 12px; text-align: center; }
 .icon-tile img { width: 56px; height: 56px; object-fit: contain; border-radius: 12px; background: var(--surface-2); padding: 4px; }
 .icon-tile figcaption { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 96px; }
+
+.popup-screen { min-height: 240px; }
+.popup-screen.pos-center { justify-content: center; align-items: center; }
+.popup-screen.pos-top_right { justify-content: flex-end; align-items: flex-start; }
+.popup-screen.pos-top { justify-content: center; align-items: flex-start; }
+.popup-screen.pos-top_left { justify-content: flex-start; align-items: flex-start; }
+.popup-screen.pos-right { justify-content: flex-end; align-items: center; }
+.popup-screen.pos-left { justify-content: flex-start; align-items: center; }
+.popup-screen.pos-bottom_right { justify-content: flex-end; align-items: flex-end; }
+.popup-screen.pos-bottom { justify-content: center; align-items: flex-end; }
+.popup-screen.pos-bottom_left { justify-content: flex-start; align-items: flex-end; }
+.popup-mock-body.md, .popup-mock-body .md { white-space: normal; }
+.md .md-gap { height: 6px; }
+.md .md-h { font-weight: 600; color: var(--text); margin-top: 2px; }
+.md .md-li { padding-left: 4px; }
+.md code { font-family: var(--mono); font-size: 12px; background: var(--surface-2); padding: 0 4px; border-radius: 4px; }

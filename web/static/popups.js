@@ -218,7 +218,36 @@
     ['sf:building.2.fill', 'Building', '🏢'],
     ['sf:checkmark.seal.fill', 'Approved', '✔']
   ];
-  var POSITIONS = [['top_right', 'Top right'], ['top_left', 'Top left'], ['bottom_right', 'Bottom right'], ['bottom_left', 'Bottom left']];
+  var POSITIONS = [['center', 'Center'], ['top_right', 'Top right'], ['top', 'Top'], ['top_left', 'Top left'], ['right', 'Right'], ['left', 'Left'],
+    ['bottom_right', 'Bottom right'], ['bottom', 'Bottom'], ['bottom_left', 'Bottom left']];
+
+  // markdown renders a popup message as DOM nodes (never HTML): **bold**,
+  // *italic*, `code`, [links](https://…), "- " bullets, "# " headings.
+  var MD_INLINE = /(\*\*[^*]+\*\*|__[^_]+__|\*[^*\s][^*]*\*|_[^_\s][^_]*_|`[^`]+`|\[[^\]]+\]\([^)\s]+\))/;
+  function mdInline(text) {
+    var out = [];
+    text.split(MD_INLINE).forEach(function (part) {
+      if (!part) return;
+      var m;
+      if ((m = /^\*\*(.+)\*\*$/.exec(part) || /^__(.+)__$/.exec(part))) out.push(h('strong', { text: m[1] }));
+      else if ((m = /^\*(.+)\*$/.exec(part) || /^_(.+)_$/.exec(part))) out.push(h('em', { text: m[1] }));
+      else if ((m = /^`(.+)`$/.exec(part))) out.push(h('code', { text: m[1] }));
+      else if ((m = /^\[(.+)\]\((.+)\)$/.exec(part))) out.push(h('a', { href: O.safeHref(m[2]), target: '_blank', rel: 'noopener noreferrer', text: m[1] }));
+      else out.push(document.createTextNode(part));
+    });
+    return out;
+  }
+  function markdown(text) {
+    var wrap = h('div', { class: 'md' });
+    (text || '').replace(/\\n/g, '\n').split('\n').forEach(function (line) {
+      var t = line.trim(), m;
+      if (!t) { wrap.append(h('div', { class: 'md-gap' })); return; }
+      if ((m = /^#{1,6}\s+(.*)$/.exec(t))) { wrap.append(h('div', { class: 'md-h' }, mdInline(m[1]))); return; }
+      if ((m = /^[-*]\s+(.*)$/.exec(t))) { wrap.append(h('div', { class: 'md-li' }, '•  ', mdInline(m[1]))); return; }
+      wrap.append(h('div', null, mdInline(line)));
+    });
+    return wrap;
+  }
 
   // iconChoices: the select options for an icon ('' = organization logo).
   function iconChoices(icons, withLogo) {
@@ -337,7 +366,7 @@
     var platform = select([['', 'Mac and Windows'], ['macos', 'Macs only'], ['windows', 'Windows only']], rule.platform, { 'aria-label': 'Platform' });
     var group = select([['', 'All computers']].concat(groups.map(function (g) { return [g.id, g.name + (g.count != null ? ' (' + g.count + ')' : '')]; })), rule.group_id, { 'aria-label': 'Group' });
     var title = h('input', { type: 'text', maxlength: '120' });
-    var body = h('textarea', { rows: '4', maxlength: '500' });
+    var body = h('textarea', { rows: '5', maxlength: '1000' });
     var action = select([['ok', 'Just close (OK)'], ['url', 'Open a link'], ['restart', 'Restart the computer']], rule.action, { 'aria-label': 'Button action' });
     var btnLabel = h('input', { type: 'text', maxlength: '40' });
     var url = h('input', { type: 'url', maxlength: '500', placeholder: 'https://… or jamfselfservice://content or companyportal:' });
@@ -345,9 +374,9 @@
     var repeat = select(REPEATS, String(rule.repeat_hours), { 'aria-label': 'Repeat' });
     var enabled = h('input', { type: 'checkbox', id: 'pr-enabled' });
     var icon = select(iconChoices(icons, true), rule.icon, { 'aria-label': 'Icon' });
-    var style = select([['alert', 'Alert (center of the screen)'], ['toast', 'Toast (corner, like a notification)']], rule.style || 'alert', { 'aria-label': 'Style' });
-    var position = select(POSITIONS, rule.position || 'top_right', { 'aria-label': 'Corner' });
-    var positionField = field('Corner', position);
+    var style = select([['alert', 'Alert (window with buttons)'], ['toast', 'Toast (compact, like a notification)']], rule.style || 'alert', { 'aria-label': 'Style' });
+    var position = select(POSITIONS, rule.position || 'center', { 'aria-label': 'Position' });
+    var positionField = field('Position', position, 'On the display the person is working on');
 
     function setForm(r) {
       name.value = r.name || '';
@@ -370,7 +399,7 @@
       icon.value = ic;
       if (icon.value !== ic) icon.value = '';
       style.value = r.style || 'alert';
-      position.value = r.position || 'top_right';
+      position.value = r.position || (style.value === 'toast' ? 'top_right' : 'center');
       sync();
     }
 
@@ -401,7 +430,7 @@
       if (b.action === 'url') b.url = url.value.trim();
       b.icon = icon.value;
       b.style = style.value;
-      if (b.style === 'toast') b.position = position.value;
+      b.position = position.value;
       return b;
     }
 
@@ -413,17 +442,19 @@
       var b = bodyJSON();
       clear(pvIcon);
       pvIcon.append(iconPreview(b.icon, icons, appearance.logo));
-      pvScreen.className = 'popup-screen ' + (b.style === 'toast' ? 'toast pos-' + (b.position || 'top_right') : 'alert');
+      pvScreen.className = 'popup-screen ' + (b.style === 'toast' ? 'toast' : 'alert') + ' pos-' + (b.position || 'center');
       pvLater.textContent = appearance.secondary_label || 'Later';
       pvTitle.textContent = b.title || 'Title';
-      pvBody.textContent = b.body || 'Message';
+      clear(pvBody);
+      pvBody.append(markdown(b.body || 'Message'));
       pvBtn.textContent = b.button || (b.action === 'restart' ? 'Restart now' : b.action === 'url' ? 'Open' : 'OK');
       if (!b.title || !b.body) { reach.textContent = 'Write a title and a message to see who it reaches.'; clear(reachList); return; }
       var my = ++seq;
       api('POST', '/popup-rules/preview', Object.assign({}, b, { name: b.name || b.title })).then(function (p) {
         if (my !== seq) return;
         pvTitle.textContent = p.title;
-        pvBody.textContent = p.body;
+        clear(pvBody);
+        pvBody.append(markdown(p.body));
         clear(reach);
         reach.append(h('b', { text: plural(p.failing, 'computer') }), ' match now: ', String(p.with_agent), ' will see it',
           p.no_agent ? ', ' + p.no_agent + ' have no Ordinode Agent yet (install it from Agents)' : '', '.');
@@ -445,7 +476,7 @@
       appField.hidden = check.value !== 'app_missing';
       queryField.hidden = check.value !== 'query';
       urlField.hidden = action.value !== 'url';
-      positionField.hidden = style.value !== 'toast';
+      if (style.value === 'toast' && position.value === 'center') position.value = 'top_right';
       btnLabel.placeholder = action.value === 'restart' ? 'Restart now' : action.value === 'url' ? 'Open' : 'OK';
       schedule();
     }
@@ -492,10 +523,10 @@
       h('div', { class: 'form-row' }, thresholdField, appField, field('Platform', platform), field('Who', group, 'A group from Computers › Groups, or all computers')),
       queryField,
       field('Title', title),
-      field('Message', body, 'You can use {user}, {computer}, {days} (since restart), {updates}, {app}, {failed}'),
+      field('Message', body, 'Markdown: **bold**, *italic*, [link](https://…), - bullets, # heading. Placeholders: {user}, {computer}, {days}, {updates}, {app}, {failed}'),
       h('div', { class: 'form-row' }, field('Button', action), field('Button label', btnLabel), field('Show again', repeat, 'While the computer keeps failing the check')),
       urlField,
-      h('div', { class: 'form-row' }, field('Icon', icon, 'Upload your own (e.g. the Falcon logo) under Icons & branding below'), field('Style', style, 'Toasts need Regina Pro on Macs; otherwise an alert is shown'), positionField),
+      h('div', { class: 'form-row' }, field('Icon', icon, 'Upload your own (e.g. the Falcon logo) under Icons & branding below'), field('Style', style, 'Shown by Regina Pro on Macs (a plain alert where it is not installed)'), positionField),
       h('label', { class: 'check', for: 'pr-enabled' }, enabled, 'On: check computers every 5 minutes and show it automatically'),
       errEl,
       h('div', { class: 'form-actions' }, save, sendNow, button('Cancel', function () { clear(slot); })));

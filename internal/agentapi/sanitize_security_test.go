@@ -34,3 +34,13 @@ func TestSanitizeSecurityUpdatesCompliance(t *testing.T) {
 		t.Fatal("baseline validation")
 	}
 }
+
+func TestCleanBodyKeepsLines(t *testing.T) {
+	got := cleanBody("Hi **you**\r\n\r\n\r\n\r\n- one\x07\n- two  ", 1000)
+	if got != "Hi **you**\n\n- one\n- two" {
+		t.Fatalf("%q", got)
+	}
+	if len(cleanBody(strings.Repeat("é", 800), 1000)) > 1000 {
+		t.Fatal("not clipped")
+	}
+}

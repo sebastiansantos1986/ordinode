@@ -39,7 +39,7 @@ umask 077
 LOCKED=0
 SCRIPT_PATH="${0:A}"   # $0 is the function name inside functions
 
-AGENT_VERSION="2.2.0"
+AGENT_VERSION="2.2.1"
 ROOT="${ORDINODE_ROOT:-}"                       # tests only: install under a prefix
 DIR="$ROOT/Library/Application Support/Ordinode"
 LOGDIR="$ROOT/Library/Logs/Ordinode"
@@ -458,11 +458,12 @@ regina_popup() {
   local -a args
   if [[ "$style" == toast ]]; then
     args=(--mode toast --toast-title "$title" --toast-message "$body" --toast-buttons "$primary,$later"
-          --toast-position "${pos:-top-right}" --toast-auto-dismiss "$POPUP_WAIT")
+          --toast-position "${pos:-top-right}" --position "${pos:-top-right}" --toast-auto-dismiss "$POPUP_WAIT")
     [[ -n "$icon" ]] && args+=(--toast-icon "$icon")
     [[ -n "$sub" ]] && args+=(--toast-subtitle "$sub")
   else
-    args=(--mode alert --title "$title" --message "$body" --alert-buttons "$primary,$later" --alert-timeout "$POPUP_WAIT")
+    args=(--mode alert --title "$title" --message "$body" --alert-buttons "$primary,$later" --alert-timeout "$POPUP_WAIT"
+          --position "${pos:-center}")
     [[ -n "$icon" ]] && args+=(--icon "$icon")
   fi
   as_user "$REGINA" "${args[@]}" >/dev/null 2>&1

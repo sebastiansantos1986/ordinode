@@ -26,7 +26,7 @@ try { if ($n.accent -match '^#[0-9A-Fa-f]{6}$') { $accent = [System.Drawing.Colo
 
 $form = New-Object System.Windows.Forms.Form
 $form.Text = if ($n.app) { [string]$n.app } else { 'Ordinode' }
-$form.StartPosition = 'CenterScreen'
+$form.StartPosition = 'Manual'
 $form.FormBorderStyle = 'FixedDialog'
 $form.MaximizeBox = $false
 $form.MinimizeBox = $false
@@ -47,8 +47,24 @@ $title.Location = New-Object System.Drawing.Point(20, 20)
 $title.Size = New-Object System.Drawing.Size(420, 30)
 $form.Controls.Add($title)
 
+# Markdown to plain text: **bold** / *italic* / `code` lose their markers,
+# [text](url) becomes "text (url)", "- " bullets become "•", "# " headings
+# plain lines.
+function ConvertFrom-Markdown([string]$Text) {
+  $lines = ($Text -replace '\\n', "`n") -split "`r?`n"
+  $out = foreach ($line in $lines) {
+    $t = $line -replace '^\s*#{1,6}\s+', ''
+    $t = $t -replace '^\s*[-*]\s+', ([char]0x2022 + '  ')
+    $t = $t -replace '\[([^\]]+)\]\(([^)\s]+)\)', '$1 ($2)'
+    $t = $t -replace '\*\*([^*]+)\*\*', '$1' -replace '__([^_]+)__', '$1'
+    $t = $t -replace '(?<![\w*])\*([^*\s][^*]*)\*', '$1' -replace '`([^`]+)`', '$1'
+    $t
+  }
+  return ($out -join "`r`n")
+}
+
 $body = New-Object System.Windows.Forms.Label
-$body.Text = [string]$n.body
+$body.Text = ConvertFrom-Markdown ([string]$n.body)
 $body.Location = New-Object System.Drawing.Point(20, 56)
 $body.Size = New-Object System.Drawing.Size(420, 110)
 $form.Controls.Add($body)
@@ -78,6 +94,30 @@ $timer = New-Object System.Windows.Forms.Timer
 $timer.Interval = [Math]::Max(1000, $seconds * 1000)
 $timer.Add_Tick({ $script:choice = 12; $timer.Stop(); $form.Close() })
 $timer.Start()
+# Grow the window to fit the message (up to 400 px of text).
+$textHeight = [Math]::Min(400, $body.GetPreferredSize((New-Object System.Drawing.Size(420, 0))).Height)
+$body.Size = New-Object System.Drawing.Size(420, [Math]::Max(40, $textHeight))
+$buttonTop = $body.Bottom + 16
+$primary.Top = $buttonTop
+$later.Top = $buttonTop
+$form.ClientSize = New-Object System.Drawing.Size(460, ($buttonTop + 50))
+
+# Position on the screen under the mouse pointer (multiple monitors).
+$screen = [System.Windows.Forms.Screen]::FromPoint([System.Windows.Forms.Cursor]::Position).WorkingArea
+$pad = 20
+$w = $form.Width; $h = $form.Height
+$x = $screen.Left + [int](($screen.Width - $w) / 2); $y = $screen.Top + [int](($screen.Height - $h) / 2)
+switch ([string]$n.position) {
+  'top_left'     { $x = $screen.Left + $pad; $y = $screen.Top + $pad }
+  'top'          { $y = $screen.Top + $pad }
+  'top_right'    { $x = $screen.Right - $w - $pad; $y = $screen.Top + $pad }
+  'left'         { $x = $screen.Left + $pad }
+  'right'        { $x = $screen.Right - $w - $pad }
+  'bottom_left'  { $x = $screen.Left + $pad; $y = $screen.Bottom - $h - $pad }
+  'bottom'       { $y = $screen.Bottom - $h - $pad }
+  'bottom_right' { $x = $screen.Right - $w - $pad; $y = $screen.Bottom - $h - $pad }
+}
+$form.Location = New-Object System.Drawing.Point($x, $y)
 $form.Add_Shown({ $form.Activate() })
 [void]$form.ShowDialog()
 $timer.Dispose()

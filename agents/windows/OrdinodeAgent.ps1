@@ -643,6 +643,7 @@ function Invoke-OrdinodePopups {
       button = if ($n.button) { [string]$n.button } elseif ($appearance.primary_label) { [string]$appearance.primary_label } else { 'OK' }
       later = if ($appearance.secondary_label) { [string]$appearance.secondary_label } else { 'Later' }
       app = [string]$appearance.app_name; accent = [string]$appearance.accent_color; wait = 3600
+      position = [string]$n.position
     }
     $b64 = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes(($data | ConvertTo-Json -Compress)))
     $recorded = switch ($primaryAction) { 'url' { 'details' } 'restart' { 'restart' } default { 'dismiss' } }
