@@ -337,6 +337,7 @@
       ctx.mount(crumbs([['Computers'], ['User popups']]),
         pageHead('User popups', 'Tell people when their computer needs something: a restart, missing security software, encryption off. Shown by the Ordinode Agent to the signed-in user.', [h('a', { class: 'btn', href: '#/groups' }, 'Groups'), newBtn]),
         editor,
+        guideCard(edit),
         tableCard(null, table('tbl-min-960', 'Popup rules', ['Popup', 'When', 'Who', 'Status', 'Failing now', 'Shown', 'Repeat', srOnly('Actions')], rows,
           'No popups yet. Use + New popup and start from a template such as Restart reminder.')),
         tableCard('Recent popups', table('tbl-min-720', 'Recent popups', ['Computer', 'Message', 'Answer', 'Sent', 'Seen / answered'], histRows, 'No popups sent yet.')),
@@ -407,18 +408,75 @@
       return button(t.label, function () { setForm(Object.assign({ group_id: group.value, platform: platform.value }, t.rule)); }, 'btn-link');
     })) : null;
 
-    // Live preview: a picture of the popup and who it would reach.
-    var pvIcon = h('span', { class: 'popup-mock-iconwrap' });
-    var pvScreen = h('div', { class: 'popup-screen' });
-    var pvTitle = h('div', { class: 'popup-mock-title' });
-    var pvBody = h('div', { class: 'popup-mock-body' });
-    var pvLater = h('span', { class: 'popup-mock-btn', text: 'Later' });
-    var pvBtn = h('span', { class: 'popup-mock-btn primary' });
+    // Live preview: a small desktop (Mac or Windows) with the popup where it
+    // will appear, and who it would reach.
+    var device = 'mac';
+    var macBtn = h('button', { type: 'button', 'aria-pressed': 'true', text: 'Mac' });
+    var winBtn = h('button', { type: 'button', 'aria-pressed': 'false', text: 'Windows' });
+    var desktop = h('div', { class: 'pv-desktop mac' });
     var reach = h('div', { 'aria-live': 'polite', class: 'card-note' });
     var reachList = h('div');
-    var preview = h('div', { class: 'form' }, h('h3', { text: 'Preview' }),
-      pvScreen,
-      reach, reachList);
+    var pvNote = h('p', { class: 'card-note' });
+    var sample = { title: '', body: '', computer: '' };
+    var preview = h('div', { class: 'form pv-sticky' },
+      h('div', { class: 'card-head' }, h('h3', { text: 'Preview' }), h('div', { class: 'segmented', role: 'group', 'aria-label': 'Preview device' }, macBtn, winBtn)),
+      desktop, pvNote, reach, reachList);
+    function setDevice(d) {
+      device = d;
+      macBtn.setAttribute('aria-pressed', String(d === 'mac'));
+      winBtn.setAttribute('aria-pressed', String(d === 'windows'));
+      renderPreview();
+    }
+    macBtn.addEventListener('click', function () { setDevice('mac'); });
+    winBtn.addEventListener('click', function () { setDevice('windows'); });
+
+    // plainText is what the Windows popup shows (Markdown markers removed).
+    function plainText(t) {
+      return (t || '').replace(/\\n/g, '\n').split('\n').map(function (l) {
+        return l.replace(/^\s*#{1,6}\s+/, '').replace(/^\s*[-*]\s+/, '•  ').replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, '$1 ($2)')
+          .replace(/\*\*([^*]+)\*\*/g, '$1').replace(/__([^_]+)__/g, '$1').replace(/(^|[^\w*])\*([^*\s][^*]*)\*/g, '$1$2').replace(/`([^`]+)`/g, '$1');
+      }).join('\n');
+    }
+
+    function renderPreview() {
+      var b = bodyJSON();
+      var titleText = sample.title || b.title || 'Title';
+      var bodyText = sample.body || b.body || 'Message';
+      var primary = b.button || (b.action === 'restart' ? 'Restart now' : b.action === 'url' ? 'Open' : 'OK');
+      var later = appearance.secondary_label || 'Later';
+      var org = appearance.organization && appearance.organization !== 'Your Organization' ? appearance.organization : '';
+      var toast = b.style === 'toast';
+      clear(desktop);
+      desktop.className = 'pv-desktop ' + device;
+      var area = h('div', { class: 'pv-area pos-' + (b.position || 'center') });
+      var popup;
+      if (device === 'mac') {
+        desktop.append(h('div', { class: 'pv-menubar' }, h('span', { class: 'pv-dot', 'aria-hidden': 'true' }), h('span', { text: 'Finder' }), h('span', { class: 'grow' }), h('span', { text: 'Fri 2:46 PM' })));
+        popup = h('div', { class: 'pv-popup mac ' + (toast ? 'pv-toast' : 'pv-alert') },
+          h('div', { class: 'pv-head' }, iconPreview(b.icon, icons, appearance.logo),
+            h('div', { class: 'pv-titles' }, h('div', { class: 'pv-title', text: titleText }), toast && org ? h('div', { class: 'pv-sub', text: org }) : null),
+            toast ? h('span', { class: 'pv-x', 'aria-hidden': 'true', text: '×' }) : null),
+          h('div', { class: 'pv-body' }, markdown(bodyText)),
+          h('div', { class: 'pv-actions' }, toast ? h('span', { class: 'pv-timer', text: (b.repeat_hours ? '59:59' : '') }) : null, h('span', { class: 'grow' }),
+            h('span', { class: 'pv-btn', text: later }), h('span', { class: 'pv-btn primary', text: primary })));
+        pvNote.textContent = toast ? 'On Macs with Regina Pro: a toast on the screen the person is using. Without Regina Pro, a standard macOS alert.' :
+          'On Macs with Regina Pro: an alert window on the screen the person is using. Without Regina Pro, a standard macOS alert.';
+      } else {
+        popup = h('div', { class: 'pv-popup win' },
+          h('div', { class: 'pv-wtitle' }, h('span', { text: appearance.app_name || 'Ordinode' }), h('span', { class: 'grow' }), h('span', { 'aria-hidden': 'true', text: '✕' })),
+          h('div', { class: 'pv-accent' }),
+          h('div', { class: 'pv-title', text: titleText }),
+          h('div', { class: 'pv-body pre', text: plainText(bodyText) }),
+          h('div', { class: 'pv-actions' }, h('span', { class: 'grow' }), h('span', { class: 'pv-btn', text: later }), h('span', { class: 'pv-btn primary', text: primary })));
+        desktop.append(area);
+        desktop.append(h('div', { class: 'pv-taskbar' }, h('span', { class: 'pv-start', 'aria-hidden': 'true' }), h('span', { class: 'grow' }), h('span', { text: '2:46 PM' })));
+        area.append(popup);
+        pvNote.textContent = 'On Windows: the Ordinode popup window (formatting shown as plain text) at the same position.';
+        return;
+      }
+      area.append(popup);
+      desktop.append(area);
+    }
 
     function bodyJSON() {
       var c = check.value;
@@ -435,28 +493,18 @@
     }
 
     var seq = 0, timer = null;
-    var mock = h('div', { class: 'popup-mock', role: 'img', 'aria-label': 'Popup preview' },
-      h('div', { class: 'popup-mock-head' }, pvIcon, h('div', null, pvTitle, pvBody)), h('div', { class: 'popup-mock-actions' }, pvLater, pvBtn));
-    pvScreen.append(mock);
     function refreshPreview() {
       var b = bodyJSON();
-      clear(pvIcon);
-      pvIcon.append(iconPreview(b.icon, icons, appearance.logo));
-      pvScreen.className = 'popup-screen ' + (b.style === 'toast' ? 'toast' : 'alert') + ' pos-' + (b.position || 'center');
-      pvLater.textContent = appearance.secondary_label || 'Later';
-      pvTitle.textContent = b.title || 'Title';
-      clear(pvBody);
-      pvBody.append(markdown(b.body || 'Message'));
-      pvBtn.textContent = b.button || (b.action === 'restart' ? 'Restart now' : b.action === 'url' ? 'Open' : 'OK');
+      sample = { title: '', body: '' };
+      renderPreview();
       if (!b.title || !b.body) { reach.textContent = 'Write a title and a message to see who it reaches.'; clear(reachList); return; }
       var my = ++seq;
       api('POST', '/popup-rules/preview', Object.assign({}, b, { name: b.name || b.title })).then(function (p) {
         if (my !== seq) return;
-        pvTitle.textContent = p.title;
-        clear(pvBody);
-        pvBody.append(markdown(p.body));
+        if (p.failing) { sample = { title: p.title, body: p.body }; renderPreview(); }
         clear(reach);
-        reach.append(h('b', { text: plural(p.failing, 'computer') }), ' match now: ', String(p.with_agent), ' will see it',
+        reach.append(p.failing ? 'Shown as ' + (p.computers[0] && p.computers[0].hostname || 'the first computer') + ' would see it. ' : '',
+          h('b', { text: plural(p.failing, 'computer') }), ' match now: ', String(p.with_agent), ' will see it',
           p.no_agent ? ', ' + p.no_agent + ' have no Ordinode Agent yet (install it from Agents)' : '', '.');
         clear(reachList);
         if (p.computers.length) {
@@ -534,6 +582,41 @@
     O.applyRole(slot);
     setForm(rule);
     name.focus();
+  }
+
+  // How popups work: a short guide with ready-to-use examples.
+  var USE_CASES = [
+    ['Restart reminders', 'Computers not restarted for 14 days get “Time to restart” once a day with a Restart now button. Restarts install pending updates and fix most slowness.', 'Restart reminder'],
+    ['Security software missing', 'When CrowdStrike Falcon (or any app) is missing or not reporting, ask the person to reinstall it from Self Service. Upload the Falcon logo as the icon.', 'CrowdStrike missing'],
+    ['Encryption and firewall', 'FileVault / BitLocker or the firewall turned off: explain the risk and how to get help.', 'FileVault / BitLocker off'],
+    ['Updates waiting', 'OS updates waiting for days: a toast in the corner, repeated daily until they are installed.', 'Updates waiting'],
+    ['Announcements', 'Maintenance windows, new policies, outages, welcome messages for new hires: choose Everyone in scope and Send now.', 'Announcement'],
+    ['Compliance', 'Macs failing CIS or NIST checks (set a baseline in Agent settings): tell people what to fix, or send them to a help page.', null]
+  ];
+  function guideCard(edit) {
+    var open = false;
+    try { open = !localStorage.getItem('ordinode.popups.guide.closed'); } catch (e) { open = true; }
+    var d = h('details', { class: 'card guide' }, h('summary', { text: 'How popups work' }),
+      h('div', { class: 'grid-2' },
+        h('div', { class: 'form' },
+          h('ol', { class: 'steps' },
+            h('li', null, h('b', { text: 'Pick a check. ' }), 'Not restarted for N days, an app missing, encryption or firewall off, updates waiting, compliance failures, any search, or everyone (announcements).'),
+            h('li', null, h('b', { text: 'Pick who. ' }), 'All computers, a platform, or a group from Computers › Groups (smart groups follow a search; static groups are hand-picked).'),
+            h('li', null, h('b', { text: 'Write the message. ' }), 'Markdown works: **bold**, *italic*, [links](https://…), - bullets, # headings. {user}, {computer}, {days}, {updates}, {app} and {failed} are filled in for each computer.'),
+            h('li', null, h('b', { text: 'Choose the look. ' }), 'Alert (a window with buttons) or toast (compact, like a notification), the position on the screen, and an icon: your logo, an uploaded icon or a built-in one.'),
+            h('li', null, h('b', { text: 'Choose the button. ' }), 'Just close, open a link (a help page, Jamf Self Service, Company Portal) or restart. Nothing happens unless the person clicks it.'),
+            h('li', null, h('b', { text: 'Send now or turn it on. ' }), 'Send now shows it once to every computer that matches. A rule that is On is checked every 5 minutes and repeats at the interval you choose while the computer still fails the check; fixed computers stop getting it.')),
+          h('p', { class: 'card-note', text: 'Popups appear within 2 minutes on computers with the Ordinode Agent, on the screen the person is using. Every answer (OK, Later, link opened, restart, no answer) shows under Recent popups.' })),
+        h('div', { class: 'form' },
+          h('h3', { text: 'Ideas' }),
+          h('ul', { class: 'use-cases' }, USE_CASES.map(function (u) {
+            var tpl = u[2] ? TEMPLATES.filter(function (t) { return t.label === u[2]; })[0] : null;
+            return h('li', null, h('b', { text: u[0] }), h('div', { class: 'muted small', text: u[1] }),
+              tpl && !O.isViewer() ? button('Use this', function () { edit(Object.assign({}, tpl.rule)); }, 'btn-link') : null);
+          })))));
+    d.open = open;
+    d.addEventListener('toggle', function () { try { if (!d.open) localStorage.setItem('ordinode.popups.guide.closed', '1'); else localStorage.removeItem('ordinode.popups.guide.closed'); } catch (e) { /* storage off */ } });
+    return d;
   }
 
   // Icons & branding: organization name and logo, icon library.

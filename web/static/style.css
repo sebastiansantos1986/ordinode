@@ -718,3 +718,60 @@ td.right .btn-link + .btn-link { margin-left: 14px; }
 .md .md-h { font-weight: 600; color: var(--text); margin-top: 2px; }
 .md .md-li { padding-left: 4px; }
 .md code { font-family: var(--mono); font-size: 12px; background: var(--surface-2); padding: 0 4px; border-radius: 4px; }
+
+/* Popup preview: a small Mac / Windows desktop */
+.pv-sticky { position: sticky; top: 12px; align-self: start; }
+.pv-desktop { position: relative; aspect-ratio: 16 / 10; border-radius: 12px; overflow: hidden; display: flex; flex-direction: column;
+  border: 1px solid var(--border); box-shadow: 0 10px 30px rgba(0, 0, 0, .25); font-size: 12px; color: #1D2433; }
+.pv-desktop.mac { background: linear-gradient(135deg, #3A4C8C 0%, #6B4E9E 45%, #C46C9A 100%); }
+.pv-desktop.windows { background: linear-gradient(160deg, #0B3D91 0%, #1767C6 55%, #4FA3E3 100%); }
+.pv-menubar { height: 20px; flex: none; display: flex; align-items: center; gap: 10px; padding: 0 10px; font-size: 11px; color: #fff;
+  background: rgba(20, 20, 30, .35); backdrop-filter: blur(6px); }
+.pv-menubar .pv-dot { width: 9px; height: 9px; border-radius: 50%; background: #fff; opacity: .9; }
+.pv-menubar .grow, .pv-actions .grow, .pv-wtitle .grow, .pv-taskbar .grow { flex: 1; }
+.pv-taskbar { height: 26px; flex: none; display: flex; align-items: center; gap: 8px; padding: 0 10px; color: #fff; font-size: 11px; background: rgba(15, 20, 35, .75); }
+.pv-start { width: 12px; height: 12px; background: linear-gradient(90deg, #fff 45%, transparent 45% 55%, #fff 55%); opacity: .85; }
+.pv-area { flex: 1; display: flex; padding: 12px; min-height: 0; }
+.pv-area.pos-center { justify-content: center; align-items: center; }
+.pv-area.pos-top_right { justify-content: flex-end; align-items: flex-start; }
+.pv-area.pos-top { justify-content: center; align-items: flex-start; }
+.pv-area.pos-top_left { justify-content: flex-start; align-items: flex-start; }
+.pv-area.pos-right { justify-content: flex-end; align-items: center; }
+.pv-area.pos-left { justify-content: flex-start; align-items: center; }
+.pv-area.pos-bottom_right { justify-content: flex-end; align-items: flex-end; }
+.pv-area.pos-bottom { justify-content: center; align-items: flex-end; }
+.pv-area.pos-bottom_left { justify-content: flex-start; align-items: flex-end; }
+.pv-popup { background: rgba(250, 250, 252, .97); border-radius: 12px; box-shadow: 0 12px 28px rgba(0, 0, 0, .35); padding: 12px 14px;
+  display: flex; flex-direction: column; gap: 8px; max-height: 100%; overflow: hidden; }
+.pv-popup.mac.pv-alert { width: 62%; }
+.pv-popup.mac.pv-toast { width: 46%; border-radius: 14px; padding: 10px 12px; gap: 6px; }
+.pv-popup.win { width: 58%; border-radius: 6px; padding: 0 0 10px; gap: 6px; }
+.pv-head { display: flex; gap: 10px; align-items: flex-start; }
+.pv-titles { flex: 1; min-width: 0; }
+.pv-title { font-weight: 600; font-size: 13px; color: #11151F; }
+.pv-popup.pv-toast .pv-title { font-size: 12px; }
+.pv-sub { font-size: 10.5px; color: #5D6679; }
+.pv-x { color: #8A93A6; font-size: 14px; line-height: 1; }
+.pv-body { font-size: 11.5px; color: #3A4150; line-height: 1.45; overflow: hidden; }
+.pv-body.pre { white-space: pre-wrap; }
+.pv-body a { color: #2563EB; }
+.pv-body code { background: #ECEEF3; color: #11151F; }
+.pv-popup .popup-mock-icon { width: 34px; height: 34px; flex: none; }
+.pv-popup .popup-mock-icon.glyph { background: #ECEEF3; font-size: 20px; border-radius: 8px; }
+.pv-popup.pv-toast .popup-mock-icon { width: 26px; height: 26px; }
+.pv-actions { display: flex; align-items: center; gap: 6px; }
+.pv-popup.win .pv-actions, .pv-popup.win .pv-title, .pv-popup.win .pv-body { padding: 0 12px; }
+.pv-timer { font-size: 10.5px; color: #8A93A6; font-variant-numeric: tabular-nums; }
+.pv-btn { border: 1px solid #D0D5DD; border-radius: 6px; padding: 3px 10px; font-size: 11px; background: #fff; color: #1D2433; white-space: nowrap; }
+.pv-btn.primary { background: #2563EB; border-color: #2563EB; color: #fff; }
+.pv-wtitle { display: flex; align-items: center; gap: 8px; padding: 6px 10px; font-size: 11px; color: #3A4150; background: #F2F4F7; border-radius: 6px 6px 0 0; }
+.pv-accent { height: 3px; background: #2563EB; margin-top: -6px; }
+
+.guide summary { font-weight: 600; cursor: pointer; }
+.guide[open] summary { margin-bottom: 12px; }
+.guide .steps li { margin-bottom: 8px; }
+.use-cases { list-style: none; margin: 0; padding: 0; display: grid; gap: 10px; }
+.use-cases li { border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; display: flex; flex-direction: column; gap: 2px; align-items: flex-start; }
+.pv-popup.mac.pv-toast { width: 54%; }
+.pv-actions { flex-wrap: wrap; justify-content: flex-end; row-gap: 6px; }
+.pv-btn { max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
