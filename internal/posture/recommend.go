@@ -9,10 +9,11 @@ import (
 	"strings"
 
 	"github.com/sebastiansantos1986/ordinode/internal/core"
+	"github.com/sebastiansantos1986/ordinode/internal/intel"
 )
 
 // maxRecommendations caps the ranked fix list.
-const maxRecommendations = 60
+const maxRecommendations = 150
 
 var (
 	reTrailingVersion = regexp.MustCompile(`\s+v?\d[\w.\-()]*$`)
@@ -28,6 +29,9 @@ type recAcc struct {
 	sources   map[string]bool
 	appNames  map[string]int
 	remedies  map[string]int
+	devCVEs   map[string]int
+	devVer    map[string]string
+	devName   map[string][2]string
 }
 
 // recKey classifies one device vulnerability into the fix that clears it:
@@ -57,6 +61,9 @@ func recKey(d *core.FleetDevice, v core.Vulnerability) (kind, product string, ok
 	p := strings.TrimSpace(reTrailingVersion.ReplaceAllString(strings.TrimSpace(v.Product), ""))
 	if p == "" {
 		return "", "", false
+	}
+	if n := intel.ProductName(p); n != "" {
+		return "app", n, true // CrowdStrike "Chrome" and NVD "Google Chrome" are one fix
 	}
 	if strings.HasPrefix(strings.ToLower(p), "macos") || strings.HasPrefix(strings.ToLower(p), "windows") {
 		return "os", p, true
@@ -100,11 +107,19 @@ func recommend(devices []core.FleetDevice) []core.Recommendation {
 			if a == nil {
 				a = &recAcc{Recommendation: core.Recommendation{Kind: kind, Platform: d.Platform, Product: product},
 					devices: map[string]bool{}, cves: map[string]int{}, exploited: map[string]bool{}, critical: map[string]bool{},
-					sources: map[string]bool{}, appNames: map[string]int{}, remedies: map[string]int{}}
+					sources: map[string]bool{}, appNames: map[string]int{}, remedies: map[string]int{},
+					devCVEs: map[string]int{}, devVer: map[string]string{}, devName: map[string][2]string{}}
 				acc[key] = a
 				order = append(order, key)
 			}
 			a.devices[d.ID] = true
+			a.devCVEs[d.ID]++
+			a.devName[d.ID] = [2]string{firstNonEmpty(d.Hostname, d.SerialNumber, d.ID), firstNonEmpty(d.User.Name, d.User.Email)}
+			if ver := installedVersionOf(v, kind, d); ver != "" {
+				if cur, ok := a.devVer[d.ID]; !ok || core.CompareVersions(ver, cur) < 0 {
+					a.devVer[d.ID] = ver
+				}
+			}
 			risk := core.VulnRisk(v.Severity, v.Score, v.EPSS, v.KEV, v.Exploit)
 			if risk > a.cves[v.CVE] {
 				a.cves[v.CVE] = risk
@@ -145,8 +160,9 @@ func recommend(devices []core.FleetDevice) []core.Recommendation {
 		a := acc[key]
 		r := a.Recommendation
 		r.Devices, r.CVEs, r.Exploited, r.Critical = len(a.devices), len(a.cves), len(a.exploited), len(a.critical)
-		r.Priority = core.VulnPriority(r.Risk)
-		r.Score = math.Round((float64(r.Risk)*(1+math.Log10(float64(r.Devices)))+math.Min(float64(r.CVEs), 50)*0.2)*10) / 10
+		r.Priority = recPriority(r)
+		r.Score = recScore(r)
+		r.WorstDevices, r.Outdated = worstDevices(a, r)
 		r.Sources = sortedKeys(a.sources)
 		type cr struct {
 			id   string
@@ -240,4 +256,67 @@ func topKey(m map[string]int) string {
 		}
 	}
 	return best
+}
+
+// installedVersionOf is the version a vulnerability was found on: the
+// trailing version of its product ("Google Chrome 114.0.5735.134"), or the
+// OS version for OS fixes.
+func installedVersionOf(v core.Vulnerability, kind string, d *core.FleetDevice) string {
+	if kind == "os" {
+		return d.OS.Version
+	}
+	m := reTrailingVersion.FindString(strings.TrimSpace(v.Product))
+	return strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(m), "v"))
+}
+
+// recPriority: Fix now when the fix clears an actively exploited CVE;
+// This week for critical or likely-to-be-exploited CVEs; This month for
+// high ones; else Watch.
+func recPriority(r core.Recommendation) string {
+	switch {
+	case r.Exploited > 0:
+		return core.PriorityFixNow
+	case r.Risk >= 70:
+		return core.PriorityThisWeek
+	case r.Risk >= 45:
+		return core.PriorityThisMonth
+	}
+	return core.PriorityWatch
+}
+
+// recScore orders fixes: exploited CVEs cleared (up to 10), the highest
+// exploit chance, critical CVEs, worst risk and CVE count, scaled by reach
+// (1 + log10 devices).
+func recScore(r core.Recommendation) float64 {
+	epss := 0.0
+	if r.MaxEPSS != nil {
+		epss = *r.MaxEPSS
+	}
+	w := 10*math.Min(float64(r.Exploited), 10) + 20*math.Min(1, epss*2) + 15*math.Min(1, float64(r.Critical)/10) +
+		float64(r.Risk)/10 + 0.02*math.Min(float64(r.CVEs), 500)
+	return math.Round(w*(1+math.Log10(float64(max(r.Devices, 1))))*10) / 10
+}
+
+// worstDevices lists the devices with the most CVEs of a fix and counts
+// the ones 3+ major versions behind its target (apps only).
+func worstDevices(a *recAcc, r core.Recommendation) ([]core.RecDevice, int) {
+	list := make([]core.RecDevice, 0, len(a.devCVEs))
+	outdated := 0
+	tm := majorOf(r.Target)
+	for id, n := range a.devCVEs {
+		nm := a.devName[id]
+		dv := core.RecDevice{ID: id, Hostname: nm[0], User: nm[1], Version: a.devVer[id], CVEs: n}
+		if r.Kind == "app" && tm > 0 && dv.Version != "" && majorOf(dv.Version) > 0 && tm-majorOf(dv.Version) >= 3 {
+			dv.Outdated = true
+			outdated++
+		}
+		list = append(list, dv)
+	}
+	sort.Slice(list, func(i, j int) bool {
+		if list[i].CVEs != list[j].CVEs {
+			return list[i].CVEs > list[j].CVEs
+		}
+		return list[i].Hostname < list[j].Hostname
+	})
+	return list[:min(8, len(list))], outdated
 }

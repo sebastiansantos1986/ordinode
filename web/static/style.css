@@ -653,3 +653,5 @@ html:not([data-theme="light"]) i.swatch.tone-unknown { background: #4B5878; }
 .rec-cves { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
 .rec-cves .chip { border: 1px solid; border-radius: 999px; padding: 1px 8px; font-size: 12px; text-decoration: none; }
 .rec-foot { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; }
+.rec-warn { margin: 0; padding: 6px 10px; border-radius: var(--radius-sm); background: var(--red-bg); color: var(--text); }
+.rec-devices summary { cursor: pointer; font-size: 13px; color: var(--primary); }

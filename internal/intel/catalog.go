@@ -105,3 +105,31 @@ var leadingVersion = regexp.MustCompile(`\d+(?:\.\d+)*`)
 func cleanVersion(v string) string {
 	return leadingVersion.FindString(v)
 }
+
+// aliases are other vendors' names for catalog products (CrowdStrike
+// Spotlight product names without the version).
+var aliases = map[string]string{
+	"chrome": "chrome", "chrome enterprise": "chrome", "google chrome enterprise": "chrome",
+	"edge": "edge", "microsoft edge chromium": "edge",
+	"acrobat reader": "acrobat-reader", "acrobat reader dc": "acrobat-reader", "acrobat reader dc continuous": "acrobat-reader",
+	"adobe acrobat reader dc continuous": "acrobat-reader", "acrobat dc": "acrobat", "acrobat dc continuous": "acrobat",
+	"acrobat": "acrobat", "zoom client": "zoom", "zoom meetings": "zoom", "vs code": "vscode", "vlc": "vlc",
+	"notepad++": "notepadpp", "7zip": "7zip", "teams": "", "thunderbird": "thunderbird",
+}
+
+// ProductName returns the catalog name ("Google Chrome") for an app or
+// vendor product name ("Chrome", "Google Chrome.app", "Acrobat Reader DC
+// Continuous"), or "" when it is not a catalog product.
+func ProductName(name string) string {
+	n := normName(name)
+	if id, ok := aliases[n]; ok {
+		if p := productByID[id]; p != nil {
+			return p.Name
+		}
+		return ""
+	}
+	if p := matchProduct(n); p != nil {
+		return p.Name
+	}
+	return ""
+}

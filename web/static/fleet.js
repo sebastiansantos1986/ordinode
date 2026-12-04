@@ -1101,6 +1101,16 @@
       h('p', { class: 'rec-why', text: r.why }),
       h('dl', { class: 'rec-facts' }, facts.map(function (f) { return h('div', null, h('dt', { text: f[0] }), h('dd', { text: f[1] })); })),
       r.remediation && !r.target ? h('p', { class: 'small', text: 'How to fix: ' + r.remediation }) : null,
+      r.outdated ? h('p', { class: 'rec-warn small' }, h('b', { text: plural(r.outdated, 'device') + ' very outdated' }),
+        ' (3 or more major versions behind ' + r.target + '). They carry most of these CVEs: update them first or check whether the app is still needed.') : null,
+      (r.worst_devices || []).length ? h('details', { class: 'rec-devices' }, h('summary', { text: 'Devices with the most vulnerabilities' }),
+        h('div', { class: 'inner-table' }, h('table', { class: 'tbl' }, h('thead', null, h('tr', null, ['Device', 'User', 'Installed', 'CVEs'].map(function (t) { return h('th', { scope: 'col', text: t }); }))),
+          h('tbody', null, r.worst_devices.map(function (d) {
+            return h('tr', null, h('td', null, h('a', { href: '#/posture/devices/' + enc(d.id), text: d.hostname })),
+              h('td', { text: d.user || '—' }),
+              h('td', null, h('span', { class: 'mono', text: d.version || '—' }), d.outdated ? [' ', pill('Very outdated', 'red')] : null),
+              h('td', { text: nf(d.cves) }));
+          }))))) : null,
       h('div', { class: 'rec-cves' }, h('span', { class: 'muted small', text: 'Top CVEs: ' }),
         (r.top_cves || []).map(function (c) { return h('a', { class: 'chip mono', href: 'https://nvd.nist.gov/vuln/detail/' + enc(c), target: '_blank', rel: 'noopener', text: c }); })),
       h('div', { class: 'rec-foot' },
@@ -1119,8 +1129,8 @@
       var count = function (p) { return recs.filter(function (r) { return r.priority === p; }).length; };
       var exploited = recs.reduce(function (n, r) { return n + (r.exploited || 0); }, 0);
       var tiles = h('div', { class: 'stats' },
-        O.statTile('Fix now', nf(count('fix_now')), 'actively exploited or critical and likely', null),
-        O.statTile('This week', nf(count('this_week')), 'high risk', null),
+        O.statTile('Fix now', nf(count('fix_now')), 'fixes that clear actively exploited CVEs', null),
+        O.statTile('This week', nf(count('this_week')), 'critical or likely to be exploited', null),
         O.statTile('Exploited CVEs', nf(exploited), 'across the suggested fixes', null),
         O.statTile('Fixes suggested', nf(recs.length), 'ranked by risk and reach', null));
       function draw() {
@@ -1151,8 +1161,9 @@
         h('div', { class: 'toolbar' }, plat, pri, kind),
         listEl,
         h('details', { class: 'card' }, h('summary', { text: 'How Ordinode ranks fixes' }),
-          h('p', { class: 'small', text: 'Each CVE gets a risk score from 0 to 100: its severity (CVSS × 7), plus its chance of being exploited in the next 30 days (FIRST EPSS), plus 10 when a public exploit exists. CVEs in the CISA Known Exploited Vulnerabilities catalog score at least 85. Fix now = 80 or more, This week = 60 or more, This month = 35 or more.' }),
-          h('p', { class: 'small', text: 'CVEs are grouped into the update that clears them (an app or the OS on one platform). Fixes are ordered by their worst CVE, weighted by how many devices they reach. App vulnerabilities come from the NIST National Vulnerability Database for common apps (browsers, Zoom, Slack, Acrobat, 7-Zip and more), matched to the versions Jamf, Intune and CrowdStrike report.' }),
+          h('p', { class: 'small', text: 'Each CVE gets a risk score from 0 to 100: its severity (CVSS × 7), plus its chance of being exploited in the next 30 days (FIRST EPSS), plus 10 when a public exploit exists. CVEs in the CISA Known Exploited Vulnerabilities catalog score at least 85.' }),
+          h('p', { class: 'small', text: 'Fix now = the update clears at least one actively exploited CVE (CISA KEV). This week = critical or likely to be exploited. This month = high. Within each, fixes are ordered by how many exploited CVEs they clear, the highest exploit chance, critical CVEs and how many devices they reach.' }),
+          h('p', { class: 'small', text: 'CVEs are grouped into the update that clears them (an app or the OS on one platform); CrowdStrike and NIST names for the same app are merged. App vulnerabilities come from the NIST National Vulnerability Database for common apps (browsers, Zoom, Slack, Acrobat, 7-Zip and more), matched to the versions Jamf, Intune and CrowdStrike report.' }),
           strip));
     });
   }

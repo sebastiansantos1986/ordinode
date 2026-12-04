@@ -323,6 +323,20 @@ type Recommendation struct {
 	Query string `json:"query,omitempty"`
 	// PlanApp is the update-plan Software clause (apps only).
 	PlanApp string `json:"plan_app,omitempty"`
+	// WorstDevices: the devices with the most CVEs of this fix (up to 8);
+	// Outdated counts the devices 3+ major versions behind Target.
+	WorstDevices []RecDevice `json:"worst_devices"`
+	Outdated     int         `json:"outdated"`
+}
+
+// RecDevice is one device of a Recommendation.
+type RecDevice struct {
+	ID       string `json:"id"`
+	Hostname string `json:"hostname"`
+	User     string `json:"user,omitempty"`
+	Version  string `json:"version,omitempty"`
+	CVEs     int    `json:"cves"`
+	Outdated bool   `json:"outdated"`
 }
 
 // FeedKinds lists every feed.
