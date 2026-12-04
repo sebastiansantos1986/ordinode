@@ -179,6 +179,7 @@ func (s *Service) Enroll(ctx context.Context, req core.AgentEnrollRequest) (*cor
 		CertSerial:        core.SerialString(cert.SerialNumber),
 		CertNotAfter:      &notAfter,
 		EnrollmentTokenID: tok.ID,
+		TrustSerial:       tok.TrustSerial && tok.DeviceID == "",
 		Health:            core.AgentHealth{AssignedUser: in.assignedUser, Model: in.model, Architecture: in.architecture},
 		PendingLink:       res.pending,
 		EnrolledAt:        now,

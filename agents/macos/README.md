@@ -1,0 +1,63 @@
+# Ordinode Agent for macOS
+
+Two editions live here:
+
+- **`ordinode-agent.sh`: the script agent (recommended).** A read-only zsh
+  agent that uses only what every Mac has (zsh, curl, openssl, PlistBuddy,
+  launchd). Nothing to build, sign or notarize, so it can be pushed with one
+  command or a Jamf policy. Ordinode serves it at
+  `https://<server>/agent/download/macos.sh`.
+- `OrdinodeAgent/`: the Swift app (end-user notifications); needs Xcode
+  and a Developer ID to build and distribute.
+
+## What the script agent reports (hourly)
+
+Computer name, serial number, model, architecture, signed-in user, macOS
+version and build, uptime, installed apps (`/Applications`,
+`/Applications/Utilities`, every user's `~/Applications`), FileVault,
+firewall, Gatekeeper, System Integrity Protection, automatic login, pending
+macOS updates (daily, from `softwareupdate --no-scan`), and, when the
+console sets a compliance baseline (Settings › Agent settings), the result of
+Ordinode's read-only mSCP check (daily). It never changes settings.
+
+## Install
+
+Create an enrollment token in **Computers › Agents** and copy its macOS
+command. It downloads the script from your server, checks its SHA-256 and
+runs `install`, which asks for the token (hidden):
+
+    curl -fsSL https://<server>/agent/download/macos.sh -o /tmp/ordinode-agent.sh \
+      && echo '<sha256>  /tmp/ordinode-agent.sh' | shasum -a 256 -c - \
+      && sudo zsh /tmp/ordinode-agent.sh install --server https://<server>
+
+Servers with their own Ordinode TLS certificate (`MDM_TLS_AUTO`) add
+`--ca-sha256 <hex>`: the agent downloads the CA, checks the fingerprint and
+pins it.
+
+**Jamf:** add the script to Jamf and run it from a policy with the
+parameters `install --server https://<server> --token <token>` (or set
+`ORDINODE_TOKEN`). Tick *Match computers by serial number* on the token so the
+agent joins the Mac's Jamf record.
+
+Files: `/Library/Application Support/Ordinode/` (root-only: key, certificate,
+state), `/Library/LaunchDaemons/com.ordinode.agent.plist`,
+`/Library/Logs/Ordinode/agent.log`.
+
+    sudo zsh "/Library/Application Support/Ordinode/ordinode-agent.sh" status
+    sudo zsh "/Library/Application Support/Ordinode/ordinode-agent.sh" run
+    sudo zsh "/Library/Application Support/Ordinode/ordinode-agent.sh" uninstall
+
+## Identity
+
+First run: an ECDSA P-256 key is created (root-only file), a CSR and the
+one-time token go to `POST /agent/v1/enroll`, and the issued client
+certificate (wrapped with the key in a PKCS#12 file for curl) is used for
+mutual TLS on every later call. The token is deleted once enrollment
+succeeds; the certificate is renewed when the server asks.
+
+## Tested
+
+End to end against a local Ordinode server (TLS with its own CA): install
+from the console command, enrollment, heartbeat, inventory, compliance check
+download and results, uninstall, with the macOS commands simulated. Not yet
+run on a real Mac.

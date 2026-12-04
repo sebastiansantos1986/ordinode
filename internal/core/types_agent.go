@@ -96,6 +96,9 @@ type Agent struct {
 	CertSerial        string      `json:"cert_serial,omitempty"`
 	CertNotAfter      *time.Time  `json:"cert_not_after,omitempty"`
 	EnrollmentTokenID string      `json:"enrollment_token_id,omitempty"`
+	// TrustSerial (copied from the token at enrollment): posture matches
+	// this agent to other sources by its reported serial number.
+	TrustSerial bool `json:"trust_serial"`
 	// Health is the latest heartbeat (zero value until the first one).
 	Health     AgentHealth `json:"health"`
 	EnrolledAt time.Time   `json:"enrolled_at"`
@@ -135,9 +138,51 @@ type AgentHealth struct {
 	Online         *bool      `json:"online,omitempty"`
 	// InstalledKBs: Windows hotfix IDs ("KB5032190"), normalized with
 	// NormalizeKB, deduplicated, at most MaxAgentKBs. nil = not reported.
-	InstalledKBs   []string   `json:"installed_kbs,omitempty"`
-	InstalledKBsAt *time.Time `json:"installed_kbs_at,omitempty"`
+	InstalledKBs   []string             `json:"installed_kbs,omitempty"`
+	InstalledKBsAt *time.Time           `json:"installed_kbs_at,omitempty"`
+	Security       *AgentSecurity       `json:"security,omitempty"`
+	PendingUpdates []AgentPendingUpdate `json:"pending_updates,omitempty"`
+	UpdatesAt      *time.Time           `json:"updates_at,omitempty"`
+	Compliance     *AgentCompliance     `json:"compliance,omitempty"`
 }
+
+// AgentSecurity is the security state an agent reads on the device (nil
+// = not reported / not applicable on the platform).
+type AgentSecurity struct {
+	Firewall      *bool `json:"firewall,omitempty"`
+	Gatekeeper    *bool `json:"gatekeeper,omitempty"` // macOS
+	SIP           *bool `json:"sip,omitempty"`        // macOS System Integrity Protection
+	SecureBoot    *bool `json:"secure_boot,omitempty"`
+	TPM           *bool `json:"tpm,omitempty"`            // Windows: TPM present and ready
+	Antivirus     *bool `json:"antivirus,omitempty"`      // Windows: Defender real-time protection on
+	AutoLogin     *bool `json:"auto_login,omitempty"`     // automatic login enabled
+	SignaturesAge *int  `json:"signatures_age,omitempty"` // Windows: Defender signature age in days
+}
+
+// AgentPendingUpdate is one OS update the device offers but has not
+// installed (macOS softwareupdate, Windows Update).
+type AgentPendingUpdate struct {
+	Name     string `json:"name"`
+	Version  string `json:"version,omitempty"`
+	Restart  bool   `json:"restart,omitempty"`
+	Security bool   `json:"security,omitempty"`
+}
+
+// AgentCompliance is the result of the last compliance check the agent
+// ran (macOS: the Ordinode mSCP check script of the policy's baseline).
+type AgentCompliance struct {
+	Baseline  string     `json:"baseline"`
+	MacOS     string     `json:"macos,omitempty"`
+	CheckedAt *time.Time `json:"checked_at,omitempty"`
+	Checked   int        `json:"checked"`
+	Failed    []string   `json:"failed"`
+}
+
+// Agent limits for the blocks above.
+const (
+	MaxAgentPendingUpdates = 100
+	MaxAgentFailedRules    = 600
+)
 
 // AgentFilter selects agents. Results ordered by CreatedAt descending, then ID.
 type AgentFilter struct {
@@ -166,13 +211,17 @@ type AgentEnrollmentToken struct {
 	Platform    Platform `json:"platform,omitempty"` // "" = any
 	// DeviceID binds the token to one device (MDM-driven agent install:
 	// AgentDeployer creates a single-use token bound to the device).
-	DeviceID   string     `json:"device_id,omitempty"`
-	MaxUses    int        `json:"max_uses"` // 0 = unlimited (only for unbound tokens)
-	Uses       int        `json:"uses"`
-	ExpiresAt  time.Time  `json:"expires_at"`
-	RevokedAt  *time.Time `json:"revoked_at,omitempty"`
-	LastUsedAt *time.Time `json:"last_used_at,omitempty"`
-	CreatedAt  time.Time  `json:"created_at"`
+	DeviceID string `json:"device_id,omitempty"`
+	MaxUses  int    `json:"max_uses"` // 0 = unlimited (only for unbound tokens)
+	Uses     int    `json:"uses"`
+	// TrustSerial: agents enrolled with this token are matched to devices
+	// from Jamf / Intune / CrowdStrike by the serial number they report
+	// (fleet rollouts). Anyone holding the token can claim a serial.
+	TrustSerial bool       `json:"trust_serial"`
+	ExpiresAt   time.Time  `json:"expires_at"`
+	RevokedAt   *time.Time `json:"revoked_at,omitempty"`
+	LastUsedAt  *time.Time `json:"last_used_at,omitempty"`
+	CreatedAt   time.Time  `json:"created_at"`
 }
 
 // Agent enrollment token lifetimes.
@@ -193,6 +242,7 @@ type CreateAgentTokenRequest struct {
 	DeviceID    string     `json:"device_id,omitempty"`
 	MaxUses     int        `json:"max_uses"`
 	ExpiresAt   *time.Time `json:"expires_at,omitempty"`
+	TrustSerial bool       `json:"trust_serial"`
 }
 
 // ---------------------------------------------------------------------------
@@ -259,20 +309,24 @@ type AgentRenewRequest struct {
 // AgentHeartbeat is the body of POST PathAgentHeartbeat. Only the fields an
 // agent owns are accepted (never IDs, status or enrollment state).
 type AgentHeartbeat struct {
-	SeenAt         *time.Time `json:"seen_at,omitempty"`
-	Hostname       string     `json:"hostname,omitempty"`
-	Model          string     `json:"model,omitempty"`
-	Architecture   string     `json:"architecture,omitempty"`
-	AssignedUser   string     `json:"assigned_user,omitempty"`
-	AgentVersion   string     `json:"agent_version,omitempty"`
-	DiskEncrypted  *bool      `json:"disk_encrypted,omitempty"`
-	UptimeSeconds  *int64     `json:"uptime_seconds,omitempty"`
-	LastRebootAt   *time.Time `json:"last_reboot_at,omitempty"`
-	RebootPending  *bool      `json:"reboot_pending,omitempty"`
-	BatteryPercent *int       `json:"battery_percent,omitempty"`
-	Online         *bool      `json:"online,omitempty"`
-	InstalledKBs   []string   `json:"installed_kbs,omitempty"`
-	InstalledKBsAt *time.Time `json:"installed_kbs_at,omitempty"`
+	SeenAt         *time.Time           `json:"seen_at,omitempty"`
+	Hostname       string               `json:"hostname,omitempty"`
+	Model          string               `json:"model,omitempty"`
+	Architecture   string               `json:"architecture,omitempty"`
+	AssignedUser   string               `json:"assigned_user,omitempty"`
+	AgentVersion   string               `json:"agent_version,omitempty"`
+	DiskEncrypted  *bool                `json:"disk_encrypted,omitempty"`
+	UptimeSeconds  *int64               `json:"uptime_seconds,omitempty"`
+	LastRebootAt   *time.Time           `json:"last_reboot_at,omitempty"`
+	RebootPending  *bool                `json:"reboot_pending,omitempty"`
+	BatteryPercent *int                 `json:"battery_percent,omitempty"`
+	Online         *bool                `json:"online,omitempty"`
+	InstalledKBs   []string             `json:"installed_kbs,omitempty"`
+	InstalledKBsAt *time.Time           `json:"installed_kbs_at,omitempty"`
+	Security       *AgentSecurity       `json:"security,omitempty"`
+	PendingUpdates []AgentPendingUpdate `json:"pending_updates,omitempty"`
+	UpdatesAt      *time.Time           `json:"updates_at,omitempty"`
+	Compliance     *AgentCompliance     `json:"compliance,omitempty"`
 }
 
 // AgentHeartbeatResult is the heartbeat response.
@@ -332,6 +386,9 @@ type AgentPolicy struct {
 	NotificationPollSeconds  int  `json:"notification_poll_seconds"`
 	AllowCustomPopups        bool `json:"allow_custom_popups"`
 	AllowSystemNotifications bool `json:"allow_system_notifications"`
+	// ComplianceBaseline: the mSCP baseline Mac agents check daily
+	// ("" = off; e.g. "cis_lvl1").
+	ComplianceBaseline string `json:"compliance_baseline"`
 	// Version changes whenever the policy is saved (opaque, e.g. "pol_<n>").
 	Version string `json:"version"`
 }

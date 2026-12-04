@@ -187,6 +187,7 @@ func (s *Store) ListDevicesBySerial(ctx context.Context, platform core.Platform,
 var agentTokenCols = []string{
 	"id", "secret_hash", "description", "platform", "device_id", "max_uses", "uses",
 	"expires_at", "revoked_at", "last_used_at", "created_at",
+	"trust_serial", // 0008
 }
 
 var (
@@ -201,7 +202,7 @@ func scanAgentToken(r rowScanner) (*core.AgentEnrollmentToken, error) {
 		revoked, lastUse sql.NullTime
 	)
 	if err := r.Scan(&t.ID, &t.SecretHash, &t.Description, &platform, &t.DeviceID, &t.MaxUses, &t.Uses,
-		&t.ExpiresAt, &revoked, &lastUse, &t.CreatedAt); err != nil {
+		&t.ExpiresAt, &revoked, &lastUse, &t.CreatedAt, &t.TrustSerial); err != nil {
 		return nil, err
 	}
 	t.Platform = core.Platform(platform)
@@ -214,7 +215,7 @@ func scanAgentToken(r rowScanner) (*core.AgentEnrollmentToken, error) {
 func (s *Store) CreateAgentToken(ctx context.Context, t *core.AgentEnrollmentToken) error {
 	_, err := s.db.ExecContext(ctx, sqlInsertAgentToken,
 		t.ID, t.SecretHash, t.Description, string(t.Platform), t.DeviceID, t.MaxUses, t.Uses,
-		ts(t.ExpiresAt), nullTS(t.RevokedAt), nullTS(t.LastUsedAt), ts(t.CreatedAt))
+		ts(t.ExpiresAt), nullTS(t.RevokedAt), nullTS(t.LastUsedAt), ts(t.CreatedAt), t.TrustSerial)
 	return mapErr(err, "create agent token")
 }
 
@@ -287,6 +288,7 @@ var agentCols = []string{
 	"enrolled_at", "last_seen_at", "revoked_at", "created_at", "updated_at",
 	// 0005: Agent.PendingLink (pending iff link_requested_at IS NOT NULL).
 	"link_candidate_device_id", "link_claimed_serial", "link_requested_at",
+	"trust_serial", // 0008
 }
 
 var (
@@ -296,7 +298,7 @@ var (
 agent_version = $6, status = $7, cert_fingerprint = $8, cert_serial = $9, cert_not_after = $10,
 enrollment_token_id = $11, health = $12::text::jsonb, enrolled_at = $13, last_seen_at = $14,
 revoked_at = $15, updated_at = $16, link_candidate_device_id = $17, link_claimed_serial = $18,
-link_requested_at = $19 WHERE id = $1`
+link_requested_at = $19, trust_serial = $20 WHERE id = $1`
 )
 
 // agentArgs returns the values of agentCols.
@@ -316,7 +318,7 @@ func agentArgs(a *core.Agent) ([]any, error) {
 		a.ID, a.DeviceID, string(a.Platform), a.SerialNumber, a.Hostname, a.AgentVersion, string(a.Status),
 		a.CertFingerprint, a.CertSerial, nullTS(a.CertNotAfter), a.EnrollmentTokenID, health,
 		ts(a.EnrolledAt), nullTS(a.LastSeenAt), nullTS(a.RevokedAt), ts(a.CreatedAt), ts(a.UpdatedAt),
-		candidate, claimed, requested,
+		candidate, claimed, requested, a.TrustSerial,
 	}, nil
 }
 
@@ -332,7 +334,7 @@ func scanAgent(r rowScanner) (*core.Agent, error) {
 	if err := r.Scan(&a.ID, &a.DeviceID, &platform, &a.SerialNumber, &a.Hostname, &a.AgentVersion, &status,
 		&a.CertFingerprint, &a.CertSerial, &notAfter, &a.EnrollmentTokenID, &health,
 		&a.EnrolledAt, &seen, &revoked, &a.CreatedAt, &a.UpdatedAt,
-		&candidate, &claimed, &requested); err != nil {
+		&candidate, &claimed, &requested, &a.TrustSerial); err != nil {
 		return nil, err
 	}
 	if requested.Valid {

@@ -68,13 +68,17 @@
       var bind = select([['', 'Not bound (any computer)']].concat(bindable.map(function (d) { return [d.id, O.deviceName(d) + ' · ' + platformLabel(d.platform)]; })), q.get('device') || '');
       var uses = h('input', { type: 'number', min: '0', step: '1', value: '0', inputmode: 'numeric' });
       var ttl = select(TTLS, '24');
-      function syncBind() { if (bind.value) { uses.value = '1'; uses.disabled = true; } else uses.disabled = false; }
+      var trust = h('input', { type: 'checkbox', id: 'nat-trust' });
+      var trustRow = h('label', { class: 'check', for: 'nat-trust' }, trust, h('span', null, h('b', { text: 'Match computers by serial number. ' }),
+        'Agents installed with this token join the computer’s Jamf, Intune or CrowdStrike record. Use it for fleet rollouts you push yourself; anyone holding this token could claim another computer’s serial number, so keep it private and short-lived.'));
+      function syncBind() { if (bind.value) { uses.value = '1'; uses.disabled = true; trust.checked = false; trust.disabled = true; } else { uses.disabled = false; trust.disabled = false; } }
       bind.addEventListener('change', syncBind);
       syncBind();
       var submit = h('button', { type: 'submit', class: 'btn btn-primary', 'data-write': true }, 'Create token');
       var form = h('form', { class: 'form', novalidate: true },
         h('div', { class: 'form-row' }, field('Description', desc), field('Platform', plat), field('Bind to computer', bind, 'Recommended for MDM-managed computers: the agent links to exactly this record')),
         h('div', { class: 'form-row' }, field('Maximum enrollments', uses, '0 = unlimited until it expires; bound tokens are single-use'), field('Expires after', ttl, 'Agent tokens are short-lived')),
+        trustRow,
         errEl, h('div', { class: 'form-actions' }, submit, button('Cancel', function () { formCard.hidden = true; newBtn.setAttribute('aria-expanded', 'false'); newBtn.focus(); })));
       var formCard = h('section', { class: 'card', id: 'new-agent-token', 'aria-labelledby': 'nat-h', hidden: !q.get('device') && (tokens.length > 0 || agents.length > 0) },
         h('h2', { id: 'nat-h', text: 'New agent enrollment token' }), form);
@@ -85,7 +89,7 @@
         errEl.textContent = '';
         var max = parseInt(uses.value, 10);
         if (isNaN(max) || max < 0) { errEl.textContent = 'Maximum enrollments must be 0 or more.'; uses.focus(); return; }
-        var body = { description: desc.value.trim(), platform: plat.value || undefined, device_id: bind.value || undefined, max_uses: bind.value ? 1 : max,
+        var body = { description: desc.value.trim(), platform: plat.value || undefined, device_id: bind.value || undefined, max_uses: bind.value ? 1 : max, trust_serial: !bind.value && trust.checked,
           expires_at: new Date(Date.now() + parseInt(ttl.value, 10) * 3600 * 1000).toISOString() };
         submit.disabled = true;
         api('POST', '/agent-tokens', body).then(function (res) {
@@ -309,17 +313,17 @@
   function installHelp() {
     return h('details', { class: 'card' }, h('summary', { text: 'How to install the agent' }),
       h('div', { class: 'grid-2' },
-        h('div', null, h('h3', { text: 'Windows' }),
-          h('ol', { class: 'steps' },
-            h('li', { text: 'Copy Install-OrdinodeAgent.ps1 and OrdinodeAgent.ps1 (agents/windows) to the PC.' }),
-            h('li', { text: 'Create an enrollment token above and copy its Windows command.' }),
-            h('li', { text: 'Run the command in an elevated PowerShell. The agent creates its key and certificate in the machine store and deletes the token.' }))),
         h('div', null, h('h3', { text: 'macOS' }),
           h('ol', { class: 'steps' },
-            h('li', { text: 'Install the Ordinode Agent app (agents/macos), or push it with MDM (Settings › Agent settings › MDM deployment).' }),
-            h('li', { text: 'Create an enrollment token and run the macOS command in Terminal, or deliver the token with a managed-preferences profile.' }),
-            h('li', { text: 'The computer appears here within a minute; inventory follows on the policy interval.' })))),
-      h('p', { class: 'card-note', text: 'Tokens are short-lived and can be bound to one computer. The agent authenticates with a client certificate issued by Ordinode; there is no shared secret.' }));
+            h('li', { text: 'Create an enrollment token above (tick "Match computers by serial number" to join your Jamf records) and copy its macOS command.' }),
+            h('li', { text: 'Run it in Terminal and paste the token when asked. Nothing to build or sign: the agent is a script that uses tools every Mac has (curl, openssl, launchd).' }),
+            h('li', null, 'Or push it with Jamf: add the ', h('a', { href: '/agent/download/macos.sh', text: 'macOS agent script' }), ' to a policy with parameters: install --server <this server> --token <token>.'))),
+        h('div', null, h('h3', { text: 'Windows' }),
+          h('ol', { class: 'steps' },
+            h('li', null, 'Download the ', h('a', { href: '/agent/download/windows.zip', text: 'Windows agent kit' }), ' and unzip it on the PC (or push it with Intune).'),
+            h('li', { text: 'Create an enrollment token above and copy its Windows command.' }),
+            h('li', { text: 'Run the command in an elevated PowerShell inside the kit folder. The agent creates its key and certificate in the machine store and deletes the token.' })))),
+      h('p', { class: 'card-note', text: 'Agents report every hour: apps, OS version, disk encryption, firewall, Gatekeeper / SIP (Mac), Defender, Secure Boot and TPM (Windows), pending OS updates, and, when a compliance baseline is set in Settings › Agent settings, the Mac compliance check results. They never change anything on the computer.' }));
   }
 
   function showToken(slot, res) {
@@ -329,11 +333,14 @@
       h('p', { class: 'warn', text: 'The secret and the commands are shown only once. Copy what you need now.' }),
       h('div', null, h('div', { class: 'field-hint', text: 'Secret' }), O.secretBox(res.secret || '', 'Secret'))];
     if (t.platform !== 'macos' && res.windows_command) {
-      parts.push(h('div', null, h('h3', { text: 'Windows (elevated PowerShell)' }), O.secretBox(res.windows_command, 'Windows install command')));
+      parts.push(h('div', null, h('h3', { text: 'Windows (elevated PowerShell)' }), O.secretBox(res.windows_command, 'Windows install command'),
+        h('p', { class: 'field-hint' }, 'Run it inside the unzipped ', h('a', { href: '/agent/download/windows.zip', text: 'Windows agent kit' }), '.')));
     }
     if (t.platform !== 'windows' && res.macos_command) {
-      parts.push(h('div', null, h('h3', { text: 'macOS (Terminal)' }), O.secretBox(res.macos_command, 'macOS install command')));
+      parts.push(h('div', null, h('h3', { text: 'macOS (Terminal)' }), O.secretBox(res.macos_command, 'macOS install command'),
+        h('p', { class: 'field-hint', text: 'Downloads the agent from this server, checks its fingerprint and installs it. When it asks for the token, paste the secret above (typing is hidden). For Jamf, run the same script in a policy with --token.' })));
     }
+    if (t.trust_serial) parts.push(h('p', { class: 'notice', text: 'Agents enrolled with this token are matched to computers by serial number.' }));
     parts.push(h('p', { class: 'muted small', text: 'Valid until ' + fmtTime(t.expires_at) + (t.max_uses ? ' for ' + t.max_uses + ' enrollment' + (t.max_uses === 1 ? '' : 's') : ', unlimited enrollments') + (t.device_id ? ', bound to one computer.' : '.') }));
     parts.push(h('div', null, button('Done', function () { clear(slot); })));
     var box = h('section', { class: 'reveal', 'aria-label': 'New agent enrollment token' }, parts);
@@ -448,10 +455,13 @@
       var poll = h('input', { type: 'number', min: '5', max: '300', step: '1', value: String(p.notification_poll_seconds || 15), inputmode: 'numeric' });
       var custom = h('input', { type: 'checkbox', checked: !!p.allow_custom_popups });
       var sys = h('input', { type: 'checkbox', checked: !!p.allow_system_notifications });
+      var cmp = select([['', 'Off'], ['cis_lvl1', 'CIS Benchmark Level 1'], ['cis_lvl2', 'CIS Benchmark Level 2'], ['cisv8', 'CIS Controls v8'], ['800-53r5_low', 'NIST 800-53 Low'],
+        ['800-53r5_moderate', 'NIST 800-53 Moderate'], ['800-53r5_high', 'NIST 800-53 High'], ['800-171', 'NIST 800-171'], ['cmmc_lvl1', 'CMMC Level 1'], ['cmmc_lvl2', 'CMMC Level 2'], ['disa_stig', 'DISA STIG']],
+        p.compliance_baseline || '', { 'aria-label': 'Mac compliance checks' });
       var errEl = h('p', { class: 'form-error', role: 'alert' });
       var save = actionButton('Save policy', 'btn-primary', function () {
         errEl.textContent = '';
-        var b = { inventory_interval_seconds: parseInt(inv.value, 10), notification_poll_seconds: parseInt(poll.value, 10), allow_custom_popups: custom.checked, allow_system_notifications: sys.checked };
+        var b = { inventory_interval_seconds: parseInt(inv.value, 10), notification_poll_seconds: parseInt(poll.value, 10), allow_custom_popups: custom.checked, allow_system_notifications: sys.checked, compliance_baseline: cmp.value };
         if (!(b.inventory_interval_seconds >= 60 && b.inventory_interval_seconds <= 86400)) { errEl.textContent = 'Inventory interval: 60 to 86,400 seconds.'; return null; }
         if (!(b.notification_poll_seconds >= 5 && b.notification_poll_seconds <= 300)) { errEl.textContent = 'Notification poll: 5 to 300 seconds.'; return null; }
         return api('PUT', '/agent-policy', b).then(function (np) { toast('Agent policy saved (version ' + ((np && np.version) || '?') + ')'); }, function (e) { errEl.textContent = errMsg(e); });
@@ -459,6 +469,7 @@
       replaceBody(slot, [
         h('div', { class: 'form-row' }, field('Inventory interval (seconds)', inv, 'How often agents upload inventory (default 900)'), field('Notification poll (seconds)', poll, 'How often agents check for popups (default 15)')),
         h('div', { class: 'actions' }, h('label', { class: 'check' }, custom, 'Allow custom popups'), h('label', { class: 'check' }, sys, 'Allow system notifications')),
+        h('div', { class: 'form-row' }, field('Mac compliance checks', cmp, 'Mac agents run this baseline’s read-only check once a day; results appear on the Compliance page')),
         h('p', { class: 'card-note', text: 'Policy version ' + (p.version || '—') + '. Agents pick up changes at their next heartbeat.' }),
         errEl, h('div', { class: 'form-actions' }, save)]);
     }, function (e) { replaceBody(slot, unavailableNote(e)); });

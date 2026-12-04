@@ -46,6 +46,23 @@ type Config struct {
 	// agents/{id}/pending-link. internal/server adapts agentapi's
 	// LinkApprover (the API may only import core).
 	AgentLinks AgentLinkService
+
+	// AgentInstall, if set, describes how to install the Ordinode Agent
+	// from this server (GET agents/install-info).
+	AgentInstall func() AgentInstallInfo
+}
+
+// AgentInstallInfo is what the console needs to build agent install
+// commands. CASHA256 is set when agents must pin the server's CA (servers
+// with their own Ordinode TLS certificate).
+type AgentInstallInfo struct {
+	ServerURL     string `json:"server_url"`
+	MacOSURL      string `json:"macos_url"`
+	MacOSSHA256   string `json:"macos_sha256"`
+	WindowsURL    string `json:"windows_url"`
+	CAURL         string `json:"ca_url"`
+	CASHA256      string `json:"ca_sha256,omitempty"`
+	ScriptVersion string `json:"script_version"`
 }
 
 // PendingAgentLink is an agent that claimed the serial number of an

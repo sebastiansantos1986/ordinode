@@ -497,6 +497,13 @@ func agentHandler(cfg *config.Config, svcs *core.Services, ca pki.CA, certs iden
 		h, err := agentapi.NewHandler(agentapi.HandlerConfig{
 			Agents: svcs.Agents, Notifications: svcs.Notifications, CA: ca,
 			ClientCerts: certs, ClientIP: clientIPFunc(certs), Log: log.With("component", "agent-api"),
+			ComplianceScript: func(baseline, macos string) (string, error) {
+				if svcs.Compliance == nil {
+					return "", core.ErrNotImplemented
+				}
+				text, _, err := svcs.Compliance.Script(baseline, macos, "check")
+				return text, err
+			},
 		})
 		if err == nil {
 			return h, nil

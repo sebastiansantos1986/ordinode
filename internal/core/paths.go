@@ -42,6 +42,7 @@ const (
 	PathAgentHeartbeat          = "/agent/v1/heartbeat"                  // POST AgentHeartbeat -> 200 AgentHeartbeatResult
 	PathAgentInventory          = "/agent/v1/inventory"                  // POST AgentInventory -> 200 AgentInventoryResult
 	PathAgentPolicy             = "/agent/v1/policy"                     // GET -> 200 AgentPolicy
+	PathAgentComplianceScript   = "/agent/v1/compliance-script"          // GET ?macos= -> 200 text (the policy's baseline check script); 204 when off
 	PathAgentNotifications      = "/agent/v1/notifications"              // GET -> 200 {"items":[AgentNotification]}
 	PathAgentNotificationAck    = "/agent/v1/notifications/{id}/ack"     // POST -> 204
 	PathAgentNotificationAction = "/agent/v1/notifications/{id}/actions" // POST NotificationActionInput -> 201 (200 duplicate) NotificationAction

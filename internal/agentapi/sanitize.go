@@ -76,8 +76,60 @@ func SanitizeHeartbeat(hb core.AgentHeartbeat) core.AgentHeartbeat {
 		out.InstalledKBs = normalizeKBs(hb.InstalledKBs)
 		out.InstalledKBsAt = copyTime(hb.InstalledKBsAt)
 	}
+	if sec := hb.Security; sec != nil {
+		c := core.AgentSecurity{Firewall: copyBool(sec.Firewall), Gatekeeper: copyBool(sec.Gatekeeper), SIP: copyBool(sec.SIP),
+			SecureBoot: copyBool(sec.SecureBoot), TPM: copyBool(sec.TPM), Antivirus: copyBool(sec.Antivirus), AutoLogin: copyBool(sec.AutoLogin)}
+		if sec.SignaturesAge != nil && *sec.SignaturesAge >= 0 && *sec.SignaturesAge < 100000 {
+			v := *sec.SignaturesAge
+			c.SignaturesAge = &v
+		}
+		out.Security = &c
+	}
+	if hb.PendingUpdates != nil {
+		out.PendingUpdates = make([]core.AgentPendingUpdate, 0, min(len(hb.PendingUpdates), core.MaxAgentPendingUpdates))
+		for _, u := range hb.PendingUpdates {
+			n := cleanString(u.Name, core.MaxAgentStringLen)
+			if n == "" {
+				continue
+			}
+			out.PendingUpdates = append(out.PendingUpdates, core.AgentPendingUpdate{Name: n, Version: cleanString(u.Version, core.MaxAgentVersionLen), Restart: u.Restart, Security: u.Security})
+			if len(out.PendingUpdates) == core.MaxAgentPendingUpdates {
+				break
+			}
+		}
+		out.UpdatesAt = copyTime(hb.UpdatesAt)
+	}
+	if c := hb.Compliance; c != nil && cleanString(c.Baseline, core.MaxAgentShortLen) != "" {
+		cc := core.AgentCompliance{Baseline: cleanString(c.Baseline, core.MaxAgentShortLen), MacOS: cleanString(c.MacOS, core.MaxAgentShortLen),
+			CheckedAt: copyTime(c.CheckedAt), Failed: []string{}}
+		if c.Checked > 0 && c.Checked < 10000 {
+			cc.Checked = c.Checked
+		}
+		seen := map[string]bool{}
+		for _, id := range c.Failed {
+			if len(id) > 120 {
+				continue
+			}
+			id = cleanString(id, 120)
+			if id == "" || seen[id] || !ruleIDRE.MatchString(id) {
+				continue
+			}
+			seen[id] = true
+			cc.Failed = append(cc.Failed, id)
+			if len(cc.Failed) == core.MaxAgentFailedRules {
+				break
+			}
+		}
+		out.Compliance = &cc
+	}
 	return out
 }
+
+// baselineIDRE matches mSCP baseline IDs ("cis_lvl1", "800-53r5_moderate").
+var baselineIDRE = regexp.MustCompile(`^[a-z0-9_\-]{3,40}$`)
+
+// ruleIDRE matches mSCP rule IDs ("os_gatekeeper_enable").
+var ruleIDRE = regexp.MustCompile(`^[a-z0-9_\-]{3,120}$`)
 
 // normalizeKBs returns the normalized, deduplicated KB list (non-nil, at
 // most core.MaxAgentKBs; invalid entries dropped).
@@ -163,6 +215,9 @@ const (
 func ClampPolicy(p core.AgentPolicy) core.AgentPolicy {
 	p.InventoryIntervalSeconds = clampDefault(p.InventoryIntervalSeconds, MinInventoryIntervalSeconds, MaxInventoryIntervalSeconds, DefaultInventoryIntervalSeconds)
 	p.NotificationPollSeconds = clampDefault(p.NotificationPollSeconds, MinNotificationPollSeconds, MaxNotificationPollSeconds, DefaultNotificationPollSeconds)
+	if !baselineIDRE.MatchString(p.ComplianceBaseline) {
+		p.ComplianceBaseline = ""
+	}
 	return p
 }
 

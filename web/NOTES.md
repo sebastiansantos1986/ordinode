@@ -146,6 +146,7 @@ New calls in **app.js**:
 * `GET /compliance/script` `?baseline=&macos=&kind=check|ea` (download)
 * `GET /compliance/jamf/groups` (admin; 501 unless `MDM_JAMF_DEPLOY=true`)
 * `POST /compliance/jamf/setup` body `ComplianceSetupRequest` (admin)
+* `GET /agents/install-info` (admin; install commands, download URLs)
 * `GET /compliance/windows` `?refresh=1`
 * `GET /compliance/windows/policies/{id}/devices`
 * `POST /compliance/windows/baselines` body `{template_id}` (admin; 501 unless `MDM_INTUNE_WRITE=true`)

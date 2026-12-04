@@ -41,6 +41,9 @@ func withFleet(h *harness) *fleetFakes {
 	if c, err := compliance.New(compliance.Config{Deployer: fakeComplianceDeployer{}, Intune: fakeIntuneBaselines{}, IntuneWrite: true}); err == nil {
 		s.Compliance = c
 	}
+	h.api.cfg.AgentInstall = func() AgentInstallInfo {
+		return AgentInstallInfo{ServerURL: "https://x", MacOSURL: "https://x/agent/download/macos.sh", MacOSSHA256: "abc123"}
+	}
 	h.api.cfg.AgentLinks = &fakeLinks{links: []PendingAgentLink{{AgentID: "x1", DeviceID: "ph", CandidateDeviceID: "cand"}}}
 	return f
 }
@@ -294,9 +297,11 @@ func TestAgentTokenCreatedCommands(t *testing.T) {
 	if !strings.Contains(got.WindowsCommand, "-ServerUrl '"+serverURL+"'") || !strings.Contains(got.WindowsCommand, "-EnrollmentToken 's3cr''et'") {
 		t.Fatalf("windows command %q", got.WindowsCommand)
 	}
-	// Mac: root LaunchDaemon installer with sudo; the token is typed at its
-	// prompt, never on the command line (shell history, ps).
-	if got.MacOSCommand != "sudo ORDINODE_SERVER_URL='"+serverURL+"' sh install-on-mac.sh" || strings.Contains(got.MacOSCommand, "s3cr") {
+	// Mac: download the script agent, check its SHA-256, install as root;
+	// the token is typed at its hidden prompt, never on the command line
+	// (shell history, ps).
+	if !strings.Contains(got.MacOSCommand, "echo 'abc123  /tmp/ordinode-agent.sh' | shasum -a 256 -c - && sudo zsh /tmp/ordinode-agent.sh install --server '"+serverURL+"'") ||
+		strings.Contains(got.MacOSCommand, "s3cr") || strings.Contains(got.MacOSCommand, "-fsSLk") {
 		t.Fatalf("mac command %q", got.MacOSCommand)
 	}
 	wantError(t, h.do("POST", "/api/v1/agent-tokens", `{"platform":"linux"}`), 400, "bad_request")

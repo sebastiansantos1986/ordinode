@@ -43,7 +43,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-$AgentVersion = '2.0.0'
+$AgentVersion = '2.1.0'
 $DataDirectory = Join-Path $env:ProgramData 'Ordinode'
 $SettingsPath = Join-Path $DataDirectory 'agent.json'
 $SecretsPath = Join-Path $DataDirectory 'secrets.bin'
@@ -342,6 +342,57 @@ function Get-RebootPending {
          (Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired')
 }
 
+# Security state (each value $null when it cannot be read).
+function Get-SecurityState {
+  $state = [ordered]@{ firewall = $null; secure_boot = $null; tpm = $null; antivirus = $null; signatures_age = $null; auto_login = $null }
+  try {
+    $profiles = @(Get-NetFirewallProfile -ErrorAction Stop)
+    if ($profiles.Count -gt 0) { $state.firewall = [bool](@($profiles | Where-Object { -not $_.Enabled }).Count -eq 0) }
+  } catch { }
+  try { $state.secure_boot = [bool](Confirm-SecureBootUEFI -ErrorAction Stop) } catch { }
+  try {
+    $tpm = Get-Tpm -ErrorAction Stop
+    $state.tpm = [bool]($tpm.TpmPresent -and $tpm.TpmReady)
+  } catch { }
+  try {
+    $mp = Get-MpComputerStatus -ErrorAction Stop
+    $state.antivirus = [bool]($mp.AntivirusEnabled -and $mp.RealTimeProtectionEnabled)
+    if ($null -ne $mp.AntivirusSignatureAge) { $state.signatures_age = [int]$mp.AntivirusSignatureAge }
+  } catch { }
+  try {
+    $winlogon = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon' -ErrorAction Stop
+    $state.auto_login = [bool]([string]$winlogon.AutoAdminLogon -eq '1')
+  } catch { }
+  return $state
+}
+
+# Pending Windows updates (Windows Update Agent search; once a day because
+# the search can take minutes). $null when not due or not available.
+function Get-PendingUpdates {
+  $stamp = Join-Path $DataDirectory 'updates-checked.txt'
+  try {
+    if (Test-Path $stamp) {
+      $last = [datetime]::Parse((Get-Content $stamp -Raw).Trim(), [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::RoundtripKind)
+      if (((Get-Date).ToUniversalTime() - $last).TotalHours -lt 24) { return $null }
+    }
+    $session = New-Object -ComObject Microsoft.Update.Session
+    $searcher = $session.CreateUpdateSearcher()
+    $result = $searcher.Search("IsInstalled=0 and IsHidden=0 and Type='Software'")
+    $list = New-Object System.Collections.Generic.List[object]
+    foreach ($u in $result.Updates) {
+      if ($list.Count -ge 100) { break }
+      $security = $false
+      foreach ($c in $u.Categories) { if ($c.Name -eq 'Security Updates' -or $c.Name -eq 'Critical Updates') { $security = $true } }
+      $list.Add([ordered]@{ name = [string]$u.Title; version = ''; restart = [bool]($u.InstallationBehavior.RebootBehavior -ne 0); security = $security })
+    }
+    Set-Content -Path $stamp -Value ((Get-Date).ToUniversalTime().ToString('o')) -Encoding ASCII
+    return ,$list.ToArray()
+  } catch {
+    Write-AgentLog "Pending updates: $($_.Exception.Message)"
+    return $null
+  }
+}
+
 function Get-OrdinodeInventory {
   $os = Get-CimInstance Win32_OperatingSystem
   $system = Get-CimInstance Win32_ComputerSystem
@@ -366,6 +417,8 @@ function Get-OrdinodeInventory {
     last_reboot_at = $lastBoot.ToUniversalTime().ToString('o')
     reboot_pending = [bool](Get-RebootPending)
     installed_kbs = Get-InstalledUpdates
+    security = Get-SecurityState
+    pending_updates = Get-PendingUpdates
     software = Get-InstalledApps
   }
 }
@@ -466,6 +519,11 @@ function Send-OrdinodeReport($Snapshot) {
     installed_kbs_at = $Snapshot.captured_at
     agent_version = $AgentVersion
     online = $true
+    security = $Snapshot.security
+  }
+  if ($null -ne $Snapshot.pending_updates) {
+    $heartbeat.pending_updates = $Snapshot.pending_updates
+    $heartbeat.updates_at = $Snapshot.captured_at
   }
   $result = Invoke-Ordinode 'Post' '/heartbeat' $heartbeat $certificate
   $inventory = [ordered]@{ captured_at = $Snapshot.captured_at; os = $Snapshot.os; software = $Snapshot.software }

@@ -9,12 +9,13 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sebastiansantos1986/ordinode/internal/core"
 	"github.com/sebastiansantos1986/ordinode/internal/plist"
 )
 
 // EAName is the Jamf extension attribute the check script's results are
 // reported through.
-const EAName = "Ordinode Compliance"
+const EAName = core.ComplianceEAName
 
 // resultPlist is where the check script stores its last result.
 const resultPlist = "/Library/Preferences/org.ordinode.compliance.plist"

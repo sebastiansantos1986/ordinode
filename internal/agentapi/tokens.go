@@ -41,6 +41,7 @@ func (s *Service) CreateToken(ctx context.Context, req core.CreateAgentTokenRequ
 		Description: desc,
 		Platform:    req.Platform,
 		MaxUses:     req.MaxUses,
+		TrustSerial: req.TrustSerial && req.DeviceID == "",
 		ExpiresAt:   exp,
 		CreatedAt:   now,
 	}

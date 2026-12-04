@@ -7,8 +7,10 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"fmt"
+	"github.com/sebastiansantos1986/ordinode/agents"
 	"log/slog"
 	"net/http"
 	"net/netip"
@@ -140,9 +142,20 @@ func buildHandler(a app) (http.Handler, error) {
 	if a.fleet != nil && a.fleet.agents != nil {
 		links = agentLinks{svc: a.fleet.agents}
 	}
+	caPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: a.ca.Certificate().Raw})
+	installInfo := func() api.AgentInstallInfo {
+		base := strings.TrimRight(cfg.ServerURL, "/")
+		info := api.AgentInstallInfo{ServerURL: base, MacOSURL: base + pathAgentDownload + "macos.sh", MacOSSHA256: agents.SHA256(agents.MacOSScript()),
+			WindowsURL: base + pathAgentDownload + "windows.zip", CAURL: base + pathAgentDownload + "ca.pem", ScriptVersion: "2.0.0"}
+		if cfg.TLSAuto {
+			info.CASHA256 = agents.SHA256(caPEM)
+		}
+		return info
+	}
 	apiSrv, err := api.New(api.Config{
-		AgentLinks: links,
-		Services:   a.svcs, BootstrapToken: cfg.AdminToken, ServerURL: cfg.ServerURL,
+		AgentInstall: installInfo,
+		AgentLinks:   links,
+		Services:     a.svcs, BootstrapToken: cfg.AdminToken, ServerURL: cfg.ServerURL,
 		Log:          a.log.With("component", "api"),
 		ClientIP:     clientIPFunc(certs),
 		RefreshFeeds: refreshFeeds,
@@ -166,6 +179,9 @@ func buildHandler(a app) (http.Handler, error) {
 	if agentH != nil {
 		mux.Handle(core.PathAgentPrefix, agentH)
 	}
+
+	// Agent downloads (public: installing still needs an enrollment token).
+	mux.Handle(pathAgentDownload, agentDownloads(caPEM, a.ca.Certificate().Raw))
 
 	// Unauthenticated health endpoints (more specific than /api/v1/).
 	mux.HandleFunc(core.PathHealth, func(w http.ResponseWriter, r *http.Request) {
@@ -430,6 +446,46 @@ func (ps *profileSigner) wrap(h http.Handler, log *slog.Logger) http.Handler {
 			w.Header().Set("Content-Length", strconv.Itoa(len(body)))
 		}
 		w.WriteHeader(buf.status)
+		_, _ = w.Write(body)
+	})
+}
+
+const pathAgentDownload = "/agent/download/"
+
+// agentDownloads serves the agent files: macos.sh (script agent),
+// windows.zip (PowerShell kit with the CA certificate) and ca.pem.
+func agentDownloads(caPEM, caDER []byte) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet && r.Method != http.MethodHead {
+			w.Header().Set("Allow", "GET, HEAD")
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("Cache-Control", "no-cache")
+		var body []byte
+		switch strings.TrimPrefix(r.URL.Path, pathAgentDownload) {
+		case "macos.sh":
+			body = agents.MacOSScript()
+			w.Header().Set("Content-Type", "text/x-shellscript; charset=utf-8")
+			w.Header().Set("Content-Disposition", `attachment; filename="ordinode-agent.sh"`)
+		case "ca.pem":
+			body = caPEM
+			w.Header().Set("Content-Type", "application/x-pem-file")
+		case "windows.zip":
+			b, err := agents.WindowsKit(map[string][]byte{"ordinode-ca.cer": caDER})
+			if err != nil {
+				http.Error(w, "kit unavailable", http.StatusInternalServerError)
+				return
+			}
+			body = b
+			w.Header().Set("Content-Type", "application/zip")
+			w.Header().Set("Content-Disposition", `attachment; filename="Ordinode-Agent-Windows.zip"`)
+		default:
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("X-Checksum-Sha256", agents.SHA256(body))
 		_, _ = w.Write(body)
 	})
 }

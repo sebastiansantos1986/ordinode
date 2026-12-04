@@ -34,6 +34,9 @@ type HandlerConfig struct {
 	// host of RemoteAddr). The server passes the API's ClientIP function.
 	ClientIP func(*http.Request) string
 	Log      *slog.Logger
+	// ComplianceScript returns the check script of a baseline for a macOS
+	// major version (nil -> compliance-script answers 204).
+	ComplianceScript func(baseline, macos string) (string, error)
 }
 
 // templateVerifier is implemented by pki.LocalCA.
@@ -147,6 +150,7 @@ var (
 	routeHeartbeat     = route{http.MethodPost, (*Handler).heartbeat}
 	routeInventory     = route{http.MethodPost, (*Handler).inventory}
 	routePolicy        = route{http.MethodGet, (*Handler).policy}
+	routeCompliance    = route{http.MethodGet, (*Handler).complianceScript}
 	routeNotifications = route{http.MethodGet, (*Handler).notifications}
 	routeAck           = route{http.MethodPost, (*Handler).ack}
 	routeAction        = route{http.MethodPost, (*Handler).action}
@@ -163,6 +167,8 @@ func matchRoute(path string) (route, string, bool) {
 		return routeInventory, "", true
 	case core.PathAgentPolicy:
 		return routePolicy, "", true
+	case core.PathAgentComplianceScript:
+		return routeCompliance, "", true
 	case core.PathAgentNotifications:
 		return routeNotifications, "", true
 	}
@@ -308,6 +314,33 @@ func (h *Handler) policy(w http.ResponseWriter, r *http.Request, _ *core.Agent, 
 		return
 	}
 	writeJSON(w, http.StatusOK, p)
+}
+
+// complianceScript serves the policy baseline's check script for the
+// agent's macOS version (204: compliance checks off or not a Mac).
+func (h *Handler) complianceScript(w http.ResponseWriter, r *http.Request, a *core.Agent, _ string) {
+	p, err := h.cfg.Agents.Policy(r.Context())
+	if err != nil {
+		h.fail(w, err)
+		return
+	}
+	macos := strings.SplitN(strings.TrimSpace(r.URL.Query().Get("macos")), ".", 2)[0]
+	if h.cfg.ComplianceScript == nil || p.ComplianceBaseline == "" || a.Platform != core.PlatformMacOS || macos == "" {
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	text, err := h.cfg.ComplianceScript(p.ComplianceBaseline, macos)
+	if errors.Is(err, core.ErrInvalid) {
+		w.WriteHeader(http.StatusNoContent) // unsupported macOS version
+		return
+	}
+	if err != nil {
+		h.fail(w, err)
+		return
+	}
+	w.Header().Set("Content-Type", "text/x-shellscript; charset=utf-8")
+	w.WriteHeader(http.StatusOK)
+	_, _ = io.WriteString(w, text)
 }
 
 func (h *Handler) notifications(w http.ResponseWriter, r *http.Request, a *core.Agent, _ string) {

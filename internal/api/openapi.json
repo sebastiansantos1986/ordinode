@@ -6506,6 +6506,28 @@
           }
         }
       }
+    },
+    "/agents/install-info": {
+      "get": {
+        "operationId": "agentInstallInfo",
+        "summary": "How to install the Ordinode Agent from this server",
+        "tags": [
+          "Agents"
+        ],
+        "description": "Admin only. Download URLs (public, under /agent/download/), the macOS script SHA-256 and, for servers with their own Ordinode TLS certificate, the CA SHA-256 agents pin.",
+        "responses": {
+          "200": {
+            "description": "install info",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -64,6 +65,11 @@ type SourceSecurity struct {
 	Gatekeeper *bool `json:"gatekeeper,omitempty"` // Jamf
 	Firewall   *bool `json:"firewall,omitempty"`   // Jamf, Ordinode MDM SecurityInfo
 	Jailbroken *bool `json:"jailbroken,omitempty"` // Intune
+	// Ordinode Agent only:
+	SecureBoot *bool `json:"secure_boot,omitempty"`
+	Antivirus  *bool `json:"antivirus,omitempty"` // Windows Defender real-time protection
+	TPM        *bool `json:"tpm,omitempty"`
+	AutoLogin  *bool `json:"auto_login,omitempty"`
 }
 
 // SourceApp is one installed application as a source reports it.
@@ -172,6 +178,26 @@ type SourceRecord struct {
 	// the device panel and Data sources). Never sent to agents; may be
 	// dropped by the store when larger than 64 KiB.
 	Raw json.RawMessage `json:"raw,omitempty"`
+
+	// TrustSerial: an Ordinode Agent record that may be matched to other
+	// sources by its serial number (agent enrolled with a serial-matching
+	// token).
+	TrustSerial bool `json:"trust_serial,omitempty"`
+}
+
+// ComplianceEAName is the extension attribute carrying an Ordinode
+// compliance check result (from Jamf, or from the Ordinode Agent).
+const ComplianceEAName = "Ordinode Compliance"
+
+// ComplianceEAValue formats a compliance result like the Jamf extension
+// attribute script does.
+func ComplianceEAValue(c AgentCompliance) string {
+	at := ""
+	if c.CheckedAt != nil {
+		at = c.CheckedAt.UTC().Format(time.RFC3339)
+	}
+	return "ordinode-compliance v1 baseline=" + c.Baseline + " macos=" + c.MacOS + " checked_at=" + at +
+		" checked=" + strconv.Itoa(c.Checked) + " failed=" + strings.Join(c.Failed, ",")
 }
 
 // Source states (SourceStatus.State, SourceCapability.State).

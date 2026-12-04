@@ -116,6 +116,7 @@ var FleetRoutes = []FleetRoute{
 	// moving an agent that has no pending link goes through core
 	// (core.AgentLinker on Services.Devices, audited "agent.linked").
 	{"GET", "agents/pending-links", "AgentLinks", "", `{"items":[PendingAgentLink]}`, true},
+	{"GET", "agents/install-info", "Agents", "(admin)", "AgentInstallInfo (install commands, download URLs)", true},
 	{"POST", "agents/{id}/link", "AgentLinks+Devices", `{"device_id":"…"} (optional for a pending link: "" = the candidate device; required otherwise)`,
 		"200 Agent (400 platform mismatch / missing device_id, 404 unknown agent or device, 409 revoked agent or another active agent)", false},
 	{"DELETE", "agents/{id}/pending-link", "AgentLinks", "", "204 (agent revoked and deleted, placeholder device removed; 404 when no pending link)", false},

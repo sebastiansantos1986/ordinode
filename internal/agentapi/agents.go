@@ -46,6 +46,22 @@ func (s *Service) Heartbeat(ctx context.Context, agentID string, hb core.AgentHe
 		// nil = not reported: keep the previous list.
 		InstalledKBs:   a.Health.InstalledKBs,
 		InstalledKBsAt: a.Health.InstalledKBsAt,
+		// Blocks not sent this time keep their previous value (agents
+		// report updates and compliance less often than heartbeats).
+		Security:       a.Health.Security,
+		PendingUpdates: a.Health.PendingUpdates,
+		UpdatesAt:      a.Health.UpdatesAt,
+		Compliance:     a.Health.Compliance,
+	}
+	if hb.Security != nil {
+		h.Security = hb.Security
+	}
+	if hb.PendingUpdates != nil {
+		h.PendingUpdates = hb.PendingUpdates
+		h.UpdatesAt = clampTime(hb.UpdatesAt, now)
+	}
+	if hb.Compliance != nil {
+		h.Compliance = hb.Compliance
 	}
 	if h.AssignedUser == "" {
 		h.AssignedUser = a.Health.AssignedUser
@@ -299,4 +315,13 @@ func policyVersion(v string) int {
 		return 1
 	}
 	return n
+}
+
+// clampTime returns t, or now when t is nil or more than an hour ahead.
+func clampTime(t *time.Time, now time.Time) *time.Time {
+	if t == nil || t.After(now.Add(time.Hour)) {
+		return &now
+	}
+	v := *t
+	return &v
 }

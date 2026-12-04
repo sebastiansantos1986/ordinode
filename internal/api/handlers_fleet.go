@@ -43,6 +43,7 @@ func (a *API) fleetRoutes() {
 	a.handle(p+"compliance/script", route{get: a.complianceScript})
 	a.handle(p+"compliance/jamf/groups", route{get: a.adminOnly(a.complianceJamfGroups)})
 	a.handle(p+"compliance/jamf/setup", route{post: a.adminOnly(a.complianceJamfSetup)})
+	a.handle(p+"agents/install-info", route{get: a.adminOnly(a.agentInstallInfo)})
 	a.handle(p+"compliance/windows", route{get: a.complianceWindows})
 	a.handle(p+"compliance/windows/policies/{id}/devices", route{get: a.complianceWindowsDevices})
 	a.handle(p+"compliance/windows/baselines", route{post: a.adminOnly(a.complianceWindowsCreate)})
@@ -1532,7 +1533,12 @@ func (a *API) createAgentToken(w http.ResponseWriter, r *http.Request) {
 		a.fail(w, r, err)
 		return
 	}
-	a.writeJSON(w, http.StatusCreated, agentTokenCreated(*tok, secret, a.cfg.ServerURL))
+	var info *AgentInstallInfo
+	if a.cfg.AgentInstall != nil {
+		i := a.cfg.AgentInstall()
+		info = &i
+	}
+	a.writeJSON(w, http.StatusCreated, agentTokenCreated(*tok, secret, a.cfg.ServerURL, info))
 }
 
 // agentTokenCreated builds the response with ready-to-copy installer
@@ -1541,14 +1547,28 @@ func (a *API) createAgentToken(w http.ResponseWriter, r *http.Request) {
 // carry the token: install-on-mac.sh prompts for it with echo off and
 // writes it to a root-only file, so it never ends up in shell history or
 // in a process argument list (ps).
-func agentTokenCreated(tok core.AgentEnrollmentToken, secret, serverURL string) AgentTokenCreated {
-	return AgentTokenCreated{
-		Token:  tok,
-		Secret: secret,
-		WindowsCommand: "powershell -ExecutionPolicy Bypass -File .\\Install-OrdinodeAgent.ps1 -ServerUrl " +
-			psQuote(serverURL) + " -EnrollmentToken " + psQuote(secret),
-		MacOSCommand: "sudo ORDINODE_SERVER_URL=" + shQuote(serverURL) + " sh install-on-mac.sh",
+func agentTokenCreated(tok core.AgentEnrollmentToken, secret, serverURL string, info *AgentInstallInfo) AgentTokenCreated {
+	win := "powershell -ExecutionPolicy Bypass -File .\\Install-OrdinodeAgent.ps1 -ServerUrl " + psQuote(serverURL) + " -EnrollmentToken " + psQuote(secret)
+	mac := "sudo ORDINODE_SERVER_URL=" + shQuote(serverURL) + " sh install-on-mac.sh"
+	if info != nil {
+		if info.CASHA256 != "" {
+			win += " -ServerCACertificate .\\ordinode-ca.cer"
+		}
+		// Download the script agent, check it is the server's exact file,
+		// install. The token is asked for (hidden), never put on the
+		// command line. -k is only used with a pinned CA: the SHA-256 check
+		// is what proves the script came from this server.
+		k := ""
+		if info.CASHA256 != "" {
+			k = "k"
+		}
+		mac = "curl -fsSL" + k + " " + shQuote(info.MacOSURL) + " -o /tmp/ordinode-agent.sh && echo " +
+			shQuote(info.MacOSSHA256+"  /tmp/ordinode-agent.sh") + " | shasum -a 256 -c - && sudo zsh /tmp/ordinode-agent.sh install --server " + shQuote(serverURL)
+		if info.CASHA256 != "" {
+			mac += " --ca-sha256 " + info.CASHA256
+		}
 	}
+	return AgentTokenCreated{Token: tok, Secret: secret, WindowsCommand: win, MacOSCommand: mac}
 }
 
 // shQuote quotes s for POSIX sh.
@@ -1979,4 +1999,12 @@ func (a *API) deployWindowsRing(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	a.writeJSON(w, http.StatusOK, dep)
+}
+
+func (a *API) agentInstallInfo(w http.ResponseWriter, r *http.Request) {
+	if a.cfg.AgentInstall == nil {
+		a.fail(w, r, fmt.Errorf("%w: agent downloads are not configured", core.ErrNotImplemented))
+		return
+	}
+	a.writeJSON(w, http.StatusOK, a.cfg.AgentInstall())
 }

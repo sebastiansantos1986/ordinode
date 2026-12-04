@@ -276,6 +276,14 @@ func AgentRecords(agents []core.Agent, inventory map[string]*core.InventorySnaps
 			Managed:      boolp(true),
 			Compliance:   "unknown",
 		}
+		r.TrustSerial = a.TrustSerial && a.PendingLink == nil
+		if sec := h.Security; sec != nil {
+			r.Security = core.SourceSecurity{Firewall: sec.Firewall, Gatekeeper: sec.Gatekeeper, SIP: sec.SIP,
+				SecureBoot: sec.SecureBoot, Antivirus: sec.Antivirus, TPM: sec.TPM, AutoLogin: sec.AutoLogin}
+		}
+		if c := h.Compliance; c != nil {
+			r.ExtensionAttributes = append(r.ExtensionAttributes, core.ExtensionAttribute{Name: core.ComplianceEAName, Value: core.ComplianceEAValue(*c)})
+		}
 		if a.PendingLink != nil {
 			// Unconfirmed serial claim (serial-spoofing protection). Merge
 			// never correlates agents by serial or hostname anyway; the
@@ -323,6 +331,11 @@ var reHostSuffix = regexp.MustCompile(`\.local$|\..*$`)
 // adoption.
 func DeviceKey(r core.SourceRecord) string {
 	if r.Source == core.SourceAgent {
+		// Serial-trusted agents (fleet rollout tokens) match by serial
+		// only, never by hostname.
+		if s := core.NormalizeSerial(r.SerialNumber); r.TrustSerial && s != "" {
+			return "sn:" + s
+		}
 		return "src:" + string(r.Source) + ":" + r.SourceID
 	}
 	if s := core.NormalizeSerial(r.SerialNumber); s != "" {
@@ -589,6 +602,10 @@ func mergeGroup(key string, group []*core.SourceRecord) core.FleetDevice {
 			Gatekeeper: firstBool(func(r *core.SourceRecord) *bool { return r.Security.Gatekeeper }),
 			Firewall:   firstBool(func(r *core.SourceRecord) *bool { return r.Security.Firewall }),
 			Jailbroken: firstBool(func(r *core.SourceRecord) *bool { return r.Security.Jailbroken }),
+			SecureBoot: firstBool(func(r *core.SourceRecord) *bool { return r.Security.SecureBoot }),
+			Antivirus:  firstBool(func(r *core.SourceRecord) *bool { return r.Security.Antivirus }),
+			TPM:        firstBool(func(r *core.SourceRecord) *bool { return r.Security.TPM }),
+			AutoLogin:  firstBool(func(r *core.SourceRecord) *bool { return r.Security.AutoLogin }),
 		},
 		Sources: map[core.SourceKind]core.SourcePresence{},
 	}

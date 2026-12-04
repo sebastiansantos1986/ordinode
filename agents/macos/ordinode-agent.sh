@@ -1,0 +1,490 @@
+#!/bin/zsh --no-rcs
+# Ordinode Agent for macOS (script edition).
+#
+# A read-only agent built only from tools every Mac has (zsh, curl, openssl,
+# PlistBuddy, launchd): nothing to compile, sign or notarize. Every hour (and
+# at startup) it reports to Ordinode:
+#   - computer name, serial number, model, architecture, signed-in user
+#   - macOS version and build, uptime
+#   - installed apps (/Applications and every user's ~/Applications)
+#   - FileVault, firewall, Gatekeeper, System Integrity Protection,
+#     automatic login
+#   - pending macOS updates (daily, from softwareupdate's cached scan)
+#   - compliance: when the console sets a baseline (CIS, NIST...), it runs
+#     Ordinode's read-only check script once a day and reports failed rules
+# It never installs, removes or changes settings.
+#
+# Usage (as root):
+#   ordinode-agent.sh install --server https://ordinode.example [--token <token>] [--ca-sha256 <hex>] [--interval 3600]
+#     (without --token or $ORDINODE_TOKEN it asks for the token, hidden)
+#   ordinode-agent.sh run          one check-in now (what launchd runs)
+#   ordinode-agent.sh status
+#   ordinode-agent.sh uninstall
+#
+# Identity: on first run it creates an ECDSA P-256 key (root-only file),
+# sends a certificate request with the one-time enrollment token to
+# POST /agent/v1/enroll and uses the issued client certificate for mutual
+# TLS afterwards. The token is deleted once enrollment succeeds.
+
+umask 077
+LOCKED=0
+SCRIPT_PATH="${0:A}"   # $0 is the function name inside functions
+
+AGENT_VERSION="2.0.0"
+ROOT="${ORDINODE_ROOT:-}"                       # tests only: install under a prefix
+DIR="$ROOT/Library/Application Support/Ordinode"
+LOGDIR="$ROOT/Library/Logs/Ordinode"
+LOG="$LOGDIR/agent.log"
+PLIST="$ROOT/Library/LaunchDaemons/com.ordinode.agent.plist"
+LABEL="com.ordinode.agent"
+SELF_DST="$DIR/ordinode-agent.sh"
+PLISTBUDDY="${ORDINODE_PLISTBUDDY:-/usr/libexec/PlistBuddy}"
+SOCKETFW="${ORDINODE_SOCKETFW:-/usr/libexec/ApplicationFirewall/socketfilterfw}"
+COMPLIANCE_RESULT="${ORDINODE_COMPLIANCE_RESULT:-/Library/Preferences/org.ordinode.compliance.plist}"
+API="/agent/v1"
+
+log() {
+  mkdir -p "$LOGDIR" 2>/dev/null
+  print -r -- "$(date -u +%Y-%m-%dT%H:%M:%SZ) $*" >> "$LOG"
+  [[ -t 1 ]] && print -r -- "$*"
+  return 0
+}
+
+die() {
+  log "error: $*"
+  print -u2 -r -- "Ordinode Agent: $*"
+  (( LOCKED )) && rm -rf "$DIR/.lock"
+  exit 1
+}
+
+now_iso() { date -u +%Y-%m-%dT%H:%M:%SZ; }
+
+# --- small helpers -----------------------------------------------------------
+
+json_escape() {
+  # Escape a string for JSON (backslash, quote, control characters dropped).
+  local s="$1"
+  s="${s//\\/\\\\}"
+  s="${s//\"/\\\"}"
+  s="${s//$'\t'/ }"
+  s="${s//$'\r'/ }"
+  s="${s//$'\n'/ }"
+  print -rn -- "$s" | LC_ALL=C tr -d '\000-\037'
+}
+
+jstr() { print -rn -- "\"$(json_escape "$1")\""; }        # JSON string
+jbool() { [[ -z "$1" ]] && print -rn -- null || print -rn -- "$1"; }   # true|false|"" -> null
+
+json_field() {
+  # json_field <file> <key>: first string value of "key" (flat lookups only).
+  sed -n "s/.*\"$2\":\"\\([^\"]*\\)\".*/\\1/p" "$1" | head -n 1
+}
+json_number() { sed -n "s/.*\"$2\":\\([0-9][0-9]*\\).*/\\1/p" "$1" | head -n 1; }
+json_bool() { sed -n "s/.*\"$2\":\\(true\\|false\\).*/\\1/p" "$1" | head -n 1; }
+
+sha256_of() {
+  if command -v shasum >/dev/null 2>&1; then shasum -a 256 "$1" | cut -d' ' -f1
+  else sha256sum "$1" | cut -d' ' -f1; fi
+}
+
+b64_encode_file() { base64 < "$1" | tr -d '\n'; }
+b64_decode_to() {
+  # b64_decode_to <out>: base64 on stdin -> file (macOS -D / -d, GNU -d)
+  local tmp="$1.b64"
+  cat > "$tmp"
+  base64 -d -i "$tmp" > "$1" 2>/dev/null || base64 -D -i "$tmp" -o "$1" 2>/dev/null || base64 -d "$tmp" > "$1"
+  rm -f "$tmp"
+}
+
+conf_get() { [[ -f "$DIR/agent.conf" ]] && sed -n "s/^$1=//p" "$DIR/agent.conf" | head -n 1; }
+state_get() { [[ -f "$DIR/state" ]] && sed -n "s/^$1=//p" "$DIR/state" | head -n 1; }
+state_set() {
+  local f="$DIR/state" tmp
+  tmp="$(mktemp "$DIR/.state.XXXXXX")"
+  [[ -f "$f" ]] && grep -v "^$1=" "$f" > "$tmp" || true
+  print -r -- "$1=$2" >> "$tmp"
+  mv -f "$tmp" "$f"
+}
+
+curl_base() {
+  # Common curl options: TLS 1.2+, timeouts, pinned CA when installed.
+  local -a opts=(-sS --proto '=https' --tlsv1.2 --connect-timeout 20 --max-time 300)
+  [[ -n "${ORDINODE_ALLOW_HTTP:-}" ]] && opts=(-sS --connect-timeout 20 --max-time 300)
+  [[ -f "$DIR/server-ca.pem" ]] && opts+=(--cacert "$DIR/server-ca.pem")
+  print -rl -- "${opts[@]}"
+}
+
+# api <method> <path> <body-file|-> <out-file> [mtls] -> prints HTTP status
+api() {
+  # (never name a variable "path": zsh ties it to $PATH)
+  local method="$1" urlpath="$2" body="$3" out="$4" mtls="${5:-}" server
+  server="$(conf_get server)"
+  local -a opts
+  opts=("${(@f)$(curl_base)}")
+  opts+=(-X "$method" -o "$out" -w '%{http_code}' -H 'Accept: application/json')
+  if [[ "$body" != "-" ]]; then
+    opts+=(-H 'Content-Type: application/json' --data-binary "@$body")
+  fi
+  if [[ -n "$mtls" ]]; then
+    opts+=(--cert-type P12 --cert "$DIR/agent.p12:$(cat "$DIR/agent.p12.pass")")
+  fi
+  curl "${opts[@]}" "$server$API$urlpath" 2>>"$LOG" || print -rn -- 000
+}
+
+# --- device facts ------------------------------------------------------------
+
+serial_number() {
+  ioreg -rd1 -c IOPlatformExpertDevice 2>/dev/null | awk -F'"' '/IOPlatformSerialNumber/ {print $4; exit}'
+}
+computer_name() { scutil --get ComputerName 2>/dev/null || hostname; }
+console_user() {
+  local u
+  u="$(stat -f %Su /dev/console 2>/dev/null)"
+  [[ "$u" == "root" || "$u" == "loginwindow" ]] && u=""
+  print -rn -- "$u"
+}
+# kern.boottime: "{ sec = 1733300000, usec = 12345 } Thu Dec ..." (not usec)
+boot_epoch() { sysctl -n kern.boottime 2>/dev/null | sed -n 's/^{ *sec = \([0-9]*\),.*/\1/p'; }
+
+onoff() { # onoff <command output> <pattern-for-on> <pattern-for-off>
+  if [[ "$1" == *$~2* ]]; then print -rn -- true
+  elif [[ "$1" == *$~3* ]]; then print -rn -- false
+  fi
+}
+
+security_json() {
+  local fv fw gk sip al
+  fv="$(onoff "$(fdesetup status 2>/dev/null)" 'FileVault is On' 'FileVault is Off')"
+  fw="$(onoff "$("$SOCKETFW" --getglobalstate 2>/dev/null)" '(enabled|State = 1|State = 2)' '(disabled|State = 0)')"
+  gk="$(onoff "$(spctl --status 2>/dev/null)" 'assessments enabled' 'assessments disabled')"
+  sip="$(onoff "$(csrutil status 2>/dev/null)" 'status: enabled' 'status: disabled')"
+  if defaults read /Library/Preferences/com.apple.loginwindow autoLoginUser >/dev/null 2>&1; then al=true; else al=false; fi
+  print -rn -- "{\"firewall\":$(jbool "$fw"),\"gatekeeper\":$(jbool "$gk"),\"sip\":$(jbool "$sip"),\"auto_login\":$al}"
+}
+
+plist_value() { "$PLISTBUDDY" -c "Print :$2" "$1" 2>/dev/null; }
+
+apps_json() {
+  local first=1 app info name ver bid
+  local -a roots apps
+  roots=("$ROOT/Applications" "$ROOT/Applications/Utilities")
+  for home in "$ROOT"/Users/*(N/); do
+    [[ "${home:t}" == "Shared" ]] && continue
+    roots+=("$home/Applications")
+  done
+  typeset -A seen
+  print -rn -- "["
+  for r in "${roots[@]}"; do
+    [[ -d "$r" ]] || continue
+    for app in "$r"/*.app(N); do
+      info="$app/Contents/Info.plist"
+      [[ -f "$info" ]] || continue
+      bid="$(plist_value "$info" CFBundleIdentifier)"
+      [[ -z "$bid" ]] && bid="${app:t:r}"
+      [[ -n "${seen[$bid]:-}" ]] && continue
+      seen[$bid]=1
+      name="$(plist_value "$info" CFBundleDisplayName)"
+      [[ -z "$name" ]] && name="$(plist_value "$info" CFBundleName)"
+      [[ -z "$name" ]] && name="${app:t:r}"
+      ver="$(plist_value "$info" CFBundleShortVersionString)"
+      [[ -z "$ver" ]] && ver="$(plist_value "$info" CFBundleVersion)"
+      (( first )) || print -rn -- ","
+      first=0
+      print -rn -- "{\"name\":$(jstr "$name"),\"version\":$(jstr "$ver"),\"install_source\":\"applications\",\"bundle_identifier\":$(jstr "$bid")}"
+    done
+  done
+  print -rn -- "]"
+}
+
+pending_updates_json() {
+  # Cached results of the last automatic scan (no network scan here).
+  local out first=1 label="" line title ver restart
+  out="$(softwareupdate --list --no-scan 2>/dev/null)"
+  print -rn -- "["
+  while IFS= read -r line; do
+    if [[ "$line" == *"Label: "* ]]; then
+      label="${line##*Label: }"
+    elif [[ "$line" == *"Title: "* && -n "$label" ]]; then
+      title="${${line##*Title: }%%,*}"
+      ver=""; [[ "$line" == *"Version: "* ]] && ver="${${line##*Version: }%%,*}"
+      restart=false; [[ "$line" == *"Action: restart"* ]] && restart=true
+      (( first )) || print -rn -- ","
+      first=0
+      print -rn -- "{\"name\":$(jstr "$title"),\"version\":$(jstr "$ver"),\"restart\":$restart,\"security\":$([[ "$title" == *Security* ]] && print -rn true || print -rn false)}"
+      label=""
+    fi
+  done <<< "$out"
+  print -rn -- "]"
+}
+
+# --- enrollment and certificates -----------------------------------------------
+
+new_key_and_csr() {
+  # new_key_and_csr <prefix>: <prefix>.key (EC P-256) and <prefix>.csr.der
+  openssl ecparam -name prime256v1 -genkey -noout -out "$1.key" 2>>"$LOG" || return 1
+  chmod 600 "$1.key"
+  openssl req -new -key "$1.key" -subj "/CN=ordinode-agent" -outform DER -out "$1.csr.der" 2>>"$LOG"
+}
+
+install_identity() {
+  # install_identity <prefix> <response-file>: key + issued cert -> agent.p12
+  local cert_b64 pass
+  cert_b64="$(json_field "$2" certificate)"
+  [[ -n "$cert_b64" ]] || { log "no certificate in the server response"; return 1; }
+  print -rn -- "$cert_b64" | b64_decode_to "$1.crt.der"
+  openssl x509 -inform DER -in "$1.crt.der" -out "$1.crt" 2>>"$LOG" || return 1
+  pass="$(openssl rand -hex 24)"
+  openssl pkcs12 -export -inkey "$1.key" -in "$1.crt" -out "$1.p12" -passout "pass:$pass" -name "Ordinode Agent" 2>>"$LOG" || return 1
+  print -rn -- "$pass" > "$1.p12.pass"
+  chmod 600 "$1.p12" "$1.p12.pass"
+  mv -f "$1.key" "$DIR/agent.key"
+  mv -f "$1.crt" "$DIR/agent.crt"
+  mv -f "$1.p12.pass" "$DIR/agent.p12.pass"
+  mv -f "$1.p12" "$DIR/agent.p12"
+  rm -f "$1.crt.der" "$1.csr.der"
+}
+
+enroll() {
+  local token tmp body resp code serial attempt
+  token="$(cat "$DIR/enrollment-token" 2>/dev/null)"
+  [[ -n "$token" ]] || die "not enrolled and no enrollment token: reinstall with --token from the Ordinode console (Computers > Agents)"
+  tmp="$(mktemp -d "$DIR/.enroll.XXXXXX")"
+  new_key_and_csr "$tmp/id" || { rm -rf "$tmp"; die "could not create the agent key"; }
+  serial="$(serial_number)"
+  body="$tmp/body.json"
+  print -rn -- "{\"token\":$(jstr "$token"),\"csr\":\"$(b64_encode_file "$tmp/id.csr.der")\",\"platform\":\"macos\",\"serial_number\":$(jstr "$serial"),\"hostname\":$(jstr "$(computer_name)"),\"model\":$(jstr "$(sysctl -n hw.model 2>/dev/null)"),\"architecture\":$(jstr "$(uname -m)"),\"assigned_user\":$(jstr "$(console_user)"),\"agent_version\":$(jstr "$AGENT_VERSION")}" > "$body"
+  resp="$tmp/resp.json"
+  for attempt in {1..20}; do
+    code="$(api POST /enroll "$body" "$resp")"
+    [[ "$code" == 409 ]] || break
+    log "enrollment: waiting for the MDM install to be confirmed (409); retrying in 30 s"
+    sleep "${ORDINODE_RETRY_SLEEP:-30}"
+  done
+  if [[ "$code" != 201 && "$code" != 200 ]]; then
+    log "enrollment failed: HTTP $code $(head -c 300 "$resp" 2>/dev/null)"
+    rm -rf "$tmp"
+    die "enrollment failed (HTTP $code); see $LOG"
+  fi
+  install_identity "$tmp/id" "$resp" || { rm -rf "$tmp"; die "could not install the agent certificate"; }
+  state_set agent_id "$(sed -n 's/.*"agent":{"id":"\([^"]*\)".*/\1/p' "$resp" | head -n 1)"
+  state_set device_id "$(json_field "$resp" device_id)"
+  rm -rf "$tmp"
+  rm -f "$DIR/enrollment-token"        # single-use: forget it
+  log "enrolled as agent $(state_get agent_id) (device $(state_get device_id))"
+}
+
+renew() {
+  local tmp code
+  tmp="$(mktemp -d "$DIR/.renew.XXXXXX")"
+  new_key_and_csr "$tmp/id" || { rm -rf "$tmp"; return 1; }
+  print -rn -- "{\"csr\":\"$(b64_encode_file "$tmp/id.csr.der")\"}" > "$tmp/body.json"
+  code="$(api POST /renew "$tmp/body.json" "$tmp/resp.json" mtls)"
+  if [[ "$code" == 200 ]] && install_identity "$tmp/id" "$tmp/resp.json"; then
+    log "renewed the agent certificate"
+  else
+    log "certificate renewal failed: HTTP $code"
+  fi
+  rm -rf "$tmp"
+}
+
+# --- compliance --------------------------------------------------------------
+
+compliance_get() {
+  if [[ -n "${ORDINODE_COMPLIANCE_RESULT:-}" ]]; then
+    sed -n "s/^$1=//p" "$COMPLIANCE_RESULT" | head -n 1
+  else
+    defaults read "$COMPLIANCE_RESULT" "$1" 2>/dev/null
+  fi
+}
+
+# run_compliance: daily, when the console set a baseline. Prints a JSON
+# compliance block (or nothing).
+run_compliance() {
+  local baseline="$1" last major tmp code failed f first=1 out=""
+  [[ -n "$baseline" ]] || return 0
+  last="$(state_get compliance_at)"; last="${last:-0}"
+  (( $(date +%s) - last < ${ORDINODE_COMPLIANCE_EVERY:-86400} )) && return 0
+  major="$(sw_vers -productVersion | cut -d. -f1)"
+  tmp="$(mktemp -d "$DIR/.compliance.XXXXXX")"
+  code="$(api GET "/compliance-script?macos=$major" - "$tmp/check.sh" mtls)"
+  if [[ "$code" == 200 ]]; then
+    chmod 700 "$tmp/check.sh"
+    log "compliance: running the $baseline check for macOS $major"
+    /bin/zsh --no-rcs "$tmp/check.sh" >> "$LOG" 2>&1 || log "compliance: the check script failed"
+    state_set compliance_at "$(date +%s)"
+    if [[ "$(compliance_get baseline)" == "$baseline" ]]; then
+      failed="$(compliance_get failed)"
+      local checked; checked="$(compliance_get checked)"
+      [[ "$checked" == <-> ]] || checked=0
+      out="{\"baseline\":$(jstr "$baseline"),\"macos\":$(jstr "$(compliance_get macos)"),\"checked_at\":$(jstr "$(compliance_get checked_at)"),\"checked\":$checked,\"failed\":["
+      for f in "${(@s:,:)failed}"; do
+        [[ -n "$f" ]] || continue
+        (( first )) || out+=","
+        first=0
+        out+="$(jstr "$f")"
+      done
+      out+="]}"
+    fi
+  elif [[ "$code" != 204 ]]; then
+    log "compliance: could not download the check script (HTTP $code)"
+  fi
+  rm -rf "$tmp"
+  print -rn -- "$out"
+}
+
+# --- check-in ------------------------------------------------------------------
+
+checkin() {
+  local tmp code policy baseline boot uptime sec updates="" updates_at="" compliance body hb
+  tmp="$(mktemp -d "$DIR/.run.XXXXXX")"
+  # Policy (compliance baseline); failures are not fatal.
+  code="$(api GET /policy - "$tmp/policy.json" mtls)"
+  if [[ "$code" == 401 ]]; then
+    rm -rf "$tmp"
+    die "the server no longer accepts this agent's certificate (revoked?). Reinstall with a new token."
+  fi
+  baseline=""; [[ "$code" == 200 ]] && baseline="$(json_field "$tmp/policy.json" compliance_baseline)"
+
+  sec="$(security_json)"
+  local enc; enc="$(onoff "$(fdesetup status 2>/dev/null)" 'FileVault is On' 'FileVault is Off')"
+  boot="$(boot_epoch)"
+  uptime=""; [[ -n "$boot" ]] && uptime=$(( $(date +%s) - boot ))
+  local last_upd; last_upd="$(state_get updates_at)"; last_upd="${last_upd:-0}"
+  if (( $(date +%s) - last_upd >= ${ORDINODE_UPDATES_EVERY:-86400} )); then
+    updates="$(pending_updates_json)"
+    updates_at="$(now_iso)"
+    state_set updates_at "$(date +%s)"
+  fi
+  compliance="$(run_compliance "$baseline")"
+
+  hb="{\"seen_at\":\"$(now_iso)\",\"hostname\":$(jstr "$(computer_name)"),\"model\":$(jstr "$(sysctl -n hw.model 2>/dev/null)"),\"architecture\":$(jstr "$(uname -m)"),\"assigned_user\":$(jstr "$(console_user)"),\"agent_version\":$(jstr "$AGENT_VERSION"),\"disk_encrypted\":$(jbool "$enc"),\"online\":true,\"security\":$sec"
+  [[ -n "$uptime" ]] && hb+=",\"uptime_seconds\":$uptime,\"last_reboot_at\":\"$(date -u -r "$boot" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u -d "@$boot" +%Y-%m-%dT%H:%M:%SZ)\""
+  [[ -n "$updates" ]] && hb+=",\"pending_updates\":$updates,\"updates_at\":\"$updates_at\""
+  [[ -n "$compliance" ]] && hb+=",\"compliance\":$compliance"
+  hb+="}"
+  print -rn -- "$hb" > "$tmp/hb.json"
+  code="$(api POST /heartbeat "$tmp/hb.json" "$tmp/hb-resp.json" mtls)"
+  [[ "$code" == 200 ]] || { log "heartbeat failed: HTTP $code $(head -c 300 "$tmp/hb-resp.json" 2>/dev/null)"; rm -rf "$tmp"; return 1; }
+
+  print -rn -- "{\"captured_at\":\"$(now_iso)\",\"os\":{\"name\":\"macOS\",\"version\":$(jstr "$(sw_vers -productVersion)"),\"build\":$(jstr "$(sw_vers -buildVersion)")},\"software\":$(apps_json)}" > "$tmp/inv.json"
+  code="$(api POST /inventory "$tmp/inv.json" "$tmp/inv-resp.json" mtls)"
+  if [[ "$code" == 200 ]]; then
+    log "reported $(json_number "$tmp/inv-resp.json" software_count) apps"
+  else
+    log "inventory failed: HTTP $code $(head -c 300 "$tmp/inv-resp.json" 2>/dev/null)"
+  fi
+  [[ "$(json_bool "$tmp/hb-resp.json" renew_certificate)" == true ]] && renew
+  rm -rf "$tmp"
+  return 0
+}
+
+cmd_run() {
+  [[ $EUID -eq 0 || -n "$ROOT" ]] || die "run as root"
+  [[ -f "$DIR/agent.conf" ]] || die "not installed"
+  mkdir -p "$DIR" && chmod 700 "$DIR"
+  # One run at a time.
+  if ! mkdir "$DIR/.lock" 2>/dev/null; then
+    if [[ -n "$(find "$DIR/.lock" -maxdepth 0 -mmin +60 2>/dev/null)" ]]; then rm -rf "$DIR/.lock"; mkdir "$DIR/.lock"
+    else log "another run is in progress"; return 0; fi
+  fi
+  LOCKED=1
+  [[ -f "$DIR/agent.p12" ]] || enroll
+  checkin
+  local rc=$?
+  rm -rf "$DIR/.lock"
+  LOCKED=0
+  return $rc
+}
+
+# --- install / uninstall ---------------------------------------------------------
+
+cmd_install() {
+  local server="" token="" ca_sha="" interval=3600
+  while (( $# )); do
+    case "$1" in
+      --server) server="${2%/}"; shift 2 ;;
+      --token) token="$2"; shift 2 ;;
+      --ca-sha256) ca_sha="${(L)2}"; shift 2 ;;
+      --interval) interval="$2"; shift 2 ;;
+      *) die "unknown option $1" ;;
+    esac
+  done
+  [[ $EUID -eq 0 || -n "$ROOT" ]] || die "run as root (sudo)"
+  # Token: --token (Jamf / MDM policies), $ORDINODE_TOKEN, or a hidden
+  # prompt so it never lands in shell history or the process list.
+  [[ -z "$token" ]] && token="${ORDINODE_TOKEN:-}"
+  if [[ -z "$token" && -r /dev/tty ]]; then
+    print -n -u2 "Paste the enrollment token from the Ordinode console (hidden): "
+    read -rs token < /dev/tty
+    print -u2 ""
+  fi
+  [[ "$server" == https://* || ( -n "${ORDINODE_ALLOW_HTTP:-}" && "$server" == http://* ) ]] || die "--server must be an https:// URL"
+  [[ "$token" =~ '^[A-Za-z0-9_:.\-]{16,200}$' ]] || die "--token is missing or invalid"
+  [[ "$interval" =~ '^[0-9]+$' ]] && (( interval >= 300 && interval <= 86400 )) || die "--interval must be 300..86400 seconds"
+  mkdir -p "$DIR" "$LOGDIR" "${PLIST:h}" && chmod 700 "$DIR"
+  # Pin the server's CA when the console gave its fingerprint (servers with
+  # their own Ordinode certificate): download it, check the fingerprint.
+  if [[ -n "$ca_sha" ]]; then
+    curl -sSk --proto '=https' --max-time 60 -o "$DIR/server-ca.pem.new" "$server/agent/download/ca.pem" || die "could not download the server CA"
+    [[ "$(sha256_of "$DIR/server-ca.pem.new")" == "$ca_sha" ]] || { rm -f "$DIR/server-ca.pem.new"; die "the server CA does not match --ca-sha256 (wrong server?)"; }
+    mv -f "$DIR/server-ca.pem.new" "$DIR/server-ca.pem"
+  fi
+  print -r -- "server=$server" > "$DIR/agent.conf"
+  print -r -- "interval=$interval" >> "$DIR/agent.conf"
+  print -rn -- "$token" > "$DIR/enrollment-token"
+  chmod 600 "$DIR/agent.conf" "$DIR/enrollment-token"
+  if [[ "$SCRIPT_PATH" != "${SELF_DST:A}" ]]; then cp -f "$SCRIPT_PATH" "$SELF_DST"; fi
+  chmod 700 "$SELF_DST"
+  cat > "$PLIST" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>$LABEL</string>
+  <key>ProgramArguments</key>
+  <array><string>/bin/zsh</string><string>--no-rcs</string><string>/Library/Application Support/Ordinode/ordinode-agent.sh</string><string>run</string></array>
+  <key>StartInterval</key><integer>$interval</integer>
+  <key>RunAtLoad</key><true/>
+  <key>LowPriorityIO</key><true/>
+  <key>ProcessType</key><string>Background</string>
+  <key>StandardOutPath</key><string>/Library/Logs/Ordinode/agent.out</string>
+  <key>StandardErrorPath</key><string>/Library/Logs/Ordinode/agent.out</string>
+</dict>
+</plist>
+EOF
+  chmod 644 "$PLIST"
+  log "installed agent $AGENT_VERSION for $server (every $interval s)"
+  # First check-in now (prints the result), then let launchd take over.
+  cmd_run || true
+  if [[ -z "$ROOT" ]]; then
+    launchctl bootout system "$PLIST" >/dev/null 2>&1 || true
+    launchctl bootstrap system "$PLIST" || die "launchctl could not load $PLIST"
+  fi
+  print -r -- "Ordinode Agent installed. Agent: $(state_get agent_id). Log: $LOG"
+}
+
+cmd_uninstall() {
+  [[ $EUID -eq 0 || -n "$ROOT" ]] || die "run as root (sudo)"
+  [[ -z "$ROOT" ]] && launchctl bootout system "$PLIST" >/dev/null 2>&1
+  rm -f "$PLIST"
+  rm -rf "$DIR"
+  print -r -- "Ordinode Agent removed (log kept in $LOGDIR). Revoke the agent in the Ordinode console if the Mac is retired."
+}
+
+cmd_status() {
+  print -r -- "Agent version: $AGENT_VERSION"
+  print -r -- "Server:        $(conf_get server)"
+  print -r -- "Agent ID:      $(state_get agent_id)"
+  print -r -- "Enrolled:      $([[ -f "$DIR/agent.p12" ]] && print yes || print no)"
+  [[ -f "$DIR/agent.crt" ]] && print -r -- "Certificate:   $(openssl x509 -in "$DIR/agent.crt" -noout -enddate 2>/dev/null)"
+  print -r -- "Last log lines:"
+  tail -n 5 "$LOG" 2>/dev/null
+}
+
+case "${1:-}" in
+  install) shift; cmd_install "$@" ;;
+  run) cmd_run ;;
+  status) cmd_status ;;
+  uninstall) cmd_uninstall ;;
+  *) print -r -- "usage: ordinode-agent.sh install --server URL --token TOKEN [--ca-sha256 HEX] [--interval SECONDS] | run | status | uninstall"; exit 2 ;;
+esac
