@@ -556,7 +556,7 @@ ON CONFLICT (source) DO UPDATE SET status = EXCLUDED.status, connector_state = E
 // --- Public feeds ------------------------------------------------------------------------------
 
 func validFeedKind(k core.FeedKind) bool {
-	for _, f := range core.FeedKinds {
+	for _, f := range append(append([]core.FeedKind{}, core.FeedKinds...), core.IntelFeedKinds...) {
 		if f == k {
 			return true
 		}
