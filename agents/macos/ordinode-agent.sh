@@ -39,7 +39,7 @@ umask 077
 LOCKED=0
 SCRIPT_PATH="${0:A}"   # $0 is the function name inside functions
 
-AGENT_VERSION="2.1.2"
+AGENT_VERSION="2.1.3"
 ROOT="${ORDINODE_ROOT:-}"                       # tests only: install under a prefix
 DIR="$ROOT/Library/Application Support/Ordinode"
 LOGDIR="$ROOT/Library/Logs/Ordinode"
@@ -411,12 +411,16 @@ checkin() {
 # Splits GET /notifications into records (\x1e) of fields (\x1f):
 # id mode primary_action button url title body later_label
 POPUP_SPLIT_JS='function run(a){var s=$.NSString.stringWithContentsOfFileEncodingError(a[0],4,null).js;var d=JSON.parse(s);var out=[];(d.items||[]).forEach(function(n){var ap=n.appearance||{};var b=n.button||ap.primary_label||"OK";out.push([n.id,n.mode||"",n.primary_action||"ok",b,n.url||"",n.title||"",n.body||"",ap.secondary_label||"Later"].map(function(x){return String(x).replace(/[\x1e\x1f]/g," ")}).join("\x1f"))});return out.join("\x1e")}'
-# Shows one popup (runs as the user): title body primary later seconds ->
-# prints primary | secondary | timeout | error:<text>.
+# Shows one popup (runs as the user): title body primary later seconds.
+# The answer is the exit code, the same as the Windows agent:
+#   10 primary button   11 later button   12 no answer in time   other: error
 # A native NSAlert, answered by button position (first = primary): on macOS
 # 27 Standard Additions' display dialog / display alert sometimes report the
-# other button's label. The alert closes by itself after <seconds> (timeout).
-POPUP_SHOW_JS='function run(a){try{ObjC.import("AppKit");var app=$.NSApplication.sharedApplication;app.setActivationPolicy(1);var al=$.NSAlert.alloc.init;al.messageText=a[0];al.informativeText=a[1];al.alertStyle=0;al.addButtonWithTitle(a[2]);al.addButtonWithTitle(a[3]);try{ObjC.registerSubclass({name:"OrdinodePopupTimeout",methods:{"fire:":{types:["void",["id"]],implementation:function(t){$.NSApp.abortModal}}}});var tm=$.NSTimer.timerWithTimeIntervalTargetSelectorUserInfoRepeats(parseInt(a[4],10),$.OrdinodePopupTimeout.alloc.init,"fire:",$(),false);$.NSRunLoop.currentRunLoop.addTimerForMode(tm,$.NSModalPanelRunLoopMode)}catch(e){}app.activateIgnoringOtherApps(true);var r=al.runModal;if(r==1000)return "primary";if(r==1001)return "secondary";return "timeout"}catch(e){return "error:"+e}}'
+# other button's label. The alert closes by itself after <seconds>.
+POPUP_EXIT_PRIMARY=10
+POPUP_EXIT_LATER=11
+POPUP_EXIT_TIMEOUT=12
+POPUP_SHOW_JS='function run(a){ObjC.import("stdlib");var code=1;try{ObjC.import("AppKit");var app=$.NSApplication.sharedApplication;app.setActivationPolicy(1);var al=$.NSAlert.alloc.init;al.messageText=a[0];al.informativeText=a[1];al.alertStyle=0;al.addButtonWithTitle(a[2]);al.addButtonWithTitle(a[3]);try{ObjC.registerSubclass({name:"OrdinodePopupTimeout",methods:{"fire:":{types:["void",["id"]],implementation:function(t){$.NSApp.abortModal}}}});var tm=$.NSTimer.timerWithTimeIntervalTargetSelectorUserInfoRepeats(parseInt(a[4],10),$.OrdinodePopupTimeout.alloc.init,"fire:",$(),false);$.NSRunLoop.currentRunLoop.addTimerForMode(tm,$.NSModalPanelRunLoopMode)}catch(e){}app.activateIgnoringOtherApps(true);var r=al.runModal;code=r==1000?10:(r==1001?11:12)}catch(e){console.log("popup error: "+e)}$.exit(code)}'
 
 new_action_id() { uuidgen 2>/dev/null || openssl rand -hex 16; }
 
@@ -425,13 +429,18 @@ new_action_id() { uuidgen 2>/dev/null || openssl rand -hex 16; }
 show_popup() {
   local id="$1" act="$3" button="${4:-OK}" url="$5" title="$6" body="$7" later="${8:-Later}" choice action tmp
   [[ "$button" == "$later" ]] && later="Later"
-  choice="$(as_user "$OSASCRIPT" -l JavaScript -e "$POPUP_SHOW_JS" "$title" "$body" "$button" "$later" "$POPUP_WAIT" 2>>"$LOG")"
-  if [[ "$choice" == error:* || -z "$choice" ]]; then
-    # Not answered: leave the popup unanswered in the console (it shows as
-    # "On screen") rather than reporting a choice the user did not make.
-    log "popup $id: could not show it: ${choice:-no output from osascript}"
-    return 0
-  fi
+  as_user "$OSASCRIPT" -l JavaScript -e "$POPUP_SHOW_JS" "$title" "$body" "$button" "$later" "$POPUP_WAIT" >/dev/null 2>>"$LOG"
+  local rc=$?
+  case $rc in
+    $POPUP_EXIT_PRIMARY) choice=primary ;;
+    $POPUP_EXIT_LATER) choice=later ;;
+    $POPUP_EXIT_TIMEOUT) choice=timeout ;;
+    *)
+      # Not answered: leave the popup unanswered in the console (it shows as
+      # "On screen") rather than reporting a choice the user did not make.
+      log "popup $id: could not show it (exit code $rc)"
+      return 0 ;;
+  esac
   action=defer
   if [[ "$choice" == primary ]]; then
     case "$act" in
@@ -445,7 +454,7 @@ show_popup() {
       *) action=dismiss ;;
     esac
   fi
-  log "popup $id: ${choice:-not shown} -> $action"
+  log "popup $id: exit $rc ($choice) -> $action"
   tmp="$(mktemp -d "$DIR/.popup.XXXXXX")"
   print -rn -- "{\"action_id\":\"$(new_action_id)\",\"action\":\"$action\"}" > "$tmp/a.json"
   local code; code="$(api POST "/notifications/$id/actions" "$tmp/a.json" "$tmp/out.json" mtls)"
