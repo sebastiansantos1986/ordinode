@@ -1190,11 +1190,21 @@
     var err = h('p', { class: 'form-error', role: 'alert' });
     var groupSel = select([['', 'Loading Jamf groups…']], '', { 'aria-label': 'Jamf computer group' });
     groupSel.disabled = true;
-    get('/compliance/jamf/groups').then(function (r) {
-      var gs = items(r);
+    var groupFind = h('input', { type: 'search', placeholder: 'Type to filter groups', 'aria-label': 'Filter Jamf groups' });
+    var allGroups = [];
+    function drawGroups() {
+      var t = groupFind.value.trim().toLowerCase(), keep = groupSel.value;
       clear(groupSel);
-      groupSel.append(h('option', { value: '', text: 'Choose a computer group…' }));
-      gs.forEach(function (g) { groupSel.append(h('option', { value: g.id, text: g.name + (g.smart ? ' (smart)' : ' (static)') })); });
+      var shown = allGroups.filter(function (g) { return !t || g.name.toLowerCase().indexOf(t) >= 0; });
+      groupSel.append(h('option', { value: '', text: shown.length ? 'Choose a computer group (' + shown.length + ')…' : 'No group matches' }));
+      shown.slice(0, 300).forEach(function (g) { groupSel.append(h('option', { value: g.id, text: g.name + (g.smart ? ' (smart)' : ' (static)') })); });
+      if (keep && shown.some(function (g) { return g.id === keep; })) groupSel.value = keep;
+      else if (shown.length === 1) groupSel.value = shown[0].id;
+    }
+    groupFind.addEventListener('input', drawGroups);
+    get('/compliance/jamf/groups').then(function (r) {
+      allGroups = items(r);
+      drawGroups();
       groupSel.disabled = false;
     }, function (e) { err.textContent = errMsg(e); });
     var ids = Object.keys(selected).filter(function (k) { return selected[k]; });
@@ -1231,6 +1241,7 @@
     }));
     slot.append(h('div', { class: 'card deploy-card' },
       h('div', { class: 'card-head' }, h('h3', { text: 'Set up ' + title + ' (macOS ' + macos + ') in Jamf' }), button('Close', function () { clear(slot); }, 'btn-small')),
+      field('Find a Jamf computer group', groupFind),
       field('Jamf computer group', groupSel, 'Use a small test group first. The check policy runs on it; the profiles can be scoped to it too.'),
       h('label', { class: 'check', for: 'js-check' }, chkCheck, h('span', null, h('b', { text: 'Compliance check. ' }), 'Script, "' + (rep.ea_name || 'Ordinode Compliance') + '" extension attribute, and a policy that runs it daily on the group. Read-only: it changes nothing on the Macs.')),
       h('label', { class: 'check', for: 'js-prof' }, chkProf, h('span', null, h('b', { text: 'Configuration profiles. ' }), 'Upload ' + nProfiles + '. These change settings on the Macs (for example password rules, screen lock, sharing).')),
