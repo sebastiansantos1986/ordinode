@@ -6206,6 +6206,121 @@
           }
         }
       }
+    },
+    "/compliance/windows": {
+      "get": {
+        "operationId": "complianceWindows",
+        "summary": "Intune security baseline templates and baseline policies with device status",
+        "tags": [
+          "Compliance"
+        ],
+        "description": "Needs Intune with DeviceManagementConfiguration.Read.All.",
+        "parameters": [
+          {
+            "name": "refresh",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "1 to bypass the 10-minute cache"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Intune security baseline templates and baseline policies with device status",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          }
+        }
+      }
+    },
+    "/compliance/windows/policies/{id}/devices": {
+      "get": {
+        "operationId": "complianceWindowsDevices",
+        "summary": "Device states of an Intune baseline policy",
+        "tags": [
+          "Compliance"
+        ],
+        "description": "",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Device states of an Intune baseline policy",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          }
+        }
+      }
+    },
+    "/compliance/windows/baselines": {
+      "post": {
+        "operationId": "complianceWindowsCreate",
+        "summary": "Create an Intune security baseline with Microsoft recommended values (unassigned)",
+        "tags": [
+          "Compliance"
+        ],
+        "description": "Admin only. 501 unless MDM_INTUNE_WRITE=true. Needs DeviceManagementConfiguration.ReadWrite.All. Finds an existing policy with the same name instead of creating a second one.",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "Create an Intune security baseline with Microsoft recommended values (unassigned)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "template_id"
+                ],
+                "properties": {
+                  "template_id": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {

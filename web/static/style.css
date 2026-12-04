@@ -665,3 +665,7 @@ html:not([data-theme="light"]) i.swatch.tone-unknown { background: #4B5878; }
 .pre-wrap { white-space: pre-wrap; }
 .radio-row { display: grid; gap: 4px; margin-left: 26px; }
 .deploy-card .check span { line-height: 1.45; }
+.seg { display: inline-flex; border: 1px solid var(--input); border-radius: 999px; padding: 2px; gap: 2px; }
+.seg-btn { padding: 4px 14px; border-radius: 999px; font-size: 13px; color: var(--text-2); text-decoration: none; }
+.seg-btn.on { background: var(--primary-soft); color: var(--primary); font-weight: 600; }
+h2.section-title { font-size: 15px; margin: 18px 0 4px; }

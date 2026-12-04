@@ -43,6 +43,9 @@ func (a *API) fleetRoutes() {
 	a.handle(p+"compliance/script", route{get: a.complianceScript})
 	a.handle(p+"compliance/jamf/groups", route{get: a.adminOnly(a.complianceJamfGroups)})
 	a.handle(p+"compliance/jamf/setup", route{post: a.adminOnly(a.complianceJamfSetup)})
+	a.handle(p+"compliance/windows", route{get: a.complianceWindows})
+	a.handle(p+"compliance/windows/policies/{id}/devices", route{get: a.complianceWindowsDevices})
+	a.handle(p+"compliance/windows/baselines", route{post: a.adminOnly(a.complianceWindowsCreate)})
 	a.handle(p+"posture/apps.csv", route{get: a.postureAppInventoryCSV})
 	a.handle(p+"posture/devices/{id}", route{get: a.postureDevice})
 	a.handle(p+"posture/vulnerabilities", route{get: a.postureVulnerabilities})
@@ -1855,6 +1858,52 @@ func (a *API) complianceJamfSetup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	res, err := s.SetupJamf(r.Context(), req)
+	if err != nil {
+		a.fail(w, r, err)
+		return
+	}
+	a.writeJSON(w, http.StatusOK, res)
+}
+
+func (a *API) complianceWindows(w http.ResponseWriter, r *http.Request) {
+	s := a.cfg.Services.Compliance
+	if !a.available(w, r, s) {
+		return
+	}
+	rep, err := s.Windows(r.Context(), r.URL.Query().Get("refresh") == "1")
+	if err != nil {
+		a.fail(w, r, err)
+		return
+	}
+	a.writeJSON(w, http.StatusOK, rep)
+}
+
+func (a *API) complianceWindowsDevices(w http.ResponseWriter, r *http.Request) {
+	s := a.cfg.Services.Compliance
+	if !a.available(w, r, s) {
+		return
+	}
+	list, err := s.WindowsPolicyDevices(r.Context(), r.PathValue("id"))
+	if err != nil {
+		a.fail(w, r, err)
+		return
+	}
+	a.writeJSON(w, http.StatusOK, map[string]any{"items": list})
+}
+
+func (a *API) complianceWindowsCreate(w http.ResponseWriter, r *http.Request) {
+	s := a.cfg.Services.Compliance
+	if !a.available(w, r, s) {
+		return
+	}
+	var req struct {
+		TemplateID string `json:"template_id"`
+	}
+	if err := decodeJSON(w, r, &req, false); err != nil {
+		a.fail(w, r, err)
+		return
+	}
+	res, err := s.CreateWindowsBaseline(r.Context(), req.TemplateID)
 	if err != nil {
 		a.fail(w, r, err)
 		return

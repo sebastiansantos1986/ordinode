@@ -1584,6 +1584,10 @@ type ComplianceService interface {
 	// ErrNotImplemented when no deployer is configured).
 	JamfGroups(ctx context.Context) ([]JamfGroup, error)
 	SetupJamf(ctx context.Context, req ComplianceSetupRequest) (*ComplianceSetupResult, error)
+	// Windows: Intune security baselines (ErrNotImplemented without Intune).
+	Windows(ctx context.Context, refresh bool) (*WindowsComplianceReport, error)
+	WindowsPolicyDevices(ctx context.Context, policyID string) ([]PolicyDeviceState, error)
+	CreateWindowsBaseline(ctx context.Context, templateID string) (*WindowsBaselineCreateResult, error)
 }
 
 // JamfGroup is one Jamf Pro computer group.
@@ -1632,4 +1636,83 @@ type ComplianceSetupItem struct {
 type ComplianceSetupResult struct {
 	Items  []ComplianceSetupItem `json:"items"`
 	Failed int                   `json:"failed"`
+}
+
+// ---------------------------------------------------------------------------
+// Windows compliance (Intune security baselines)
+
+// WindowsBaselineTemplate is an Intune security baseline template
+// (Microsoft's recommended values), e.g. "Security Baseline for Windows 10
+// and later", version "24H2".
+type WindowsBaselineTemplate struct {
+	ID          string `json:"id"`
+	BaseID      string `json:"base_id"`
+	Name        string `json:"name"`
+	Version     string `json:"version"`
+	Description string `json:"description,omitempty"`
+	Settings    int    `json:"settings"`
+	Platform    string `json:"platform"`
+}
+
+// PolicyStatusCounts are an Intune policy's device states.
+type PolicyStatusCounts struct {
+	Succeeded     int `json:"succeeded"`
+	Error         int `json:"error"`
+	Conflict      int `json:"conflict"`
+	NotApplicable int `json:"not_applicable"`
+	InProgress    int `json:"in_progress"`
+}
+
+// WindowsBaselinePolicy is a security baseline policy in Intune.
+type WindowsBaselinePolicy struct {
+	ID              string              `json:"id"`
+	Name            string              `json:"name"`
+	Description     string              `json:"description,omitempty"`
+	TemplateID      string              `json:"template_id"`
+	TemplateName    string              `json:"template_name"`
+	TemplateVersion string              `json:"template_version"`
+	Settings        int                 `json:"settings"`
+	Assigned        bool                `json:"assigned"`
+	Modified        *time.Time          `json:"modified,omitempty"`
+	Status          *PolicyStatusCounts `json:"status,omitempty"`
+	URL             string              `json:"url,omitempty"`
+}
+
+// PolicyDeviceState is one device's state for an Intune policy.
+type PolicyDeviceState struct {
+	DeviceID   string     `json:"device_id"` // Intune device ID
+	DeviceName string     `json:"device_name"`
+	User       string     `json:"user,omitempty"`
+	Status     string     `json:"status"` // as Intune reports it
+	Updated    *time.Time `json:"updated,omitempty"`
+}
+
+// IntuneBaselines reads and creates Intune security baselines.
+type IntuneBaselines interface {
+	BaselineTemplates(ctx context.Context) ([]WindowsBaselineTemplate, error)
+	BaselinePolicies(ctx context.Context) ([]WindowsBaselinePolicy, error)
+	PolicyDevices(ctx context.Context, policyID string) ([]PolicyDeviceState, error)
+	// CreateBaseline creates (or, by name, finds) an unassigned baseline
+	// policy with every setting at the template's recommended value.
+	CreateBaseline(ctx context.Context, templateID, name, description string) (policyID string, settings int, skipped int, created bool, err error)
+}
+
+// WindowsComplianceReport is GET /compliance/windows.
+type WindowsComplianceReport struct {
+	Templates   []WindowsBaselineTemplate `json:"templates"`
+	Policies    []WindowsBaselinePolicy   `json:"policies"`
+	PCs         int                       `json:"pcs"`
+	CanCreate   bool                      `json:"can_create"`
+	GeneratedAt time.Time                 `json:"generated_at"`
+	Errors      []string                  `json:"errors,omitempty"`
+}
+
+// WindowsBaselineCreateResult is POST /compliance/windows/baselines.
+type WindowsBaselineCreateResult struct {
+	PolicyID string `json:"policy_id"`
+	Name     string `json:"name"`
+	Settings int    `json:"settings"`
+	Skipped  int    `json:"skipped"`
+	Created  bool   `json:"created"`
+	URL      string `json:"url"`
 }

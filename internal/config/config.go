@@ -55,6 +55,7 @@
 //	MDM_CVE_FEEDS                  cve_feeds                      true           download Apple SOFA, MSRC and CISA KEV
 //	MDM_CVE_MSRC_MONTHS            cve_msrc_months                12             MSRC monthly documents indexed (1..36)
 //	MDM_CVE_REFRESH_HOURS          cve_refresh_hours              24             feed refresh interval (1..720)
+//	MDM_INTUNE_WRITE               intune_write                   false          admins may create Intune security baselines
 //	MDM_INTEL_FEEDS                intel_feeds                    true           download NIST NVD app CVEs and FIRST EPSS
 //	MDM_NVD_API_KEY[_FILE]         nvd_api_key[_file]             ""             optional NVD API key (faster sync)
 //	MDM_INTUNE_TENANT_ID           intune_tenant_id               ""             Entra tenant (Intune connector on when tenant, client ID and secret are set)
@@ -195,6 +196,9 @@ type Config struct {
 	// JamfDeploy lets admins deploy update plan rings through Jamf App
 	// Installers (off by default; needs write privileges on the API role).
 	JamfDeploy bool `json:"jamf_deploy"`
+	// IntuneWrite lets admins create Intune policies (security baselines)
+	// from Ordinode (MDM_INTUNE_WRITE).
+	IntuneWrite bool `json:"intune_write"`
 
 	// CrowdStrike Falcon connector (read-only).
 	CrowdStrikeClientID         string `json:"crowdstrike_client_id"`
@@ -377,6 +381,7 @@ var envVars = []envVar{
 	{"MDM_JAMF_PASSWORD_FILE", str(func(c *Config) *string { return &c.JamfPasswordFile })},
 	{"MDM_JAMF_PAGE_SIZE", integer("MDM_JAMF_PAGE_SIZE", func(c *Config) *int { return &c.JamfPageSize })},
 	{"MDM_JAMF_DEPLOY", boolean("MDM_JAMF_DEPLOY", func(c *Config) *bool { return &c.JamfDeploy })},
+	{"MDM_INTUNE_WRITE", boolean("MDM_INTUNE_WRITE", func(c *Config) *bool { return &c.IntuneWrite })},
 	{"MDM_CROWDSTRIKE_CLIENT_ID", str(func(c *Config) *string { return &c.CrowdStrikeClientID })},
 	{"MDM_CROWDSTRIKE_CLIENT_SECRET", str(func(c *Config) *string { return &c.CrowdStrikeClientSecret })},
 	{"MDM_CROWDSTRIKE_CLIENT_SECRET_FILE", str(func(c *Config) *string { return &c.CrowdStrikeClientSecretFile })},

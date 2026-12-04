@@ -368,3 +368,18 @@ func (fakeComplianceDeployer) UpsertPolicy(context.Context, string, string, stri
 	return "4", true, nil
 }
 func (fakeComplianceDeployer) ConsoleURL() string { return "https://jamf.example" }
+
+type fakeIntuneBaselines struct{}
+
+func (fakeIntuneBaselines) BaselineTemplates(context.Context) ([]core.WindowsBaselineTemplate, error) {
+	return []core.WindowsBaselineTemplate{{ID: "66df8dce-0166-4b82-92f7-1f74e3ca17a3_4", Name: "Security Baseline for Windows 10 and later", Version: "24H2"}}, nil
+}
+func (fakeIntuneBaselines) BaselinePolicies(context.Context) ([]core.WindowsBaselinePolicy, error) {
+	return nil, nil
+}
+func (fakeIntuneBaselines) PolicyDevices(context.Context, string) ([]core.PolicyDeviceState, error) {
+	return nil, nil
+}
+func (fakeIntuneBaselines) CreateBaseline(context.Context, string, string, string) (string, int, int, bool, error) {
+	return "p1", 300, 0, true, nil
+}

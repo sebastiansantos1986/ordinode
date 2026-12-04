@@ -20,10 +20,16 @@ type Config struct {
 	// Deployer creates the objects in Jamf Pro (nil: setup unavailable).
 	Deployer core.ComplianceDeployer
 	Audit    core.AuditService
+	// Intune reads (and with IntuneWrite creates) Windows security baselines.
+	Intune      core.IntuneBaselines
+	IntuneWrite bool
 }
 
 // Service implements core.ComplianceService.
-type Service struct{ cfg Config }
+type Service struct {
+	cfg Config
+	win windowsCache
+}
 
 var _ core.ComplianceService = (*Service)(nil)
 

@@ -261,3 +261,58 @@ func TestSetupJamf(t *testing.T) {
 		t.Fatalf("scoped %v", f.scoped)
 	}
 }
+
+type fakeIntune struct {
+	created  []string
+	policies int
+}
+
+func (f *fakeIntune) BaselineTemplates(context.Context) ([]core.WindowsBaselineTemplate, error) {
+	return []core.WindowsBaselineTemplate{{ID: "t_4", Name: "Security Baseline for Windows 10 and later", Version: "24H2", Settings: 310}}, nil
+}
+func (f *fakeIntune) BaselinePolicies(context.Context) ([]core.WindowsBaselinePolicy, error) {
+	f.policies++
+	return []core.WindowsBaselinePolicy{{ID: "p", Name: "Win", Status: &core.PolicyStatusCounts{Succeeded: 5, Error: 1}}}, nil
+}
+func (f *fakeIntune) PolicyDevices(context.Context, string) ([]core.PolicyDeviceState, error) {
+	return []core.PolicyDeviceState{{DeviceName: "PC-1", Status: "Error"}}, nil
+}
+func (f *fakeIntune) CreateBaseline(_ context.Context, tid, name, _ string) (string, int, int, bool, error) {
+	f.created = append(f.created, tid+"|"+name)
+	return "new", 300, 10, true, nil
+}
+
+func TestWindowsBaselines(t *testing.T) {
+	ctx := context.Background()
+	f := &fakeIntune{}
+	au := &recAudit{}
+	devs := []core.FleetDevice{{ID: "w1", Platform: "windows"}, {ID: "w2", Platform: "windows"}, {ID: "m", Platform: "macos"}}
+	ro, _ := New(Config{Intune: f, Posture: fakePosture{devices: devs}})
+	rep, err := ro.Windows(ctx, false)
+	if err != nil || rep.PCs != 2 || len(rep.Templates) != 1 || rep.Policies[0].Status.Error != 1 || rep.CanCreate {
+		t.Fatalf("%v %+v", err, rep)
+	}
+	if _, err := ro.Windows(ctx, false); err != nil || f.policies != 1 {
+		t.Fatal("second call within 10 minutes uses the cache")
+	}
+	if _, err := ro.Windows(ctx, true); err != nil || f.policies != 2 {
+		t.Fatal("refresh bypasses the cache")
+	}
+	if _, err := ro.CreateWindowsBaseline(ctx, "t_4"); !errors.Is(err, core.ErrNotImplemented) {
+		t.Fatal("creating needs MDM_INTUNE_WRITE")
+	}
+	rw, _ := New(Config{Intune: f, IntuneWrite: true, Audit: au})
+	if _, err := rw.CreateWindowsBaseline(ctx, "nope"); !errors.Is(err, core.ErrInvalid) {
+		t.Fatal("unknown template")
+	}
+	res, err := rw.CreateWindowsBaseline(ctx, "t_4")
+	if err != nil || res.Name != "Ordinode · Security Baseline for Windows 10 and later 24H2" || res.Settings != 300 || res.Skipped != 10 || !strings.Contains(res.URL, "/new") {
+		t.Fatalf("%v %+v", err, res)
+	}
+	if len(au.events) != 1 || au.events[0].Action != "compliance.windows_baseline_created" {
+		t.Fatalf("audit %+v", au.events)
+	}
+	if _, err := (&Service{cfg: Config{}}).Windows(ctx, false); !errors.Is(err, core.ErrNotImplemented) {
+		t.Fatal("no Intune")
+	}
+}

@@ -284,6 +284,11 @@ func newFleet(ctx context.Context, d fleetDeps) (*fleet, error) {
 				}
 			}
 		}
+		for _, c := range conns {
+			if ic, ok := c.(*intune.Connector); ok {
+				ccfg.Intune, ccfg.IntuneWrite = ic, cfg.IntuneWrite
+			}
+		}
 		csvc, cerr := compliance.New(ccfg)
 		if cerr != nil {
 			return nil, fmt.Errorf("compliance: %w", cerr)

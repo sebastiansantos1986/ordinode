@@ -43,6 +43,8 @@ type HTTP struct {
 	Client  *http.Client // nil -> http.DefaultClient
 	Source  string       // label used in errors ("Intune", "Jamf", "CrowdStrike")
 	Retries int          // 0 -> 4
+	// Once disables retries (writes that must not run twice).
+	Once    bool
 	Timeout time.Duration
 	// Sleep is replaced in tests (nil -> time.Sleep honouring ctx).
 	Sleep func(ctx context.Context, d time.Duration) error
@@ -65,6 +67,9 @@ func (h *HTTP) source() string {
 }
 
 func (h *HTTP) retries() int {
+	if h.Once {
+		return 0
+	}
 	if h.Retries <= 0 {
 		return defaultRetries
 	}

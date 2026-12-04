@@ -1253,8 +1253,108 @@
     slot.scrollIntoView({ behavior: 'smooth', block: 'start' });
   }
 
+  // Windows compliance: Intune security baselines (Microsoft recommended values).
+  function viewComplianceWindows(ctx) {
+    var refresh = ctx.query.get('refresh') === '1';
+    var head = [crumbs([['Security posture'], ['Compliance']]),
+      pageHead('Compliance', 'Windows security baselines in Microsoft Intune: Microsoft’s recommended settings, which ones you have deployed, and how every PC is doing', [
+        h('a', { class: 'btn', href: '#/compliance?platform=windows&refresh=1' }, 'Refresh from Intune')]),
+      h('div', { class: 'toolbar' }, platformTabs('windows'))];
+    var loading = h('p', { class: 'notice', role: 'status', text: 'Reading baselines and device status from Intune (this can take up to a minute)…' });
+    ctx.mount.apply(null, head.concat([loading]));
+    return get('/compliance/windows', refresh ? { refresh: '1' } : null).then(function (rep) {
+      var pols = rep.policies || [], tmps = rep.templates || [];
+      var sum = function (k) { return pols.reduce(function (n, p) { return n + ((p.status || {})[k] || 0); }, 0); };
+      var tiles = h('div', { class: 'stats' },
+        O.statTile('Baselines in Intune', nf(pols.length), pols.filter(function (p) { return p.assigned; }).length + ' assigned', null),
+        O.statTile('PCs', nf(rep.pcs), 'Windows devices Ordinode sees', null),
+        O.statTile('PCs with errors', nf(sum('error')), 'a baseline setting failed to apply', null),
+        O.statTile('Conflicts', nf(sum('conflict')), 'two policies set the same setting differently', null));
+      var devSlot = h('div');
+      function showDevices(p) {
+        clear(devSlot);
+        devSlot.append(h('p', { class: 'notice', role: 'status', text: 'Loading device status for "' + p.name + '" from Intune…' }));
+        get('/compliance/windows/policies/' + enc(p.id) + '/devices').then(function (r) {
+          var list = items(r);
+          var bad = function (d) { return /error|conflict|fail|not ?compliant/i.test(d.status || ''); };
+          list.sort(function (a, b) { return (bad(b) ? 1 : 0) - (bad(a) ? 1 : 0); });
+          clear(devSlot);
+          devSlot.append(h('section', { class: 'card' },
+            h('div', { class: 'card-head' }, h('h2', { text: p.name + ' · ' + plural(list.length, 'device') }), button('Close', function () { clear(devSlot); }, 'btn-small')),
+            table('tbl-min-720', 'Baseline device status', ['Device', 'User', 'Status', 'Updated'], list.slice(0, 1000).map(function (d) {
+              return h('tr', null, h('td', { text: d.device_name || d.device_id }), h('td', { text: d.user || '—' }),
+                h('td', null, bad(d) ? statusText(d.status, 'red') : /succeed|compliant/i.test(d.status) ? statusText(d.status, 'green') : h('span', { text: d.status || '—' })),
+                h('td', null, d.updated ? timeEl(d.updated, true) : '—'));
+            }), 'No devices are assigned this baseline yet.')));
+          devSlot.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        }, function (e) { clear(devSlot); devSlot.append(h('p', { class: 'form-error', role: 'alert', text: errMsg(e) })); });
+      }
+      var polTable = tableCard('Baselines in your Intune', table('tbl-min-960', 'Intune baselines', ['Baseline', 'Template', 'Assigned', 'Succeeded', 'Errors', 'Conflicts', 'Not applicable', 'In progress', ''],
+        pols.map(function (p) {
+          var st = p.status || {};
+          return h('tr', null,
+            h('td', { class: 'wrap' }, h('a', { href: p.url, target: '_blank', rel: 'noopener', text: p.name }), h('div', { class: 'cell-sub', text: plural(p.settings, 'setting') + (p.modified ? ' · changed ' + fmtAgo(p.modified) : '') })),
+            h('td', { class: 'wrap' }, (p.template_name || '—') + (p.template_version ? ' · ' + p.template_version : '')),
+            h('td', null, p.assigned ? pill('Assigned', 'green') : pill('Not assigned', 'gray')),
+            h('td', { text: p.status ? nf(st.succeeded) : '—' }),
+            h('td', null, p.status && st.error ? statusText(nf(st.error), 'red') : (p.status ? '0' : '—')),
+            h('td', null, p.status && st.conflict ? statusText(nf(st.conflict), 'orange') : (p.status ? '0' : '—')),
+            h('td', { text: p.status ? nf(st.not_applicable) : '—' }),
+            h('td', { text: p.status ? nf(st.in_progress) : '—' }),
+            h('td', null, button('Devices', function () { showDevices(p); }, 'btn-small')));
+        }), 'No security baselines in Intune yet. Create one from Microsoft’s recommended baselines below.'));
+      var latest = {};
+      pols.forEach(function (p) { latest[p.template_id] = true; });
+      var tmplCards = h('div', { class: 'rec-list' }, tmps.map(function (t) {
+        var have = latest[t.id];
+        var older = !have && pols.some(function (p) { return p.template_name === t.name; });
+        var msg = h('p', { class: 'small' });
+        var act = null;
+        if (rep.can_create) {
+          act = button(have ? 'Create another copy' : 'Create in Intune (unassigned)', null, have ? 'btn-small' : 'btn-small btn-primary', { 'data-write': true });
+          act.addEventListener('click', O.busy(act, function () {
+            if (!window.confirm('Create "' + t.name + ' ' + t.version + '" in Intune with Microsoft’s recommended values?\n\nIt is created unassigned: it changes nothing on any PC until you assign it to a group in Intune.')) return null;
+            msg.textContent = 'Creating in Intune…';
+            return api('POST', '/compliance/windows/baselines', { template_id: t.id }).then(function (r) {
+              clear(msg);
+              msg.append(statusText(r.created ? 'Created' : 'Already in Intune', 'green'), ' ', h('a', { href: r.url, target: '_blank', rel: 'noopener', text: r.name }),
+                ' · ' + plural(r.settings, 'setting') + (r.skipped ? ' (' + r.skipped + ' have no single recommended value; set them in Intune if you need them)' : '') + '. Assign it to a test group in Intune first.');
+              toast(r.created ? 'Baseline created in Intune' : 'Baseline already in Intune');
+            }, function (e) { clear(msg); msg.append(h('span', { class: 'form-error', role: 'alert', text: errMsg(e) })); });
+          }));
+        }
+        return h('article', { class: 'card rec-card' },
+          h('div', { class: 'rec-head' }, have ? pill('Deployed', 'green') : older ? pill('Older version deployed', 'orange') : pill('Not deployed', 'gray'),
+            h('span', { class: 'muted small', text: 'Version ' + (t.version || '—') + ' · ' + plural(t.settings, 'setting') })),
+          h('h3', { class: 'rec-title', text: t.name }),
+          t.description ? h('p', { class: 'rec-why', text: t.description }) : null,
+          h('div', { class: 'rec-foot' }, h('span', { class: 'muted small', text: rep.can_create ? 'Created unassigned with Microsoft’s recommended values.' : 'To create it from Ordinode, set MDM_INTUNE_WRITE=true and grant DeviceManagementConfiguration.ReadWrite.All.' }), act),
+          msg);
+      }));
+      ctx.mount.apply(null, head.concat([
+        (rep.errors || []).length ? h('p', { class: 'notice', role: 'status', text: rep.errors.join(' · ') }) : null,
+        tiles, polTable, devSlot,
+        h('h2', { class: 'section-title', text: 'Microsoft recommended baselines' }),
+        h('p', { class: 'muted small', text: 'Templates Intune offers for your tenant, newest version of each. Settings come from Microsoft; Ordinode fills in Microsoft’s recommended value for every setting.' }),
+        tmps.length ? tmplCards : h('p', { class: 'empty card', text: 'Intune returned no Windows baseline templates.' }),
+        h('p', { class: 'muted small', text: 'Read ' + fmtAgo(rep.generated_at) + ' from Intune (cached for 10 minutes).' })]));
+    }, function (e) {
+      var msg = errMsg(e);
+      ctx.mount.apply(null, head.concat([h('section', { class: 'card' }, h('h2', { text: 'Ordinode cannot read Intune baselines yet' }),
+        h('p', { class: 'form-error', role: 'alert', text: msg }),
+        h('p', { class: 'small', text: 'In Entra ID › App registrations › the Ordinode app › API permissions, add the Microsoft Graph application permission DeviceManagementConfiguration.Read.All (ReadWrite.All to also create baselines) and grant admin consent. Then press Refresh from Intune.' }))]));
+    });
+  }
+
+  function platformTabs(active) {
+    return h('div', { class: 'seg', role: 'tablist', 'aria-label': 'Platform' },
+      h('a', { class: 'seg-btn' + (active === 'macos' ? ' on' : ''), role: 'tab', 'aria-selected': String(active === 'macos'), href: '#/compliance' }, 'macOS'),
+      h('a', { class: 'seg-btn' + (active === 'windows' ? ' on' : ''), role: 'tab', 'aria-selected': String(active === 'windows'), href: '#/compliance?platform=windows' }, 'Windows'));
+  }
+
   function viewCompliance(ctx) {
     var q = ctx.query;
+    if (q.get('platform') === 'windows') return viewComplianceWindows(ctx);
     var baseline = q.get('baseline') || 'cis_lvl1';
     var macos = q.get('macos') || '';
     return Promise.all([get('/compliance/baselines'), get('/compliance/report', { baseline: baseline, macos: macos })]).then(function (res) {
@@ -1373,7 +1473,7 @@
 
       ctx.mount(crumbs([['Security posture'], ['Compliance']]),
         pageHead('Compliance', 'macOS security benchmarks: ' + title + ' on macOS ' + macos + '. Rules from the macOS Security Compliance Project (NIST, Apple, CIS, DISA).', []),
-        h('div', { class: 'toolbar' }, bSel, vSel),
+        h('div', { class: 'toolbar' }, platformTabs('macos'), bSel, vSel),
         tiles, setup,
         h('div', { class: 'toolbar' }, h('label', { class: 'filter-box' }, qText), stSel, enSel),
         listEl, devTable,
