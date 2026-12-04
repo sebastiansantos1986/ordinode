@@ -20,6 +20,21 @@ macOS updates (daily, from `softwareupdate --no-scan`), and, when the
 console sets a compliance baseline (Settings › Agent settings), the result of
 Ordinode's read-only mSCP check (daily). It never changes settings.
 
+## Popups (every 2 minutes)
+
+Popup rules in **Computers › User popups** ("not restarted for 14 days",
+"CrowdStrike missing", announcements...) reach the Mac within 2 minutes:
+the agent shows a dialog to the signed-in user and reports the button they
+clicked. The primary button can open a link (https, Jamf Self Service,
+Company Portal) or ask macOS for a normal restart, as the Apple menu does,
+so apps can still ask to save. Nothing happens unless the user clicks it.
+
+## Upgrading
+
+Run the console's macOS command again on an enrolled Mac and press Return
+at the token prompt (or omit `--token`): the agent is replaced in place and
+keeps its identity. A new token enrolls it again.
+
 ## Install
 
 Create an enrollment token in **Computers › Agents** and copy its macOS

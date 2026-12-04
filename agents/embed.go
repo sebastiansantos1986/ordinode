@@ -13,7 +13,7 @@ import (
 	"time"
 )
 
-//go:embed macos/ordinode-agent.sh windows/OrdinodeAgent.ps1 windows/Install-OrdinodeAgent.ps1 windows/Uninstall-OrdinodeAgent.ps1 windows/Test-OrdinodeAgent.ps1 windows/README.md
+//go:embed macos/ordinode-agent.sh windows/OrdinodeAgent.ps1 windows/Install-OrdinodeAgent.ps1 windows/Uninstall-OrdinodeAgent.ps1 windows/Test-OrdinodeAgent.ps1 windows/Show-OrdinodePopup.ps1 windows/README.md
 var files embed.FS
 
 // MacOSScript returns the macOS agent script.

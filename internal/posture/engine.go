@@ -281,7 +281,15 @@ func AgentRecords(agents []core.Agent, inventory map[string]*core.InventorySnaps
 			r.Security = core.SourceSecurity{Firewall: sec.Firewall, Gatekeeper: sec.Gatekeeper, SIP: sec.SIP,
 				SecureBoot: sec.SecureBoot, Antivirus: sec.Antivirus, TPM: sec.TPM, AutoLogin: sec.AutoLogin}
 		}
+		r.LastRebootAt = copyTime(h.LastRebootAt)
+		if h.PendingUpdates != nil {
+			r.PendingUpdates = append([]core.AgentPendingUpdate{}, h.PendingUpdates...)
+			r.UpdatesAt = copyTime(h.UpdatesAt)
+		}
 		if c := h.Compliance; c != nil {
+			cc := *c
+			cc.Failed = append([]string(nil), c.Failed...)
+			r.AgentCompliance = &cc
 			r.ExtensionAttributes = append(r.ExtensionAttributes, core.ExtensionAttribute{Name: core.ComplianceEAName, Value: core.ComplianceEAValue(*c)})
 		}
 		if a.PendingLink != nil {
@@ -614,6 +622,16 @@ func mergeGroup(key string, group []*core.SourceRecord) core.FleetDevice {
 	}
 	if r := bySource(core.SourceIntune); r != nil {
 		d.Compliance = r.Compliance
+	}
+	if r := bySource(core.SourceAgent); r != nil {
+		d.LastRebootAt = copyTime(r.LastRebootAt)
+		d.PendingUpdates = append([]core.AgentPendingUpdate(nil), r.PendingUpdates...)
+		d.UpdatesAt = copyTime(r.UpdatesAt)
+		if r.AgentCompliance != nil {
+			c := *r.AgentCompliance
+			c.Failed = append([]string(nil), c.Failed...)
+			d.AgentCompliance = &c
+		}
 	}
 	if r := bySource(core.SourceJamf); r != nil && r.Managed != nil {
 		d.JamfManaged = boolp(*r.Managed)
@@ -1814,7 +1832,7 @@ func aggregateVulnerabilities(devices []core.FleetDevice) core.VulnAggregate {
 
 // Summarize returns the list form of a device.
 func Summarize(d *core.FleetDevice) core.FleetDeviceSummary {
-	s := core.FleetDeviceSummary{ID: d.ID, DeviceID: d.DeviceID, Hostname: d.Hostname, SerialNumber: d.SerialNumber, Platform: d.Platform,
+	s := core.FleetDeviceSummary{Key: d.Key, ID: d.ID, DeviceID: d.DeviceID, Hostname: d.Hostname, SerialNumber: d.SerialNumber, Platform: d.Platform,
 		Model: d.Model, OS: d.OS, User: d.User, LastCheckIn: copyTime(d.LastCheckIn), Encrypted: d.Encrypted, Compliance: d.Compliance,
 		MDMStatus: d.MDMStatus, Sources: d.Sources, OSStatus: d.OSStatus, RiskScore: d.RiskScore, RiskLevel: d.RiskLevel,
 		AppCount: len(d.Apps), AppsBehindCount: len(d.AppsBehind), VulnSummary: d.VulnSummary, Issues: make([]core.PostureIssue, 0, len(d.Issues))}

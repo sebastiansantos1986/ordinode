@@ -37,6 +37,7 @@ func (a *API) fleetRoutes() {
 	a.handle(p+"posture/encryption.csv", route{get: a.postureEncryptionCSV})
 
 	// Compliance (macOS Security Compliance Project baselines)
+	a.registerPopupRoutes()
 	a.handle(p+"compliance/baselines", route{get: a.complianceBaselines})
 	a.handle(p+"compliance/report", route{get: a.complianceReport})
 	a.handle(p+"compliance/profiles.zip", route{get: a.complianceProfiles})

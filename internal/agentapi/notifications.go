@@ -86,8 +86,21 @@ func (s *Service) CreateNotification(ctx context.Context, req core.CreateNotific
 		Appearance:   appearance,
 		Mode:         core.NotificationModeSimulation,
 		Status:       core.NotificationQueued,
+		RuleID:       req.RuleID,
 		CreatedBy:    core.ActorFromContext(ctx),
 		CreatedAt:    s.now(),
+	}
+	if req.Live {
+		n.Mode = core.NotificationModeLive
+		n.Category = "ORDINODE_COMPLIANCE"
+		n.PrimaryAction = req.Action
+		if n.PrimaryAction != core.PopupActionURL && n.PrimaryAction != core.PopupActionRestart {
+			n.PrimaryAction = core.PopupActionOK
+		}
+		n.Button = cleanString(req.Button, 40)
+		if n.PrimaryAction == core.PopupActionURL {
+			n.URL = cleanString(req.URL, 500)
+		}
 	}
 	if err := s.cfg.Store.CreateNotification(ctx, n); err != nil {
 		return nil, err
@@ -184,7 +197,7 @@ func (s *Service) RecordAction(ctx context.Context, agentID, notificationID stri
 		AgentID:        a.ID,
 		Platform:       a.Platform,
 		Action:         in.Action,
-		Mode:           core.NotificationModeSimulation,
+		Mode:           n.Mode,
 		ReceivedAt:     now,
 	}
 	if err := s.cfg.Store.AddNotificationAction(ctx, act); err != nil {

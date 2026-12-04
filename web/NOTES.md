@@ -185,6 +185,19 @@ New calls in **app.js**:
 * `GET /notification-settings`, `PUT /notification-settings` body `NotificationSettings`
 * `GET /agent-deployment`, `PUT /agent-deployment` body `AgentDeploymentSettings`
 
+**popups.js** (Computers › Groups, Computers › User popups):
+
+* `GET /groups`, `POST /groups` body `ComputerGroup`
+* `GET /groups/{id}`, `PUT /groups/{id}` body `ComputerGroup`, `DELETE /groups/{id}`
+* `GET /groups/{id}/members`
+* `GET /posture/query` `?q=&limit=` (live count of a smart group, static group picker; reads `key`)
+* `GET /popup-rules`, `POST /popup-rules` body `PopupRule`
+* `PUT /popup-rules/{id}` body `PopupRule`, `DELETE /popup-rules/{id}`
+* `POST /popup-rules/preview` body `PopupRule` (live preview: who it reaches, filled-in message)
+* `POST /popup-rules/send` body `PopupRule` (admins; send once now)
+* `GET /notifications` `?limit=100` (recent popups: `mode` live)
+* `GET /devices` `?limit=500` (computer names)
+
 For the e2e placeholder resolver, these collection names need IDs: `agents`,
 `agent-tokens`, `catalog`, `update-plans`, `posture/dashboards` (segment
 `dashboards`), `posture/devices` (segment `devices`, the same Windows device works),

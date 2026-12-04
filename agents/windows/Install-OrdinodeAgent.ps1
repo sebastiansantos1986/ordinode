@@ -22,6 +22,8 @@
   - -ServerCACertificate pins Ordinode's CA for the server's TLS certificate. The pin is set only here;
     the agent never changes it. Reinstalling without -ServerCACertificate removes the pin.
   - Registers the "Ordinode Agent" scheduled task: runs as SYSTEM at startup and every IntervalMinutes.
+  - Registers "Ordinode Agent Popups" (SYSTEM, every 2 minutes): shows popups from the console to
+    the signed-in user through Show-OrdinodePopup.ps1 and reports which button they clicked.
   - Runs the agent once so the device shows up in Ordinode right away.
   Re-running it updates the agent and settings in place. Remove it with Uninstall-OrdinodeAgent.ps1.
 #>
@@ -57,6 +59,9 @@ $agentPath = Join-Path $programDirectory 'OrdinodeAgent.ps1'
 
 New-Item -ItemType Directory -Force -Path $programDirectory | Out-Null
 Copy-Item $source $agentPath -Force
+$popupSource = Join-Path $PSScriptRoot 'Show-OrdinodePopup.ps1'
+if (Test-Path $popupSource) { Copy-Item $popupSource (Join-Path $programDirectory 'Show-OrdinodePopup.ps1') -Force }
+else { Write-Warning 'Show-OrdinodePopup.ps1 is not next to this installer: popups from the console will not be shown.' }
 Unblock-File $agentPath -ErrorAction SilentlyContinue
 
 # Reuse the agent's own functions (settings, DPAPI-protected secrets, reparse point helpers).
@@ -145,6 +150,12 @@ $repeat = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(2) -Repetitio
 $runAs = New-ScheduledTaskPrincipal -UserId 'S-1-5-18' -LogonType ServiceAccount -RunLevel Highest
 $settings = New-ScheduledTaskSettingsSet -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Minutes 30) -MultipleInstances IgnoreNew
 Register-ScheduledTask -TaskName $taskName -Action $action -Trigger @($atStartup, $repeat) -Principal $runAs -Settings $settings -Description 'Ordinode Agent (read-only inventory)' -Force | Out-Null
+
+# Popups from the console: checked every 2 minutes, shown to the signed-in user.
+$popupAction = New-ScheduledTaskAction -Execute "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -Argument "-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$agentPath`" -Popups"
+$popupRepeat = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) -RepetitionInterval (New-TimeSpan -Minutes 2)
+$popupSettings = New-ScheduledTaskSettingsSet -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Minutes 5) -MultipleInstances IgnoreNew
+Register-ScheduledTask -TaskName 'Ordinode Agent Popups' -Action $popupAction -Trigger $popupRepeat -Principal $runAs -Settings $popupSettings -Description 'Ordinode Agent: shows popups from the Ordinode console' -Force | Out-Null
 
 Write-Host 'Running the first check-in...'
 Start-ScheduledTask -TaskName $taskName

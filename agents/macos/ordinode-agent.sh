@@ -12,12 +12,21 @@
 #   - pending macOS updates (daily, from softwareupdate's cached scan)
 #   - compliance: when the console sets a baseline (CIS, NIST...), it runs
 #     Ordinode's read-only check script once a day and reports failed rules
-# It never installs, removes or changes settings.
+# Every 2 minutes it also checks for popups from the console (popup rules:
+# "please restart", "CrowdStrike is missing", announcements) and shows them
+# to the signed-in user, then reports which button they clicked.
+# It never installs, removes or changes settings. The only thing it does on
+# the user's behalf is what the user clicks in a popup: open a link, or a
+# normal restart (apps can still ask to save documents).
 #
 # Usage (as root):
-#   ordinode-agent.sh install --server https://ordinode.example [--token <token>] [--ca-sha256 <hex>] [--interval 3600]
-#     (without --token or $ORDINODE_TOKEN it asks for the token, hidden)
-#   ordinode-agent.sh run          one check-in now (what launchd runs)
+#   ordinode-agent.sh install --server https://ordinode.example [--token <token>] [--ca-sha256 <hex>] [--interval 3600] [--poll 120]
+#     (without --token or $ORDINODE_TOKEN it asks for the token, hidden;
+#     on a Mac already enrolled, installing again without a token upgrades
+#     the agent and keeps its identity)
+#   ordinode-agent.sh run          check in now and show waiting popups
+#   ordinode-agent.sh tick         what launchd runs every --poll seconds:
+#                                  popups, and the check-in when it is due
 #   ordinode-agent.sh status
 #   ordinode-agent.sh uninstall
 #
@@ -30,7 +39,7 @@ umask 077
 LOCKED=0
 SCRIPT_PATH="${0:A}"   # $0 is the function name inside functions
 
-AGENT_VERSION="2.0.0"
+AGENT_VERSION="2.1.0"
 ROOT="${ORDINODE_ROOT:-}"                       # tests only: install under a prefix
 DIR="$ROOT/Library/Application Support/Ordinode"
 LOGDIR="$ROOT/Library/Logs/Ordinode"
@@ -42,6 +51,9 @@ PLISTBUDDY="${ORDINODE_PLISTBUDDY:-/usr/libexec/PlistBuddy}"
 SOCKETFW="${ORDINODE_SOCKETFW:-/usr/libexec/ApplicationFirewall/socketfilterfw}"
 COMPLIANCE_RESULT="${ORDINODE_COMPLIANCE_RESULT:-/Library/Preferences/org.ordinode.compliance.plist}"
 API="/agent/v1"
+OSASCRIPT="${ORDINODE_OSASCRIPT:-/usr/bin/osascript}"
+OPEN="${ORDINODE_OPEN:-/usr/bin/open}"
+POPUP_WAIT="${ORDINODE_POPUP_WAIT:-3600}"     # seconds a popup stays up
 
 log() {
   mkdir -p "$LOGDIR" 2>/dev/null
@@ -142,6 +154,17 @@ console_user() {
   u="$(stat -f %Su /dev/console 2>/dev/null)"
   [[ "$u" == "root" || "$u" == "loginwindow" ]] && u=""
   print -rn -- "$u"
+}
+console_uid() { id -u "$1" 2>/dev/null; }
+# as_user <command...>: run in the signed-in user's GUI session.
+as_user() {
+  local user uid
+  user="$(console_user)"
+  [[ -n "$user" ]] || return 1
+  if [[ -n "$ROOT" ]]; then "$@"; return; fi   # tests
+  uid="$(console_uid "$user")"
+  [[ -n "$uid" ]] || return 1
+  /bin/launchctl asuser "$uid" /usr/bin/sudo -u "$user" "$@"
 }
 # kern.boottime: "{ sec = 1733300000, usec = 12345 } Thu Dec ..." (not usec)
 boot_epoch() { sysctl -n kern.boottime 2>/dev/null | sed -n 's/^{ *sec = \([0-9]*\),.*/\1/p'; }
@@ -344,6 +367,10 @@ checkin() {
     die "the server no longer accepts this agent's certificate (revoked?). Reinstall with a new token."
   fi
   baseline=""; [[ "$code" == 200 ]] && baseline="$(json_field "$tmp/policy.json" compliance_baseline)"
+  if [[ "$code" == 200 ]]; then
+    local allow; allow="$(json_bool "$tmp/policy.json" allow_custom_popups)"
+    [[ -n "$allow" ]] && state_set popups_allowed "$allow"
+  fi
 
   sec="$(security_json)"
   local enc; enc="$(onoff "$(fdesetup status 2>/dev/null)" 'FileVault is On' 'FileVault is Off')"
@@ -374,11 +401,83 @@ checkin() {
     log "inventory failed: HTTP $code $(head -c 300 "$tmp/inv-resp.json" 2>/dev/null)"
   fi
   [[ "$(json_bool "$tmp/hb-resp.json" renew_certificate)" == true ]] && renew
+  state_set checkin_at "$(date +%s)"
   rm -rf "$tmp"
   return 0
 }
 
+# --- popups ---------------------------------------------------------------------
+
+# Splits GET /notifications into records (\x1e) of fields (\x1f):
+# id mode primary_action button url title body later_label
+POPUP_SPLIT_JS='function run(a){var s=$.NSString.stringWithContentsOfFileEncodingError(a[0],4,null).js;var d=JSON.parse(s);var out=[];(d.items||[]).forEach(function(n){var ap=n.appearance||{};var b=n.button||ap.primary_label||"OK";out.push([n.id,n.mode||"",n.primary_action||"ok",b,n.url||"",n.title||"",n.body||"",ap.secondary_label||"Later"].map(function(x){return String(x).replace(/[\x1e\x1f]/g," ")}).join("\x1f"))});return out.join("\x1e")}'
+# Shows one popup (runs as the user): title body primary later seconds ->
+# prints primary | secondary | timeout
+POPUP_SHOW_JS='function run(a){var app=Application.currentApplication();app.includeStandardAdditions=true;app.activate();try{var r=app.displayDialog(a[1],{withTitle:a[0],buttons:[a[3],a[2]],defaultButton:a[2],cancelButton:a[3],withIcon:"caution",givingUpAfter:parseInt(a[4],10)});if(r.gaveUp)return "timeout";return r.buttonReturned==a[2]?"primary":"secondary"}catch(e){return "secondary"}}'
+
+new_action_id() { uuidgen 2>/dev/null || openssl rand -hex 16; }
+
+# show_popup <id> <mode> <primary_action> <button> <url> <title> <body> <later>
+# (in the background: the user may take a while to answer)
+show_popup() {
+  local id="$1" act="$3" button="${4:-OK}" url="$5" title="$6" body="$7" later="${8:-Later}" choice action tmp
+  [[ "$button" == "$later" ]] && later="Later"
+  choice="$(as_user "$OSASCRIPT" -l JavaScript -e "$POPUP_SHOW_JS" "$title" "$body" "$button" "$later" "$POPUP_WAIT" 2>>"$LOG")"
+  action=defer
+  if [[ "$choice" == primary ]]; then
+    case "$act" in
+      restart)
+        action=restart
+        # A normal restart, as from the Apple menu: apps can ask to save.
+        as_user "$OSASCRIPT" -e 'tell application "loginwindow" to «event aevtrrst»' >>"$LOG" 2>&1 ;;
+      url)
+        action=details
+        if [[ "$url" =~ '^(https?|jamfselfservice|companyportal):' ]]; then as_user "$OPEN" "$url" >>"$LOG" 2>&1; fi ;;
+      *) action=dismiss ;;
+    esac
+  fi
+  log "popup $id: ${choice:-not shown} -> $action"
+  tmp="$(mktemp -d "$DIR/.popup.XXXXXX")"
+  print -rn -- "{\"action_id\":\"$(new_action_id)\",\"action\":\"$action\"}" > "$tmp/a.json"
+  local code; code="$(api POST "/notifications/$id/actions" "$tmp/a.json" "$tmp/out.json" mtls)"
+  [[ "$code" == 200 || "$code" == 201 ]] || log "popup $id: reporting the answer failed (HTTP $code)"
+  rm -rf "$tmp"
+}
+
+# popups: fetch waiting popups, mark them delivered, show them.
+popups() {
+  [[ -f "$DIR/agent.p12" ]] || return 0
+  [[ "$(state_get popups_allowed)" == false ]] && return 0
+  [[ -n "$(console_user)" ]] || return 0      # nobody signed in: they stay queued
+  local tmp code out rec id
+  tmp="$(mktemp -d "$DIR/.poll.XXXXXX")"
+  code="$(api GET /notifications - "$tmp/n.json" mtls)"
+  if [[ "$code" != 200 ]]; then
+    [[ "$code" == 501 ]] || log "popup check failed: HTTP $code"
+    rm -rf "$tmp"; return 0
+  fi
+  if ! grep -q '"id"' "$tmp/n.json"; then rm -rf "$tmp"; return 0; fi
+  out="$("$OSASCRIPT" -l JavaScript -e "$POPUP_SPLIT_JS" "$tmp/n.json" 2>>"$LOG")"
+  rm -rf "$tmp"
+  local -a recs fields
+  recs=("${(@ps:\x1e:)out}")
+  for rec in "${recs[@]}"; do
+    [[ -n "$rec" ]] || continue
+    fields=("${(@ps:\x1f:)rec}")
+    id="${fields[1]}"
+    [[ "$id" =~ '^[A-Za-z0-9_-]{1,100}$' ]] || continue
+    tmp="$(mktemp -d "$DIR/.ack.XXXXXX")"
+    print -rn -- "{}" > "$tmp/b.json"
+    code="$(api POST "/notifications/$id/ack" "$tmp/b.json" "$tmp/o.json" mtls)"
+    rm -rf "$tmp"
+    [[ "$code" == 204 || "$code" == 200 ]] || { log "popup $id: ack failed (HTTP $code)"; continue; }
+    show_popup "${fields[@]}" &!
+  done
+}
+
+# cmd_run [tick]: check in (always for run; when due for tick), then popups.
 cmd_run() {
+  local mode="${1:-run}"
   [[ $EUID -eq 0 || -n "$ROOT" ]] || die "run as root"
   [[ -f "$DIR/agent.conf" ]] || die "not installed"
   mkdir -p "$DIR" && chmod 700 "$DIR"
@@ -389,23 +488,29 @@ cmd_run() {
   fi
   LOCKED=1
   [[ -f "$DIR/agent.p12" ]] || enroll
-  checkin
-  local rc=$?
+  local rc=0 last interval
+  last="$(state_get checkin_at)"; interval="$(conf_get interval)"
+  if [[ "$mode" == run || -z "$last" ]] || (( $(date +%s) - last >= ${interval:-3600} - 30 )); then
+    checkin
+    rc=$?
+  fi
   rm -rf "$DIR/.lock"
   LOCKED=0
+  popups
   return $rc
 }
 
 # --- install / uninstall ---------------------------------------------------------
 
 cmd_install() {
-  local server="" token="" ca_sha="" interval=3600
+  local server="" token="" ca_sha="" interval=3600 poll=120 enrolled=""
   while (( $# )); do
     case "$1" in
       --server) server="${2%/}"; shift 2 ;;
       --token) token="$2"; shift 2 ;;
       --ca-sha256) ca_sha="${(L)2}"; shift 2 ;;
       --interval) interval="$2"; shift 2 ;;
+      --poll) poll="$2"; shift 2 ;;
       *) die "unknown option $1" ;;
     esac
   done
@@ -413,14 +518,18 @@ cmd_install() {
   # Token: --token (Jamf / MDM policies), $ORDINODE_TOKEN, or a hidden
   # prompt so it never lands in shell history or the process list.
   [[ -z "$token" ]] && token="${ORDINODE_TOKEN:-}"
-  if [[ -z "$token" && -r /dev/tty ]]; then
+  [[ -f "$DIR/agent.p12" && "$(conf_get server)" == "$server" ]] && enrolled=1
+  if [[ -z "$token" && -z "$enrolled" && -r /dev/tty ]]; then
     print -n -u2 "Paste the enrollment token from the Ordinode console (hidden): "
     read -rs token < /dev/tty
     print -u2 ""
   fi
   [[ "$server" == https://* || ( -n "${ORDINODE_ALLOW_HTTP:-}" && "$server" == http://* ) ]] || die "--server must be an https:// URL"
-  [[ "$token" =~ '^[A-Za-z0-9_:.\-]{16,200}$' ]] || die "--token is missing or invalid"
+  if [[ -n "$token" || -z "$enrolled" ]]; then
+    [[ "$token" =~ '^[A-Za-z0-9_:.\-]{16,200}$' ]] || die "--token is missing or invalid"
+  fi
   [[ "$interval" =~ '^[0-9]+$' ]] && (( interval >= 300 && interval <= 86400 )) || die "--interval must be 300..86400 seconds"
+  [[ "$poll" =~ '^[0-9]+$' ]] && (( poll >= 30 && poll <= interval )) || die "--poll must be 30 seconds..--interval"
   mkdir -p "$DIR" "$LOGDIR" "${PLIST:h}" && chmod 700 "$DIR"
   # Pin the server's CA when the console gave its fingerprint (servers with
   # their own Ordinode certificate): download it, check the fingerprint.
@@ -431,8 +540,14 @@ cmd_install() {
   fi
   print -r -- "server=$server" > "$DIR/agent.conf"
   print -r -- "interval=$interval" >> "$DIR/agent.conf"
-  print -rn -- "$token" > "$DIR/enrollment-token"
-  chmod 600 "$DIR/agent.conf" "$DIR/enrollment-token"
+  print -r -- "poll=$poll" >> "$DIR/agent.conf"
+  chmod 600 "$DIR/agent.conf"
+  if [[ -n "$token" ]]; then
+    # A new token enrolls again (the server replaces this Mac's previous agent).
+    print -rn -- "$token" > "$DIR/enrollment-token"
+    chmod 600 "$DIR/enrollment-token"
+    rm -f "$DIR/agent.p12" "$DIR/agent.p12.pass" "$DIR/agent.crt"
+  fi
   if [[ "$SCRIPT_PATH" != "${SELF_DST:A}" ]]; then cp -f "$SCRIPT_PATH" "$SELF_DST"; fi
   chmod 700 "$SELF_DST"
   cat > "$PLIST" <<EOF
@@ -442,8 +557,9 @@ cmd_install() {
 <dict>
   <key>Label</key><string>$LABEL</string>
   <key>ProgramArguments</key>
-  <array><string>/bin/zsh</string><string>--no-rcs</string><string>/Library/Application Support/Ordinode/ordinode-agent.sh</string><string>run</string></array>
-  <key>StartInterval</key><integer>$interval</integer>
+  <array><string>/bin/zsh</string><string>--no-rcs</string><string>/Library/Application Support/Ordinode/ordinode-agent.sh</string><string>tick</string></array>
+  <key>StartInterval</key><integer>$poll</integer>
+  <key>AbandonProcessGroup</key><true/>
   <key>RunAtLoad</key><true/>
   <key>LowPriorityIO</key><true/>
   <key>ProcessType</key><string>Background</string>
@@ -453,7 +569,7 @@ cmd_install() {
 </plist>
 EOF
   chmod 644 "$PLIST"
-  log "installed agent $AGENT_VERSION for $server (every $interval s)"
+  log "installed agent $AGENT_VERSION for $server (reports every $interval s, popups every $poll s)"
   # First check-in now (prints the result), then let launchd take over.
   cmd_run || true
   if [[ -z "$ROOT" ]]; then
@@ -483,8 +599,9 @@ cmd_status() {
 
 case "${1:-}" in
   install) shift; cmd_install "$@" ;;
-  run) cmd_run ;;
+  run) cmd_run run ;;
+  tick) cmd_run tick ;;
   status) cmd_status ;;
   uninstall) cmd_uninstall ;;
-  *) print -r -- "usage: ordinode-agent.sh install --server URL --token TOKEN [--ca-sha256 HEX] [--interval SECONDS] | run | status | uninstall"; exit 2 ;;
+  *) print -r -- "usage: ordinode-agent.sh install --server URL [--token TOKEN] [--ca-sha256 HEX] [--interval SECONDS] [--poll SECONDS] | run | tick | status | uninstall"; exit 2 ;;
 esac

@@ -23,6 +23,7 @@ import (
 	"github.com/sebastiansantos1986/ordinode/internal/intel"
 	"github.com/sebastiansantos1986/ordinode/internal/patching"
 	"github.com/sebastiansantos1986/ordinode/internal/pki"
+	"github.com/sebastiansantos1986/ordinode/internal/popups"
 	"github.com/sebastiansantos1986/ordinode/internal/posture"
 )
 
@@ -38,6 +39,9 @@ import (
 const DefaultFeedCheckInterval = 10 * time.Minute
 
 // fleet holds the module services and their background work.
+// popupEvery is how often popup rules are evaluated.
+const popupEvery = 5 * time.Minute
+
 type fleet struct {
 	feeds      *feeds.Service
 	intel      *intel.Service
@@ -47,6 +51,7 @@ type fleet struct {
 	patching   *patching.Service
 	planDeploy *patching.Deployer
 	agents     *agentapi.Service
+	popups     *popups.Service
 	connectors []core.SourceConnector
 
 	log           *slog.Logger
@@ -350,6 +355,19 @@ func newFleet(ctx context.Context, d fleetDeps) (*fleet, error) {
 		}
 	}
 
+	// Computer groups and popup rules (popups need the agent service).
+	if f.posture != nil {
+		pcfg := popups.Config{Store: fs, Posture: f.posture, Audit: d.svcs.Audit, Log: log.With("component", "popups")}
+		if f.agents != nil {
+			pcfg.Notifier = f.agents
+		}
+		if p, err := popups.New(pcfg); err == nil {
+			f.popups = p
+		} else {
+			return nil, fmt.Errorf("popups: %w", err)
+		}
+	}
+
 	// Never store typed nil pointers in the service interfaces.
 	if f.feeds != nil {
 		d.svcs.Feeds = f.feeds
@@ -371,6 +389,9 @@ func newFleet(ctx context.Context, d fleetDeps) (*fleet, error) {
 	}
 	if f.agents != nil {
 		d.svcs.Agents, d.svcs.Notifications, d.svcs.AgentDeploy = f.agents, f.agents, f.agents
+	}
+	if f.popups != nil {
+		d.svcs.Popups = f.popups
 	}
 	return f, nil
 }
@@ -403,6 +424,24 @@ func (f *fleet) start() {
 	f.cancel = cancel
 	if f.sources != nil {
 		f.stopSync = f.sources.Start(ctx)
+	}
+	if f.popups != nil && f.agents != nil {
+		f.wg.Add(1)
+		go func() {
+			defer f.wg.Done()
+			t := time.NewTicker(popupEvery)
+			defer t.Stop()
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case <-t.C:
+					if err := f.popups.Evaluate(ctx); err != nil && ctx.Err() == nil {
+						f.log.Warn("popup rules failed", "err", err)
+					}
+				}
+			}
+		}()
 	}
 	if f.intel != nil {
 		f.wg.Add(1)

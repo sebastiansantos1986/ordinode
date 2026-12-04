@@ -38,6 +38,7 @@ func withFleet(h *harness) *fleetFakes {
 		return &core.Device{ID: id}, nil
 	}
 	s.PlanDeploy = fakePlanDeploy{}
+	s.Popups = fakePopups{}
 	if c, err := compliance.New(compliance.Config{Deployer: fakeComplianceDeployer{}, Intune: fakeIntuneBaselines{}, IntuneWrite: true}); err == nil {
 		s.Compliance = c
 	}

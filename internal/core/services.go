@@ -36,6 +36,7 @@ type Services struct {
 	Patching      PatchService
 	PlanDeploy    PlanDeployService // nil unless a management tool can deploy (Jamf)
 	Compliance    ComplianceService // macOS compliance baselines (mSCP)
+	Popups        PopupService      // computer groups and end-user popup rules
 }
 
 // Deps are the dependencies of NewServices.

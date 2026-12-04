@@ -162,6 +162,7 @@ func TestUI(t *testing.T) {
 		// from the service, which the fleet check below accepts).
 		"dashboards": "dash_ui", "sources": "jamf", "update-plans": "plan_ui", "agents": "agent_ui",
 		"catalog": "cat_ui", "agent-tokens": "atok_ui", "policies": "00000000-0000-0000-0000-000000000000",
+		"groups": "group_ui", "popup-rules": "rule_ui",
 	}
 	resolve := func(p string) string {
 		segs := strings.Split(p, "/")
@@ -378,7 +379,7 @@ func rank(c uiCall) int {
 }
 
 // uiScripts are the console scripts (index.html loads them in this order).
-var uiScripts = []string{"app.js", "fleet.js", "patching.js", "agents.js"}
+var uiScripts = []string{"app.js", "fleet.js", "patching.js", "agents.js", "popups.js"}
 
 // fleetPath reports whether a UI API path belongs to api.FleetRoutes (or
 // the agent link approval route added next to them).

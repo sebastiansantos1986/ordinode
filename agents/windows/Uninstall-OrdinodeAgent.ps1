@@ -18,6 +18,8 @@ Get-ChildItem Cert:\LocalMachine\REQUEST -ErrorAction SilentlyContinue | Where-O
 # Any other certificate this agent was issued (renewals interrupted half-way).
 Get-ChildItem Cert:\LocalMachine\My -ErrorAction SilentlyContinue | Where-Object { $_.Subject -like 'CN=ordinode-agent:*' } | Remove-Item -DeleteKey -ErrorAction SilentlyContinue
 Unregister-ScheduledTask -TaskName 'Ordinode Agent' -Confirm:$false -ErrorAction SilentlyContinue
+Unregister-ScheduledTask -TaskName 'Ordinode Agent Popups' -Confirm:$false -ErrorAction SilentlyContinue
+Get-ScheduledTask -TaskName 'Ordinode Popup *' -ErrorAction SilentlyContinue | Unregister-ScheduledTask -Confirm:$false -ErrorAction SilentlyContinue
 Remove-Item (Join-Path $env:ProgramFiles 'Ordinode') -Recurse -Force -ErrorAction SilentlyContinue
 # rmdir /s does not follow junctions or symbolic links; a data folder that is itself a reparse point
 # is removed as a link only (never its target).

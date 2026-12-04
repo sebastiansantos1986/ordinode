@@ -52,6 +52,10 @@ var simpleFields = []simpleField{
 	{SearchField{"model", "text", "Hardware model", []string{"model:latitude"}}, "Model", "", ""},
 	{SearchField{"manufacturer", "text", "Hardware maker", []string{"manufacturer:dell"}}, "Manufacturer", "", ""},
 	{SearchField{"encrypted", "yesno", "Disk encryption on", []string{"encrypted:no"}}, "Encrypted", "", ""},
+	{SearchField{"rebooted", "date", "Last restart (Ordinode Agent). rebooted:>14d = not restarted in 14 days", []string{"rebooted:>14d"}}, "LastRebootAt", "", ""},
+	{SearchField{"firewall", "yesno", "Firewall on", []string{"firewall:no"}}, "Firewall", "", ""},
+	{SearchField{"updates", "number", "OS updates waiting to install (Ordinode Agent)", []string{"updates:>0"}}, "PendingUpdates", "", ""},
+	{SearchField{"failing", "number", "Compliance baseline rules failing (Ordinode Agent, macOS)", []string{"failing:>0"}}, "FailedComplianceRules", "", ""},
 	{SearchField{"jamf.encrypted", "yesno", "FileVault on, as Jamf reports", []string{"jamf.encrypted:no"}}, "JamfEncrypted", "", ""},
 	{SearchField{"intune.encrypted", "yesno", "Disk encrypted, as Intune reports", []string{"intune.encrypted:no"}}, "IntuneEncrypted", "", ""},
 	{SearchField{"compliance", "text", "Intune compliance state", []string{"compliance:noncompliant"}}, "Compliance", "", ""},
@@ -93,7 +97,7 @@ var simpleByName = func() map[string]*simpleField {
 	}
 	for k, v := range map[string]string{"hostname": "name", "computer": "name", "device": "name", "platform": "os", "lastseen": "seen",
 		"osversion": "version", "ubr": "patch", "revision": "patch", "maker": "manufacturer", "vendor": "manufacturer",
-		"falcon": "crowdstrike", "cs": "crowdstrike", "application": "app", "kev": "exploited", "risklevel": "risk", "vuln": "cve"} {
+		"falcon": "crowdstrike", "cs": "crowdstrike", "application": "app", "kev": "exploited", "reboot": "rebooted", "restarted": "rebooted", "uptime": "rebooted", "risklevel": "risk", "vuln": "cve"} {
 		m[k] = m[v]
 	}
 	return m

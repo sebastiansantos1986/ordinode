@@ -946,7 +946,7 @@ func (s *Store) AddNotificationAction(ctx context.Context, a *core.NotificationA
 	if err := ctxErr(ctx); err != nil {
 		return err
 	}
-	if a.Mode != core.NotificationModeSimulation {
+	if a.Mode != core.NotificationModeSimulation && a.Mode != core.NotificationModeLive {
 		return invalid("notification action mode %q", a.Mode)
 	}
 	s.mu.Lock()

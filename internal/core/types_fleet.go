@@ -171,6 +171,12 @@ type SourceRecord struct {
 	ExtensionAttributes []ExtensionAttribute `json:"extension_attributes,omitempty"`
 	Sensor              *SensorInfo          `json:"sensor,omitempty"`
 
+	// Ordinode Agent only.
+	LastRebootAt    *time.Time           `json:"last_reboot_at,omitempty"`
+	PendingUpdates  []AgentPendingUpdate `json:"pending_updates,omitempty"`
+	UpdatesAt       *time.Time           `json:"updates_at,omitempty"`
+	AgentCompliance *AgentCompliance     `json:"agent_compliance,omitempty"`
+
 	VulnerabilitiesCollected bool            `json:"vulnerabilities_collected"`
 	Vulnerabilities          []Vulnerability `json:"vulnerabilities,omitempty"`
 
@@ -484,27 +490,32 @@ type VulnSummary struct {
 // or "". Key is the correlation key: "sn:" + NormalizeSerial, else
 // "host:" + short lower-case hostname, else "src:<kind>:<source_id>".
 type FleetDevice struct {
-	ID                   string         `json:"id"`
-	DeviceID             string         `json:"device_id,omitempty"`
-	Key                  string         `json:"key"`
-	Hostname             string         `json:"hostname"`
-	SerialNumber         string         `json:"serial_number"`
-	Platform             string         `json:"platform"`
-	Model                string         `json:"model"`
-	Manufacturer         string         `json:"manufacturer"`
-	Architecture         string         `json:"architecture"`
-	OS                   SourceOS       `json:"os"`
-	User                 SourceUser     `json:"user"`
-	UserGroups           []string       `json:"user_groups,omitempty"`
-	LastCheckIn          *time.Time     `json:"last_check_in,omitempty"`
-	Ownership            string         `json:"ownership,omitempty"`
-	Encrypted            *bool          `json:"encrypted,omitempty"`
-	Compliance           string         `json:"compliance,omitempty"`
-	Security             SourceSecurity `json:"security"`
-	JamfManaged          *bool          `json:"jamf_managed,omitempty"`
-	MDMStatus            DeviceStatus   `json:"mdm_status,omitempty"` // Ordinode Device.Status
-	CrowdStrike          *SensorInfo    `json:"crowdstrike,omitempty"`
-	CrowdStrikeReporting bool           `json:"crowdstrike_reporting"`
+	ID           string         `json:"id"`
+	DeviceID     string         `json:"device_id,omitempty"`
+	Key          string         `json:"key"`
+	Hostname     string         `json:"hostname"`
+	SerialNumber string         `json:"serial_number"`
+	Platform     string         `json:"platform"`
+	Model        string         `json:"model"`
+	Manufacturer string         `json:"manufacturer"`
+	Architecture string         `json:"architecture"`
+	OS           SourceOS       `json:"os"`
+	User         SourceUser     `json:"user"`
+	UserGroups   []string       `json:"user_groups,omitempty"`
+	LastCheckIn  *time.Time     `json:"last_check_in,omitempty"`
+	Ownership    string         `json:"ownership,omitempty"`
+	Encrypted    *bool          `json:"encrypted,omitempty"`
+	Compliance   string         `json:"compliance,omitempty"`
+	Security     SourceSecurity `json:"security"`
+	// Reported by the Ordinode Agent.
+	LastRebootAt         *time.Time           `json:"last_reboot_at,omitempty"`
+	PendingUpdates       []AgentPendingUpdate `json:"pending_updates,omitempty"`
+	UpdatesAt            *time.Time           `json:"updates_at,omitempty"`
+	AgentCompliance      *AgentCompliance     `json:"agent_compliance,omitempty"`
+	JamfManaged          *bool                `json:"jamf_managed,omitempty"`
+	MDMStatus            DeviceStatus         `json:"mdm_status,omitempty"` // Ordinode Device.Status
+	CrowdStrike          *SensorInfo          `json:"crowdstrike,omitempty"`
+	CrowdStrikeReporting bool                 `json:"crowdstrike_reporting"`
 	// CrowdStrikeConnected: the CrowdStrike source is configured and has
 	// synced (fleet-wide state, copied onto every device by posture.Compute)
 	// so a device without a Falcon record is really missing the sensor.
@@ -547,6 +558,7 @@ type SourceConflict struct {
 // deviceListItem): no apps, raw, CVE list, extension attributes or patches.
 type FleetDeviceSummary struct {
 	ID              string                        `json:"id"`
+	Key             string                        `json:"key,omitempty"` // stable merge key (static groups)
 	DeviceID        string                        `json:"device_id,omitempty"`
 	Hostname        string                        `json:"hostname"`
 	SerialNumber    string                        `json:"serial_number"`
@@ -1414,6 +1426,7 @@ const (
 	NotificationDelivered      = "delivered"
 	NotificationAcknowledged   = "acknowledged"
 	NotificationModeSimulation = "simulation"
+	NotificationModeLive       = "live"
 )
 
 // NotificationActions are the allowlisted user actions; anything else ->
@@ -1423,26 +1436,37 @@ var NotificationActions = []string{"install_now", "schedule", "defer", "restart"
 
 // AgentNotification is a popup queued for one device's agent.
 type AgentNotification struct {
-	ID             string               `json:"id"`
-	DeviceID       string               `json:"device_id"`
-	Title          string               `json:"title"`        // <= 120
-	Subtitle       string               `json:"subtitle"`     // <= 120
-	Body           string               `json:"body"`         // <= 500
-	Category       string               `json:"category"`     // "ORDINODE_UPDATE"
-	Presentation   string               `json:"presentation"` // custom | system
-	Appearance     NotificationSettings `json:"appearance"`
-	Mode           string               `json:"mode"` // always "simulation"
-	Status         string               `json:"status"`
-	Action         string               `json:"action,omitempty"`
-	CreatedBy      string               `json:"created_by,omitempty"`
-	CreatedAt      time.Time            `json:"created_at"`
-	DeliveredAt    *time.Time           `json:"delivered_at,omitempty"`
-	AcknowledgedAt *time.Time           `json:"acknowledged_at,omitempty"`
+	ID           string               `json:"id"`
+	DeviceID     string               `json:"device_id"`
+	Title        string               `json:"title"`        // <= 120
+	Subtitle     string               `json:"subtitle"`     // <= 120
+	Body         string               `json:"body"`         // <= 500
+	Category     string               `json:"category"`     // "ORDINODE_UPDATE"
+	Presentation string               `json:"presentation"` // custom | system
+	Appearance   NotificationSettings `json:"appearance"`
+	Mode         string               `json:"mode"` // "simulation" (PatchOps) | "live" (popup rules)
+	RuleID       string               `json:"rule_id,omitempty"`
+	// Live popups: what the primary button does (ok | url | restart).
+	PrimaryAction  string     `json:"primary_action,omitempty"`
+	Button         string     `json:"button,omitempty"`
+	URL            string     `json:"url,omitempty"`
+	Status         string     `json:"status"`
+	Action         string     `json:"action,omitempty"`
+	CreatedBy      string     `json:"created_by,omitempty"`
+	CreatedAt      time.Time  `json:"created_at"`
+	DeliveredAt    *time.Time `json:"delivered_at,omitempty"`
+	AcknowledgedAt *time.Time `json:"acknowledged_at,omitempty"`
 }
 
 // CreateNotificationRequest is the body of POST /api/v1/notifications.
 type CreateNotificationRequest struct {
-	DeviceID     string                `json:"device_id"`
+	DeviceID string `json:"device_id"`
+	// Popup rules (live popups): Mode "live", the primary button's action.
+	Live         bool                  `json:"-"`
+	RuleID       string                `json:"-"`
+	Action       string                `json:"-"`
+	Button       string                `json:"-"`
+	URL          string                `json:"-"`
 	Title        string                `json:"title"`
 	Subtitle     string                `json:"subtitle,omitempty"`
 	Body         string                `json:"body"`

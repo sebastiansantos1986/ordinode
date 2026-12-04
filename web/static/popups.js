@@ -1,0 +1,445 @@
+// Ordinode Console: Computers › Groups (smart = saved Ordinode search,
+// static = hand-picked computers) and Computers › User popups (popup rules:
+// show the signed-in user of every computer that fails a check a message
+// through the Ordinode Agent). Data is inserted as text through h(), never
+// as HTML.
+(function () {
+  'use strict';
+
+  var O = window.Ordinode;
+  if (!O) return;
+  var h = O.h, clear = O.clear, api = O.api, get = O.get, items = O.items, enc = O.enc;
+  var button = O.button, pill = O.pill, table = O.table, tableCard = O.tableCard;
+  var crumbs = O.crumbs, pageHead = O.pageHead, actionButton = O.actionButton, field = O.field, select = O.select;
+  var timeEl = O.timeEl, toast = O.toast, errMsg = O.errMsg, dash = O.dash, srOnly = O.srOnly, platformLabel = O.platformLabel;
+
+  function card(id, title, body) { return h('section', { class: 'card', 'aria-labelledby': id }, h('h2', { id: id, text: title }), body); }
+  function plural(n, one, many) { return n + ' ' + (n === 1 ? one : (many || one + 's')); }
+  function unavailable(e) {
+    return O.isUnavailable(e) ? h('p', { class: 'notice', text: 'Not available on this server yet (HTTP 501).' }) : h('p', { class: 'error-box', role: 'alert', text: errMsg(e) });
+  }
+
+  // ---------------------------------------------------------------------
+  // Groups
+
+  function groupKind(g) { return g.kind === 'smart' ? pill('Smart', 'blue') : pill('Static', 'gray'); }
+
+  function viewGroups(ctx) {
+    return get('/groups').then(function (res) {
+      var groups = items(res);
+      var editor = h('div');
+      var newBtn = button('+ New group', function () { openGroupEditor(editor, null); }, 'btn-primary', { 'data-write': true });
+      var rows = groups.map(function (g) {
+        return h('tr', null,
+          h('td', null, h('a', { href: '#/groups/' + enc(g.id), text: g.name }), g.description ? h('div', { class: 'cell-sub', text: g.description }) : null),
+          h('td', null, groupKind(g)),
+          h('td', { class: 'mono small wrap-sm', text: g.kind === 'smart' ? g.query : plural((g.members || []).length, 'computer') + ' picked' }),
+          h('td', { class: 'num', text: g.count == null ? '—' : String(g.count) }),
+          h('td', null, timeEl(g.updated_at, true)),
+          h('td', { class: 'right' },
+            actionButton('Edit', 'btn-link', function () { openGroupEditor(editor, g); return null; }, { 'aria-label': 'Edit ' + g.name }),
+            actionButton('Delete', 'btn-link', function () {
+              if (!window.confirm('Delete the group "' + g.name + '"? Computers are not affected.')) return null;
+              return api('DELETE', '/groups/' + enc(g.id)).then(function () { toast('Group deleted'); O.render(); });
+            }, { 'aria-label': 'Delete ' + g.name })));
+      });
+      ctx.mount(crumbs([['Computers'], ['Groups']]),
+        pageHead('Groups', 'Smart groups follow a search and stay up to date by themselves; static groups are computers you pick.', [newBtn]),
+        editor,
+        tableCard(null, table('tbl-min-720', 'Computer groups', ['Group', 'Type', 'Members', 'Computers', 'Updated', srOnly('Actions')], rows,
+          'No groups yet. Create a smart group such as “Macs not restarted in 2 weeks” (rebooted:>14d os:macos), or a static pilot group.')));
+      if (ctx.query.get('new') === '1') openGroupEditor(editor, null);
+    }, function (e) { ctx.mount(crumbs([['Computers'], ['Groups']]), pageHead('Groups'), unavailable(e)); });
+  }
+
+  // openGroupEditor shows the create / edit form in slot.
+  function openGroupEditor(slot, g) {
+    clear(slot);
+    g = g || { kind: 'smart', name: '', description: '', query: '', members: [] };
+    var errEl = h('p', { class: 'form-error', role: 'alert' });
+    var name = h('input', { type: 'text', maxlength: '80', value: g.name, placeholder: 'e.g. Pilot Macs' });
+    var desc = h('input', { type: 'text', maxlength: '300', value: g.description || '', placeholder: 'Optional' });
+    var kind = g.kind;
+    var smartBtn = h('button', { type: 'button', 'aria-pressed': String(kind === 'smart'), text: 'Smart (search)' });
+    var staticBtn = h('button', { type: 'button', 'aria-pressed': String(kind === 'static'), text: 'Static (pick computers)' });
+    var body = h('div', { class: 'form' });
+
+    // Smart: search with a live count.
+    var sbx = O.searchBox({ value: g.query || '', label: 'Group search', placeholder: 'os:macos rebooted:>14d', onRun: function () { count(); } });
+    var countEl = h('p', { class: 'card-note', 'aria-live': 'polite' });
+    var seq = 0, timer = null;
+    function count() {
+      var q = sbx.value();
+      var my = ++seq;
+      if (!q) { countEl.textContent = 'Type a search: e.g. os:macos, rebooted:>14d, !app:"Falcon", group:"Finance", name:LT-.'; return; }
+      get('/posture/query', { q: q, limit: 5 }).then(function (r) {
+        if (my !== seq) return;
+        var names = (r.devices || []).map(function (d) { return d.hostname; }).join(', ');
+        countEl.textContent = plural(r.count, 'computer') + ' match now' + (names ? ': ' + names + (r.count > 5 ? '…' : '') : '') + '.';
+      }, function (e) { if (my === seq) countEl.textContent = errMsg(e); });
+    }
+    sbx.input.addEventListener('input', function () { clearTimeout(timer); timer = setTimeout(count, 400); });
+    var smartPane = h('div', { class: 'form' }, field('Computers that match', sbx.el), countEl);
+
+    // Static: pick from search results, or paste names / serials.
+    var chosen = {};
+    (g.members || []).forEach(function (k) { chosen[k] = { key: k, hostname: k }; });
+    var chosenList = h('div', { class: 'chips', 'aria-live': 'polite' });
+    function renderChosen() {
+      clear(chosenList);
+      var keys = Object.keys(chosen);
+      if (!keys.length) { chosenList.append(h('span', { class: 'muted', text: 'No computers picked yet.' })); return; }
+      chosenList.append(h('b', { text: plural(keys.length, 'computer') + ': ' }));
+      keys.forEach(function (k) {
+        var c = chosen[k];
+        chosenList.append(h('span', { class: 'pill pill-gray' }, c.hostname + ' ',
+          h('button', { type: 'button', class: 'btn-link', 'aria-label': 'Remove ' + c.hostname, text: '×', onClick: function () { delete chosen[k]; renderChosen(); } })));
+      });
+    }
+    var findIn = h('input', { type: 'search', placeholder: 'Name, serial, user, or any search (os:windows)', 'aria-label': 'Find computers' });
+    var results = h('div');
+    function find() {
+      var q = findIn.value.trim();
+      if (!q) { clear(results); return; }
+      get('/posture/query', { q: q, limit: 200 }).then(function (r) {
+        clear(results);
+        var list = r.devices || [];
+        var all = button('Add all ' + list.length, function () { list.forEach(function (d) { chosen[d.key] = d; }); renderChosen(); }, 'btn-link');
+        results.append(h('div', { class: 'toolbar' }, h('span', { class: 'grow', text: plural(r.count, 'match', 'matches') + (r.count > list.length ? ' (first ' + list.length + ')' : '') }), list.length ? all : null),
+          h('div', { class: 'scroll-x' }, table('', 'Search results', ['Computer', 'Platform', 'User', srOnly('Add')], list.map(function (d) {
+            return h('tr', null, h('td', { text: d.hostname }), h('td', { text: platformLabel(d.platform) }), h('td', { text: (d.user && (d.user.name || d.user.email)) || '' }),
+              h('td', { class: 'right' }, button('Add', function () { chosen[d.key] = d; renderChosen(); }, 'btn-link', { 'aria-label': 'Add ' + d.hostname })));
+          }), 'No computers match.')));
+      }, function (e) { clear(results); results.append(h('p', { class: 'form-error', text: errMsg(e) })); });
+    }
+    findIn.addEventListener('keydown', function (ev) { if (ev.key === 'Enter') { ev.preventDefault(); find(); } });
+    var paste = h('textarea', { class: 'input', rows: '3', placeholder: 'Or paste computer names or serial numbers, one per line', 'aria-label': 'Paste computer names or serial numbers' });
+    var pasteBtn = button('Add pasted', function () {
+      var wanted = paste.value.split(/[\n,;]+/).map(function (s) { return s.trim(); }).filter(Boolean);
+      if (!wanted.length) return;
+      var lower = {};
+      wanted.forEach(function (w) { lower[w.toLowerCase()] = true; });
+      get('/posture/query', { q: 'e/ Device', limit: 1000 }).then(function (r) {
+        var found = 0;
+        (r.devices || []).forEach(function (d) {
+          if (lower[(d.hostname || '').toLowerCase()] || lower[(d.serial_number || '').toLowerCase()]) { chosen[d.key] = d; found++; }
+        });
+        renderChosen();
+        toast(found + ' of ' + wanted.length + ' found');
+        if (found) paste.value = '';
+      }, function (e) { toast(errMsg(e), true); });
+    });
+    var staticPane = h('div', { class: 'form' },
+      h('div', { class: 'toolbar' }, h('label', { class: 'filter-box grow' }, findIn), button('Find', find)), results,
+      paste, h('div', null, pasteBtn), chosenList);
+    if (g.id && g.kind === 'static') {
+      get('/groups/' + enc(g.id) + '/members').then(function (r) { items(r).forEach(function (m) { chosen[m.key] = m; }); renderChosen(); });
+    }
+
+    function show() {
+      smartBtn.setAttribute('aria-pressed', String(kind === 'smart'));
+      staticBtn.setAttribute('aria-pressed', String(kind === 'static'));
+      clear(body);
+      body.append(kind === 'smart' ? smartPane : staticPane);
+      if (kind === 'smart') count(); else renderChosen();
+    }
+    smartBtn.addEventListener('click', function () { kind = 'smart'; show(); });
+    staticBtn.addEventListener('click', function () { kind = 'static'; show(); });
+    if (g.id) { smartBtn.disabled = kind !== 'smart'; staticBtn.disabled = kind !== 'static'; }
+
+    var save = actionButton(g.id ? 'Save group' : 'Create group', 'btn-primary', function () {
+      errEl.textContent = '';
+      var b = { name: name.value.trim(), description: desc.value.trim(), kind: kind };
+      if (kind === 'smart') b.query = sbx.value(); else b.members = Object.keys(chosen);
+      if (!b.name) { errEl.textContent = 'Give the group a name.'; name.focus(); return null; }
+      return api(g.id ? 'PUT' : 'POST', g.id ? '/groups/' + enc(g.id) : '/groups', b).then(function () {
+        toast(g.id ? 'Group saved' : 'Group created');
+        clear(slot);
+        O.render();
+      }, function (e) { errEl.textContent = errMsg(e); });
+    });
+    slot.append(card('grp-h', g.id ? 'Edit group' : 'New group', h('div', { class: 'form' },
+      h('div', { class: 'form-row' }, field('Name', name), field('Description', desc)),
+      h('div', { class: 'segmented', role: 'group', 'aria-label': 'Group type' }, smartBtn, staticBtn),
+      body, errEl,
+      h('div', { class: 'form-actions' }, save, button('Cancel', function () { clear(slot); })))));
+    show();
+    name.focus();
+  }
+
+  function viewGroup(ctx, id) {
+    return Promise.all([get('/groups/' + enc(id)), get('/groups/' + enc(id) + '/members')]).then(function (r) {
+      var g = r[0], members = items(r[1]);
+      var withAgent = members.filter(function (x) { return x.has_agent; }).length;
+      var rows = members.map(function (d) {
+        return h('tr', null,
+          h('td', null, d.id ? h('a', { href: '#/posture/devices/' + enc(d.id), text: d.hostname }) : h('span', { class: 'muted', text: d.hostname + ' (' + d.key + ')' })),
+          h('td', { text: d.serial_number || '' }),
+          h('td', { text: d.platform ? platformLabel(d.platform) : '' }),
+          h('td', { text: d.user || '' }),
+          h('td', null, d.has_agent ? pill('Agent', 'green') : h('span', { class: 'muted', text: 'No agent' })),
+          h('td', null, timeEl(d.last_check_in, true)));
+      });
+      ctx.mount(crumbs([['Computers'], ['Groups', '#/groups'], [g.name]]),
+        pageHead(g.name, (g.kind === 'smart' ? 'Smart group: ' + g.query : 'Static group') + (g.description ? ' · ' + g.description : ''),
+          [h('a', { class: 'btn', href: '#/popups?group=' + enc(g.id) }, 'Popup to this group')]),
+        h('p', { class: 'card-note', text: plural(members.length, 'computer') + ', ' + withAgent + ' with the Ordinode Agent (only those can show popups).' }),
+        tableCard(null, table('tbl-min-720', 'Group members', ['Computer', 'Serial', 'Platform', 'User', 'Agent', 'Last seen'], rows, 'No computers in this group right now.')));
+    });
+  }
+
+  // ---------------------------------------------------------------------
+  // Popup rules
+
+  var CHECKS = {
+    reboot: { label: 'Not restarted for', unit: 'days', threshold: 14, desc: function (r) { return 'Not restarted for ' + r.threshold + '+ days'; } },
+    crowdstrike: { label: 'CrowdStrike Falcon missing', desc: function () { return 'CrowdStrike missing or not reporting'; } },
+    app_missing: { label: 'An app is missing', desc: function (r) { return '“' + r.app + '” not installed'; } },
+    encryption: { label: 'Disk encryption off (FileVault / BitLocker)', desc: function () { return 'Disk encryption off'; } },
+    firewall: { label: 'Firewall off', desc: function () { return 'Firewall off'; } },
+    os_updates: { label: 'OS updates waiting', unit: 'updates or more', threshold: 1, desc: function (r) { return r.threshold + '+ OS updates waiting'; } },
+    os_outdated: { label: 'OS out of date', desc: function () { return 'OS out of date'; } },
+    compliance: { label: 'Compliance rules failing (Mac)', unit: 'failing rules or more', threshold: 1, desc: function (r) { return r.threshold + '+ compliance rules failing'; } },
+    query: { label: 'Custom search', desc: function (r) { return 'Search: ' + r.query; } },
+    none: { label: 'Everyone in scope (announcement)', desc: function () { return 'Announcement'; } }
+  };
+  var CHECK_ORDER = ['reboot', 'crowdstrike', 'app_missing', 'encryption', 'firewall', 'os_updates', 'os_outdated', 'compliance', 'query', 'none'];
+
+  var TEMPLATES = [
+    { label: 'Restart reminder', rule: { name: 'Restart reminder', check: 'reboot', threshold: 14, title: 'Time to restart your computer',
+      body: 'Hi {user}, {computer} hasn’t restarted in {days} days. Restarting installs security updates and keeps it running smoothly. Save your work and restart when you can.',
+      action: 'restart', button: 'Restart now', repeat_hours: 24 } },
+    { label: 'CrowdStrike missing', rule: { name: 'CrowdStrike missing', check: 'crowdstrike', title: 'Security software needs attention',
+      body: 'CrowdStrike Falcon isn’t running on {computer}. It protects you and the company from threats. Open Self Service to reinstall it, or contact IT.',
+      action: 'url', button: 'Open Self Service', url: 'jamfselfservice://content', repeat_hours: 8 } },
+    { label: 'FileVault / BitLocker off', rule: { name: 'Disk encryption off', check: 'encryption', title: 'Turn on disk encryption',
+      body: 'Your disk isn’t encrypted. If {computer} is lost or stolen, your files could be read. Please contact IT to turn it on.', action: 'ok', button: 'OK', repeat_hours: 24 } },
+    { label: 'Updates waiting', rule: { name: 'OS updates waiting', check: 'os_updates', threshold: 1, title: 'Updates are ready to install',
+      body: '{updates} update(s) are waiting on {computer}. Install them today to stay protected.', action: 'ok', button: 'OK', repeat_hours: 24 } },
+    { label: 'Announcement', rule: { name: 'Announcement', check: 'none', title: 'Message from IT', body: 'Type your message here.', action: 'ok', button: 'OK', repeat_hours: 720 } }
+  ];
+
+  var REPEATS = [['2', 'Every 2 hours'], ['4', 'Every 4 hours'], ['8', 'Every 8 hours'], ['24', 'Once a day'], ['72', 'Every 3 days'], ['168', 'Once a week'], ['720', 'Once (every 30 days)']];
+
+  function viewPopups(ctx) {
+    return Promise.all([get('/popup-rules'), O.soft(get('/groups')), O.soft(get('/notifications', { limit: 100 })), O.soft(get('/devices', { limit: 500 }))]).then(function (r) {
+      var rules = items(r[0]), groups = items(r[1]), notes = items(r[2]).filter(function (n) { return n.mode === 'live'; }), devices = items(r[3]);
+      var groupName = {};
+      groups.forEach(function (g) { groupName[g.id] = g.name; });
+      var devName = {};
+      devices.forEach(function (d) { devName[d.id] = O.deviceName(d); });
+      var editor = h('div');
+      function edit(rule) { openRuleEditor(editor, rule, groups); }
+      var newBtn = button('+ New popup', function () { edit(null); }, 'btn-primary', { 'data-write': true });
+
+      var rows = rules.map(function (x) {
+        var c = CHECKS[x.check] || { desc: function () { return x.check; } };
+        return h('tr', null,
+          h('td', null, h('b', { text: x.name }), h('div', { class: 'cell-sub', text: x.title })),
+          h('td', { class: 'wrap-sm', text: c.desc(x) + (x.platform ? ' · ' + platformLabel(x.platform) : '') }),
+          h('td', { text: x.group_id ? (groupName[x.group_id] || 'Deleted group') : 'All computers' }),
+          h('td', null, x.enabled ? pill('On', 'green') : pill('Off', 'gray')),
+          h('td', { class: 'num' }, x.last_run_at ? String(x.failing) : '—', x.no_agent ? h('div', { class: 'cell-sub', text: x.no_agent + ' without agent' }) : null),
+          h('td', { class: 'num', text: String(x.sent || 0) }),
+          h('td', { text: (REPEATS.filter(function (p) { return p[0] === String(x.repeat_hours); })[0] || [0, 'Every ' + x.repeat_hours + ' h'])[1] }),
+          h('td', { class: 'right nowrap' },
+            actionButton('Edit', 'btn-link', function () { edit(x); return null; }, { 'aria-label': 'Edit ' + x.name }),
+            actionButton(x.enabled ? 'Turn off' : 'Turn on', 'btn-link', function () {
+              var b = Object.assign({}, x, { enabled: !x.enabled });
+              return api('PUT', '/popup-rules/' + enc(x.id), b).then(function () { toast(b.enabled ? 'Popup on: it is checked every 5 minutes' : 'Popup off'); O.render(); });
+            }, { 'aria-label': (x.enabled ? 'Turn off ' : 'Turn on ') + x.name }),
+            actionButton('Delete', 'btn-link', function () {
+              if (!window.confirm('Delete the popup "' + x.name + '"?')) return null;
+              return api('DELETE', '/popup-rules/' + enc(x.id)).then(function () { toast('Popup deleted'); O.render(); });
+            }, { 'aria-label': 'Delete ' + x.name })));
+      });
+
+      var ACTION_LABEL = { restart: 'Restarted', details: 'Opened link', dismiss: 'OK', defer: 'Later / ignored' };
+      var histRows = notes.slice(0, 50).map(function (n) {
+        var st = n.status === 'acknowledged' ? pill(ACTION_LABEL[n.action] || n.action, n.action === 'defer' ? 'orange' : 'green')
+          : n.status === 'delivered' ? pill('On screen', 'blue') : pill('Waiting for agent', 'gray');
+        return h('tr', null,
+          h('td', null, h('a', { href: '#/devices/' + enc(n.device_id), text: devName[n.device_id] || O.short(n.device_id) })),
+          h('td', { class: 'wrap-sm', text: n.title }),
+          h('td', null, st),
+          h('td', null, timeEl(n.created_at, true)),
+          h('td', null, timeEl(n.acknowledged_at || n.delivered_at, true)));
+      });
+
+      ctx.mount(crumbs([['Computers'], ['User popups']]),
+        pageHead('User popups', 'Tell people when their computer needs something: a restart, missing security software, encryption off. Shown by the Ordinode Agent to the signed-in user.', [h('a', { class: 'btn', href: '#/groups' }, 'Groups'), newBtn]),
+        editor,
+        tableCard(null, table('tbl-min-960', 'Popup rules', ['Popup', 'When', 'Who', 'Status', 'Failing now', 'Shown', 'Repeat', srOnly('Actions')], rows,
+          'No popups yet. Use + New popup and start from a template such as Restart reminder.')),
+        tableCard('Recent popups', table('tbl-min-720', 'Recent popups', ['Computer', 'Message', 'Answer', 'Sent', 'Seen / answered'], histRows, 'No popups sent yet.')));
+      var g = ctx.query.get('group');
+      if (g) edit({ check: 'none', group_id: g, title: '', body: '', action: 'ok', repeat_hours: 720, name: '' });
+    }, function (e) { ctx.mount(crumbs([['Computers'], ['User popups']]), pageHead('User popups'), unavailable(e)); });
+  }
+
+  // openRuleEditor shows the popup editor (with a live preview) in slot.
+  function openRuleEditor(slot, rule, groups) {
+    clear(slot);
+    var isNew = !rule || !rule.id;
+    rule = Object.assign({ name: '', enabled: true, check: 'reboot', threshold: 14, app: '', query: '', platform: '', group_id: '', title: '', body: '', action: 'ok', button: '', url: '', repeat_hours: 24 }, rule || {});
+    var errEl = h('p', { class: 'form-error', role: 'alert' });
+
+    var name = h('input', { type: 'text', maxlength: '80', placeholder: 'e.g. Restart reminder' });
+    var check = select(CHECK_ORDER.map(function (k) { return [k, CHECKS[k].label]; }), rule.check, { 'aria-label': 'Check' });
+    var threshold = h('input', { type: 'number', min: '1', max: '1000', step: '1', inputmode: 'numeric' });
+    var thresholdField = field('Threshold', threshold);
+    var app = h('input', { type: 'text', maxlength: '120', placeholder: 'e.g. Zscaler' });
+    var appField = field('App name contains', app);
+    var sbx = O.searchBox({ label: 'Custom search', placeholder: 'os:windows encrypted:no' });
+    var queryField = field('Computers that match', sbx.el);
+    var platform = select([['', 'Mac and Windows'], ['macos', 'Macs only'], ['windows', 'Windows only']], rule.platform, { 'aria-label': 'Platform' });
+    var group = select([['', 'All computers']].concat(groups.map(function (g) { return [g.id, g.name + (g.count != null ? ' (' + g.count + ')' : '')]; })), rule.group_id, { 'aria-label': 'Group' });
+    var title = h('input', { type: 'text', maxlength: '120' });
+    var body = h('textarea', { rows: '4', maxlength: '500' });
+    var action = select([['ok', 'Just close (OK)'], ['url', 'Open a link'], ['restart', 'Restart the computer']], rule.action, { 'aria-label': 'Button action' });
+    var btnLabel = h('input', { type: 'text', maxlength: '40' });
+    var url = h('input', { type: 'url', maxlength: '500', placeholder: 'https://… or jamfselfservice://content or companyportal:' });
+    var urlField = field('Link', url, 'https://, jamfselfservice:// (Jamf Self Service) or companyportal: (Intune Company Portal)');
+    var repeat = select(REPEATS, String(rule.repeat_hours), { 'aria-label': 'Repeat' });
+    var enabled = h('input', { type: 'checkbox', id: 'pr-enabled' });
+
+    function setForm(r) {
+      name.value = r.name || '';
+      check.value = r.check;
+      threshold.value = String(r.threshold || (CHECKS[r.check] && CHECKS[r.check].threshold) || '');
+      app.value = r.app || '';
+      sbx.setValue(r.query || '');
+      platform.value = r.platform || '';
+      if (r.group_id != null) group.value = r.group_id;
+      title.value = r.title || '';
+      body.value = r.body || '';
+      action.value = r.action || 'ok';
+      btnLabel.value = r.button || '';
+      url.value = r.url || '';
+      repeat.value = String(r.repeat_hours || 24);
+      if (!repeat.value) repeat.value = '24';
+      enabled.checked = r.enabled !== false;
+      sync();
+    }
+
+    var templates = isNew ? h('div', { class: 'toolbar' }, h('span', { class: 'muted', text: 'Start from: ' }), TEMPLATES.map(function (t) {
+      return button(t.label, function () { setForm(Object.assign({ group_id: group.value, platform: platform.value }, t.rule)); }, 'btn-link');
+    })) : null;
+
+    // Live preview: a picture of the popup and who it would reach.
+    var pvTitle = h('div', { class: 'popup-mock-title' });
+    var pvBody = h('div', { class: 'popup-mock-body' });
+    var pvLater = h('span', { class: 'popup-mock-btn', text: 'Later' });
+    var pvBtn = h('span', { class: 'popup-mock-btn primary' });
+    var reach = h('div', { 'aria-live': 'polite', class: 'card-note' });
+    var reachList = h('div');
+    var preview = h('div', { class: 'form' }, h('h3', { text: 'Preview' }),
+      h('div', { class: 'popup-mock', role: 'img', 'aria-label': 'Popup preview' }, pvTitle, pvBody, h('div', { class: 'popup-mock-actions' }, pvLater, pvBtn)),
+      reach, reachList);
+
+    function bodyJSON() {
+      var c = check.value;
+      var b = { name: name.value.trim(), enabled: enabled.checked, check: c, platform: platform.value, group_id: group.value,
+        title: title.value.trim(), body: body.value.trim(), action: action.value, button: btnLabel.value.trim(), repeat_hours: parseInt(repeat.value, 10) };
+      if (CHECKS[c].unit) b.threshold = parseInt(threshold.value, 10) || 0;
+      if (c === 'app_missing') b.app = app.value.trim();
+      if (c === 'query') b.query = sbx.value();
+      if (b.action === 'url') b.url = url.value.trim();
+      return b;
+    }
+
+    var seq = 0, timer = null;
+    function refreshPreview() {
+      var b = bodyJSON();
+      pvTitle.textContent = b.title || 'Title';
+      pvBody.textContent = b.body || 'Message';
+      pvBtn.textContent = b.button || (b.action === 'restart' ? 'Restart now' : b.action === 'url' ? 'Open' : 'OK');
+      if (!b.title || !b.body) { reach.textContent = 'Write a title and a message to see who it reaches.'; clear(reachList); return; }
+      var my = ++seq;
+      api('POST', '/popup-rules/preview', Object.assign({}, b, { name: b.name || b.title })).then(function (p) {
+        if (my !== seq) return;
+        pvTitle.textContent = p.title;
+        pvBody.textContent = p.body;
+        clear(reach);
+        reach.append(h('b', { text: plural(p.failing, 'computer') }), ' match now: ', String(p.with_agent), ' will see it',
+          p.no_agent ? ', ' + p.no_agent + ' have no Ordinode Agent yet (install it from Agents)' : '', '.');
+        clear(reachList);
+        if (p.computers.length) {
+          reachList.append(h('details', null, h('summary', { text: 'Show computers' }),
+            h('ul', { class: 'plain-list' }, p.computers.map(function (d) {
+              return h('li', null, d.hostname + ' · ' + platformLabel(d.platform) + (d.user ? ' · ' + d.user : '') + (d.has_agent ? '' : ' (no agent)'));
+            }))));
+        }
+      }, function (e) { if (my === seq) { reach.textContent = errMsg(e); clear(reachList); } });
+    }
+    function schedule() { clearTimeout(timer); timer = setTimeout(refreshPreview, 350); }
+
+    function sync() {
+      var c = CHECKS[check.value];
+      thresholdField.hidden = !c.unit;
+      if (c.unit) thresholdField.firstChild.textContent = 'Threshold (' + c.unit + ')';
+      appField.hidden = check.value !== 'app_missing';
+      queryField.hidden = check.value !== 'query';
+      urlField.hidden = action.value !== 'url';
+      btnLabel.placeholder = action.value === 'restart' ? 'Restart now' : action.value === 'url' ? 'Open' : 'OK';
+      schedule();
+    }
+    [check, action].forEach(function (el) { el.addEventListener('change', sync); });
+    [threshold, app, platform, group, title, body, btnLabel, url, repeat].forEach(function (el) { el.addEventListener('input', schedule); el.addEventListener('change', schedule); });
+    sbx.input.addEventListener('input', schedule);
+    check.addEventListener('change', function () {
+      var c = CHECKS[check.value];
+      if (c.threshold && !threshold.value) threshold.value = String(c.threshold);
+    });
+
+    function valid(b) {
+      if (!b.title || !b.body) { errEl.textContent = 'Write a title and a message.'; (b.title ? body : title).focus(); return false; }
+      if (b.check === 'app_missing' && !b.app) { errEl.textContent = 'Name the app.'; app.focus(); return false; }
+      if (b.action === 'url' && !b.url) { errEl.textContent = 'Add the link.'; url.focus(); return false; }
+      return true;
+    }
+    var save = actionButton(isNew ? 'Create popup' : 'Save popup', 'btn-primary', function () {
+      errEl.textContent = '';
+      var b = bodyJSON();
+      if (!valid(b)) return null;
+      if (!b.name) b.name = b.title;
+      return api(isNew ? 'POST' : 'PUT', isNew ? '/popup-rules' : '/popup-rules/' + enc(rule.id), b).then(function () {
+        toast(b.enabled ? 'Saved. Computers are checked every 5 minutes.' : 'Saved (off).');
+        clear(slot);
+        O.render();
+      }, function (e) { errEl.textContent = errMsg(e); });
+    });
+    var sendNow = actionButton('Send now', '', function () {
+      errEl.textContent = '';
+      var b = bodyJSON();
+      if (!valid(b)) return null;
+      if (!b.name) b.name = b.title;
+      if (!isNew) b.id = rule.id;
+      if (!window.confirm('Show this popup now to every computer it matches (with an Ordinode Agent)?')) return null;
+      return api('POST', '/popup-rules/send', b).then(function (res) {
+        toast('Sent to ' + plural(res.queued, 'computer') + (res.no_agent ? ' (' + res.no_agent + ' without agent skipped)' : '') + '. It appears within 2 minutes.');
+      }, function (e) { errEl.textContent = errMsg(e); });
+    }, { title: 'Show it once, right away, to every computer that matches' });
+
+    var formEl = h('div', { class: 'form' },
+      templates,
+      h('div', { class: 'form-row' }, field('Name', name), field('Show when', check)),
+      h('div', { class: 'form-row' }, thresholdField, appField, field('Platform', platform), field('Who', group, 'A group from Computers › Groups, or all computers')),
+      queryField,
+      field('Title', title),
+      field('Message', body, 'You can use {user}, {computer}, {days} (since restart), {updates}, {app}, {failed}'),
+      h('div', { class: 'form-row' }, field('Button', action), field('Button label', btnLabel), field('Show again', repeat, 'While the computer keeps failing the check')),
+      urlField,
+      h('label', { class: 'check', for: 'pr-enabled' }, enabled, 'On: check computers every 5 minutes and show it automatically'),
+      errEl,
+      h('div', { class: 'form-actions' }, save, sendNow, button('Cancel', function () { clear(slot); })));
+    slot.append(card('pr-h', isNew ? 'New popup' : 'Edit popup', h('div', { class: 'grid-2' }, formEl, preview)));
+    O.applyRole(slot);
+    setForm(rule);
+    name.focus();
+  }
+
+  O.route(/^\/groups$/, viewGroups, 'groups', 'Groups');
+  O.route(/^\/groups\/([^/]+)$/, viewGroup, 'groups', 'Group');
+  O.route(/^\/popups$/, viewPopups, 'popups', 'User popups');
+})();

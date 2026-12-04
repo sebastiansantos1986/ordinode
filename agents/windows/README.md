@@ -138,3 +138,15 @@ Wrap the folder as a Win32 app (`IntuneWinAppUtil.exe`) with install command
 uninstall command `powershell -ExecutionPolicy Bypass -File .\Uninstall-OrdinodeAgent.ps1`, and detection rule
 "file exists: `C:\Program Files\Ordinode\OrdinodeAgent.ps1`". If your organisation requires signed scripts,
 sign the three `.ps1` files with your code-signing certificate first.
+
+## Popups
+
+The installer also registers **Ordinode Agent Popups** (SYSTEM, every 2
+minutes). For each popup from **Computers › User popups** it creates a
+one-time task "Ordinode Popup <id>" for the Users group, which runs
+`Show-OrdinodePopup.ps1` in the signed-in user's session. The message is
+passed in the task's arguments and the user's choice comes back as the
+task's exit code (10 primary, 11 later, 12 no answer), so the agent never
+shares a writable file with the user. The primary button can open a link or
+start a normal restart in 60 seconds (`shutdown /r /t 60`, as the user).
+Reinstall with the new kit to get popups on PCs that already run the agent.

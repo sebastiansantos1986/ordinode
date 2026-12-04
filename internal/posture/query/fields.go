@@ -265,6 +265,22 @@ func init() {
 			{name: "Manufacturer", typ: typeString, get: func(r any) any { return dev(r).Manufacturer }, desc: "Hardware manufacturer"},
 			{name: "LastSeenAt", typ: typeDate, get: func(r any) any { return timeVal(dev(r).LastCheckIn) }, desc: "Most recent check-in. LastSeenAt < 7d = seen in the last 7 days"},
 			{name: "Encrypted", typ: typeBool, get: func(r any) any { return boolPtr(dev(r).Encrypted) }, desc: "FileVault / BitLocker on"},
+			{name: "LastRebootAt", typ: typeDate, get: func(r any) any { return timeVal(dev(r).LastRebootAt) }, desc: "Last restart (Ordinode Agent). LastRebootAt > 14d = not restarted in 14 days"},
+			{name: "Firewall", typ: typeBool, get: func(r any) any { return boolPtr(dev(r).Security.Firewall) }, desc: "Firewall on"},
+			{name: "PendingUpdates", typ: typeNumber, get: func(r any) any {
+				d := dev(r)
+				if d.UpdatesAt == nil {
+					return nil
+				}
+				return float64(len(d.PendingUpdates))
+			}, desc: "OS updates waiting to install (Ordinode Agent)"},
+			{name: "FailedComplianceRules", typ: typeNumber, get: func(r any) any {
+				d := dev(r)
+				if d.AgentCompliance == nil {
+					return nil
+				}
+				return float64(len(d.AgentCompliance.Failed))
+			}, desc: "Compliance baseline rules failing (Ordinode Agent, macOS)"},
 			{name: "Compliance", typ: typeString, get: func(r any) any { return dev(r).Compliance }, desc: "Intune compliance state (compliant, noncompliant, ingraceperiod…)"},
 			{name: "RiskLevel", typ: typeString, get: func(r any) any { return dev(r).RiskLevel }, desc: "critical, high, medium, low or healthy"},
 			{name: "RiskScore", typ: typeNumber, get: func(r any) any { return float64(dev(r).RiskScore) }, desc: "0-100"},

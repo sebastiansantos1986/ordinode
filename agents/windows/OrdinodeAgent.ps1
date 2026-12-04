@@ -39,11 +39,14 @@
 [CmdletBinding()]
 param(
   [switch]$Inventory,
+  # Popups mode (the "Ordinode Agent Popups" task, every 2 minutes): show waiting popups from the
+  # console to the signed-in user and report their answers. Nothing else.
+  [switch]$Popups,
   [switch]$NoRun
 )
 
 $ErrorActionPreference = 'Stop'
-$AgentVersion = '2.1.0'
+$AgentVersion = '2.2.0'
 $DataDirectory = Join-Path $env:ProgramData 'Ordinode'
 $SettingsPath = Join-Path $DataDirectory 'agent.json'
 $SecretsPath = Join-Path $DataDirectory 'secrets.bin'
@@ -575,7 +578,89 @@ function Invoke-OrdinodeCycle {
   }
 }
 
+# --- Popups -------------------------------------------------------------------------------------
+# A popup is shown by a one-time scheduled task "Ordinode Popup <id>" for the Users group (it runs in
+# the signed-in user's session, as the user) that starts Show-OrdinodePopup.ps1 from Program Files.
+# The message goes in the task's arguments (Base64 JSON) and the answer comes back as the task's
+# exit code, so the agent never shares a file with the user.
+$PopupTaskPrefix = 'Ordinode Popup '
+$PopupScript = Join-Path (Join-Path $env:ProgramFiles 'Ordinode') 'Show-OrdinodePopup.ps1'
+
+function Test-UserSignedIn {
+  try { return [bool](Get-CimInstance Win32_ComputerSystem).UserName } catch { return $false }
+}
+
+function Send-PopupAnswer([string]$Id, [string]$Action, $Certificate) {
+  $body = [ordered]@{ action_id = [guid]::NewGuid().ToString(); action = $Action }
+  try { [void](Invoke-Ordinode 'Post' "/notifications/$Id/actions" $body $Certificate) }
+  catch { Write-AgentLog ("Popup {0}: reporting the answer failed: {1}" -f $Id, $_.Exception.Message) }
+}
+
+# Reports finished popups (exit code 10/11/12) and removes their tasks.
+function Complete-OrdinodePopups($Certificate) {
+  foreach ($task in @(Get-ScheduledTask -TaskName ($PopupTaskPrefix + '*') -ErrorAction SilentlyContinue)) {
+    $id = $task.TaskName.Substring($PopupTaskPrefix.Length)
+    $info = Get-ScheduledTaskInfo -TaskName $task.TaskName
+    $created = $null
+    try { $created = [DateTime]::Parse($task.Description.Split('|')[1], [Globalization.CultureInfo]::InvariantCulture).ToUniversalTime() } catch { }
+    $old = $created -and ((Get-Date).ToUniversalTime() - $created).TotalHours -gt 3
+    if ($task.State -eq 'Running' -and -not $old) { continue }
+    $result = [int]$info.LastTaskResult
+    if (-not $info.LastRunTime -or $info.LastRunTime.Year -lt 2000) {
+      if (-not $old) { continue }  # not started yet (nobody signed in): wait
+    }
+    $action = switch ($result) { 10 { $task.Description.Split('|')[0] } default { 'defer' } }
+    if ($action -notin @('dismiss', 'details', 'restart')) { $action = 'defer' }
+    Write-AgentLog ("Popup {0}: result {1} -> {2}" -f $id, $result, $action)
+    if ($id -match '^[A-Za-z0-9_-]{1,100}$') { Send-PopupAnswer $id $action $Certificate }
+    Unregister-ScheduledTask -TaskName $task.TaskName -Confirm:$false -ErrorAction SilentlyContinue
+  }
+}
+
+function Invoke-OrdinodePopups {
+  [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+  Assert-AgentDataDirectory
+  $script:Settings = Read-AgentSettings
+  foreach ($name in 'cert_thumbprint', 'pin_server_ca', 'allow_http') {
+    if (-not ($script:Settings.PSObject.Properties.Name -contains $name)) { $script:Settings | Add-Member -NotePropertyName $name -NotePropertyValue $null }
+  }
+  Enable-ServerCAPinning
+  $certificate = Get-AgentCertificate
+  if (-not $certificate) { return }  # not enrolled yet
+  Complete-OrdinodePopups $certificate
+  if (-not (Test-Path -LiteralPath $PopupScript)) { return }
+  if (-not (Test-UserSignedIn)) { return }  # popups stay queued until someone signs in
+  $list = Invoke-Ordinode 'Get' '/notifications' $null $certificate
+  foreach ($n in @($list.items)) {
+    $id = [string]$n.id
+    if ($id -notmatch '^[A-Za-z0-9_-]{1,100}$') { continue }
+    try { [void](Invoke-Ordinode 'Post' "/notifications/$id/ack" @{} $certificate) }
+    catch { Write-AgentLog ("Popup {0}: ack failed: {1}" -f $id, $_.Exception.Message); continue }
+    $appearance = $n.appearance
+    $primaryAction = if ($n.primary_action) { [string]$n.primary_action } else { 'ok' }
+    $data = [ordered]@{
+      title = [string]$n.title; body = [string]$n.body; action = $primaryAction; url = [string]$n.url
+      button = if ($n.button) { [string]$n.button } elseif ($appearance.primary_label) { [string]$appearance.primary_label } else { 'OK' }
+      later = if ($appearance.secondary_label) { [string]$appearance.secondary_label } else { 'Later' }
+      app = [string]$appearance.app_name; accent = [string]$appearance.accent_color; wait = 3600
+    }
+    $b64 = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes(($data | ConvertTo-Json -Compress)))
+    $recorded = switch ($primaryAction) { 'url' { 'details' } 'restart' { 'restart' } default { 'dismiss' } }
+    $taskAction = New-ScheduledTaskAction -Execute "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -Argument "-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$PopupScript`" -Data $b64"
+    $users = New-ScheduledTaskPrincipal -GroupId 'S-1-5-32-545' -RunLevel Limited
+    $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Hours 2) -MultipleInstances IgnoreNew
+    $description = $recorded + '|' + (Get-Date).ToUniversalTime().ToString('o')
+    Register-ScheduledTask -TaskName ($PopupTaskPrefix + $id) -Action $taskAction -Principal $users -Settings $settings -Description $description -Force | Out-Null
+    Start-ScheduledTask -TaskName ($PopupTaskPrefix + $id)
+    Write-AgentLog ("Popup {0} shown: {1}" -f $id, $data.title)
+  }
+}
+
 if ($NoRun) { return }
+if ($Popups) {
+  try { Invoke-OrdinodePopups } catch { Write-AgentLog ("Popups: " + $_.Exception.Message); exit 1 }
+  return
+}
 if ($Inventory) { Get-OrdinodeInventory | ConvertTo-Json -Depth 6; return }
 try {
   Invoke-OrdinodeCycle

@@ -563,7 +563,8 @@ html:not([data-theme="light"]) .warn { color: var(--orange); border-color: rgba(
 html:not([data-theme="light"]) .error-box { border-color: rgba(255, 61, 127, .35); }
 html:not([data-theme="light"]) .ver-row:hover,
 html:not([data-theme="light"]) .risk-row:hover,
-html:not([data-theme="light"]) .tbl tbody tr:hover { background: #15203A; }
+html:not([data-theme="light"]) .tbl tbody tr:hover,
+html:not([data-theme="light"]) .tbl tbody tr:hover td { background: #15203A; }
 html:not([data-theme="light"]) .search-suggest,
 html:not([data-theme="light"]) .menu { background: #131D33; border-color: var(--input); box-shadow: 0 12px 32px rgba(0, 0, 0, .45); }
 html:not([data-theme="light"]) .search-explain.ok,
@@ -669,3 +670,19 @@ html:not([data-theme="light"]) i.swatch.tone-unknown { background: #4B5878; }
 .seg-btn { padding: 4px 14px; border-radius: 999px; font-size: 13px; color: var(--text-2); text-decoration: none; }
 .seg-btn.on { background: var(--primary-soft); color: var(--primary); font-weight: 600; }
 h2.section-title { font-size: 15px; margin: 18px 0 4px; }
+
+/* Groups and user popups */
+.chips { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; font-size: 13px; }
+.chips .pill .btn-link { padding: 0 2px; height: auto; font-size: 14px; line-height: 1; }
+.plain-list { margin: 6px 0 0; padding-left: 18px; font-size: 12.5px; color: var(--text-2); }
+.nowrap { white-space: nowrap; }
+.popup-mock { border: 1px solid var(--border); border-radius: 12px; box-shadow: 0 12px 32px rgba(16, 24, 40, .16); padding: 18px 18px 14px; background: var(--surface); max-width: 420px; border-top: 4px solid var(--primary); }
+.popup-mock-title { font-weight: 600; font-size: 15px; margin-bottom: 6px; }
+.popup-mock-body { font-size: 13px; color: var(--text-2); white-space: pre-wrap; min-height: 40px; }
+.popup-mock-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 14px; }
+.popup-mock-btn { border: 1px solid var(--input); border-radius: var(--radius-sm); padding: 5px 12px; font-size: 12.5px; }
+.popup-mock-btn.primary { background: var(--primary); border-color: var(--primary); color: #fff; }
+.form > .segmented { align-self: flex-start; }
+td.right .btn-link + .btn-link { margin-left: 14px; }
+.field textarea { height: auto; min-height: 96px; padding: 8px 10px; resize: vertical; }
+.toolbar .filter-box.grow { flex: 1 1 auto; }
