@@ -305,16 +305,26 @@ func newFleet(ctx context.Context, d fleetDeps) (*fleet, error) {
 		switch {
 		case err == nil:
 			f.patching = tsvc
-			if cfg.JamfDeploy {
-				for _, c := range conns {
-					if jc, ok := c.(*jamf.Connector); ok {
-						f.planDeploy = patching.NewDeployer(tsvc, jc)
-						log.Info("update plans can deploy through Jamf App Installers")
-					}
+			var mac core.AppDeployer
+			var win core.WindowsAppDeployer
+			for _, c := range conns {
+				if jc, ok := c.(*jamf.Connector); ok && cfg.JamfDeploy {
+					mac = jc
+					log.Info("update plans can deploy to Macs through Jamf App Installers")
 				}
-				if f.planDeploy == nil {
-					log.Warn("MDM_JAMF_DEPLOY is set but Jamf is not configured; deployments stay off")
+				if ic, ok := c.(*intune.Connector); ok && cfg.IntuneWrite {
+					win = ic
+					log.Info("update plans can deploy to Windows through Intune Remediations")
 				}
+			}
+			if cfg.JamfDeploy && mac == nil {
+				log.Warn("MDM_JAMF_DEPLOY is set but Jamf is not configured; Mac deployments stay off")
+			}
+			if cfg.IntuneWrite && win == nil {
+				log.Warn("MDM_INTUNE_WRITE is set but Intune is not configured; Windows deployments stay off")
+			}
+			if d := patching.NewDeployer(tsvc, mac, win); d != nil {
+				f.planDeploy = d
 			}
 		case notReady(log, "patching", err):
 		default:

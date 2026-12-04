@@ -1716,3 +1716,47 @@ type WindowsBaselineCreateResult struct {
 	Created  bool   `json:"created"`
 	URL      string `json:"url"`
 }
+
+// ---------------------------------------------------------------------------
+// Windows app updates (Intune Remediations + winget)
+
+// DirectoryGroup is an Entra ID group (Remediation assignment target).
+type DirectoryGroup struct {
+	ID          string `json:"id"`
+	Name        string `json:"name"`
+	Description string `json:"description,omitempty"`
+}
+
+// WindowsPackage is the winget package suggested for a plan's app.
+type WindowsPackage struct {
+	WingetID string `json:"winget_id"` // "" = none known: the admin types it
+	Product  string `json:"product,omitempty"`
+	AppMatch string `json:"app_match"` // installed display name the check looks for
+}
+
+// WindowsDeployRequest creates or updates one ring's Remediation.
+type WindowsDeployRequest struct {
+	Name          string // Remediation display name
+	WingetID      string
+	AppMatch      string // display name prefix in Programs and Features
+	TargetVersion string
+	GroupID       string
+	GroupName     string
+	Existing      *RingDeployment
+}
+
+// WindowsAppDeployer deploys app updates through Intune Remediations.
+type WindowsAppDeployer interface {
+	SearchGroups(ctx context.Context, q string) ([]DirectoryGroup, error)
+	DeployRemediation(ctx context.Context, req WindowsDeployRequest) (*RingDeployment, error)
+	StopRemediation(ctx context.Context, id string) error
+	RemediationStatus(ctx context.Context, id string) (map[string]any, error)
+}
+
+// WindowsRingDeploy is POST .../rings/{ring}/deploy-windows.
+type WindowsRingDeploy struct {
+	WingetID         string `json:"winget_id"`
+	GroupID          string `json:"group_id"`
+	GroupName        string `json:"group_name"`
+	ConfirmComputers int    `json:"confirm_computers"`
+}

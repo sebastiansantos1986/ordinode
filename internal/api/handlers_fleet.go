@@ -78,6 +78,9 @@ func (a *API) fleetRoutes() {
 	a.handle(p+"update-plans/{id}", route{get: a.getUpdatePlan, put: a.updateUpdatePlan, del: a.deleteUpdatePlan})
 	a.handle(p+"update-plans/deploy/titles", route{get: a.adminOnly(a.deployTitles)})
 	a.handle(p+"update-plans/{id}/rings/{ring}/deploy", route{get: a.adminOnly(a.previewRingDeploy), post: a.adminOnly(a.deployRing)})
+	a.handle(p+"update-plans/{id}/rings/{ring}/deploy-windows", route{get: a.adminOnly(a.previewWindowsRing), post: a.adminOnly(a.deployWindowsRing)})
+	a.handle(p+"update-plans/{id}/windows-package", route{get: a.adminOnly(a.windowsPackage)})
+	a.handle(p+"update-plans/deploy/entra-groups", route{get: a.adminOnly(a.entraGroups)})
 	a.handle(p+"update-plans/{id}/rings/{ring}/stop", route{post: a.adminOnly(a.stopRingDeploy)})
 	a.handle(p+"update-plans/{id}/rings/{ring}/deploy-status", route{get: a.adminOnly(a.ringDeployStatus)})
 	a.handle(p+"update-plans/{id}/devices.csv", route{get: a.updatePlanDevicesCSV})
@@ -1060,7 +1063,7 @@ func (a *API) previewUpdatePlan(w http.ResponseWriter, r *http.Request) {
 func (a *API) planDeploy(w http.ResponseWriter, r *http.Request) (core.PlanDeployService, bool) {
 	s := a.cfg.Services.PlanDeploy
 	if s == nil {
-		a.fail(w, r, fmt.Errorf("%w: deploying through Jamf is turned off; set MDM_JAMF_DEPLOY=true and give the Jamf API role the deployment privileges", core.ErrNotImplemented))
+		a.fail(w, r, fmt.Errorf("%w: deploying is turned off; set MDM_JAMF_DEPLOY=true (Macs through Jamf) or MDM_INTUNE_WRITE=true (Windows through Intune)", core.ErrNotImplemented))
 		return nil, false
 	}
 	return s, true
@@ -1909,4 +1912,71 @@ func (a *API) complianceWindowsCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	a.writeJSON(w, http.StatusOK, res)
+}
+
+func (a *API) windowsPackage(w http.ResponseWriter, r *http.Request) {
+	s, ok := a.planDeploy(w, r)
+	if !ok {
+		return
+	}
+	pkg, err := s.WindowsPackage(r.Context(), r.PathValue("id"))
+	if err != nil {
+		a.fail(w, r, err)
+		return
+	}
+	a.writeJSON(w, http.StatusOK, pkg)
+}
+
+func (a *API) entraGroups(w http.ResponseWriter, r *http.Request) {
+	s, ok := a.planDeploy(w, r)
+	if !ok {
+		return
+	}
+	g, err := s.EntraGroups(r.Context(), r.URL.Query().Get("q"))
+	if err != nil {
+		a.fail(w, r, err)
+		return
+	}
+	a.writeJSON(w, http.StatusOK, map[string]any{"items": g})
+}
+
+func (a *API) previewWindowsRing(w http.ResponseWriter, r *http.Request) {
+	s, ok := a.planDeploy(w, r)
+	if !ok {
+		return
+	}
+	n, err := ringIndex(r)
+	if err != nil {
+		a.fail(w, r, err)
+		return
+	}
+	pv, err := s.PreviewWindowsRing(r.Context(), r.PathValue("id"), n)
+	if err != nil {
+		a.fail(w, r, err)
+		return
+	}
+	a.writeJSON(w, http.StatusOK, pv)
+}
+
+func (a *API) deployWindowsRing(w http.ResponseWriter, r *http.Request) {
+	s, ok := a.planDeploy(w, r)
+	if !ok {
+		return
+	}
+	n, err := ringIndex(r)
+	if err != nil {
+		a.fail(w, r, err)
+		return
+	}
+	var req core.WindowsRingDeploy
+	if err := decodeJSON(w, r, &req, false); err != nil {
+		a.fail(w, r, err)
+		return
+	}
+	dep, err := s.DeployWindowsRing(r.Context(), r.PathValue("id"), n, req)
+	if err != nil {
+		a.fail(w, r, err)
+		return
+	}
+	a.writeJSON(w, http.StatusOK, dep)
 }

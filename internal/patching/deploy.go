@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/sebastiansantos1986/ordinode/internal/core"
+	"github.com/sebastiansantos1986/ordinode/internal/intel"
 )
 
 // Deployer deploys update plan rings through a management tool (Jamf App
@@ -17,17 +18,32 @@ import (
 // confirmed.
 type Deployer struct {
 	svc  *Service
-	tool core.AppDeployer
+	tool core.AppDeployer        // Macs: Jamf App Installers (nil = off)
+	win  core.WindowsAppDeployer // PCs: Intune Remediations (nil = off)
 }
 
 var _ core.PlanDeployService = (*Deployer)(nil)
 
-// NewDeployer returns nil when tool is nil.
-func NewDeployer(svc *Service, tool core.AppDeployer) *Deployer {
-	if svc == nil || tool == nil {
+// NewDeployer returns nil when neither tool is set.
+func NewDeployer(svc *Service, tool core.AppDeployer, win core.WindowsAppDeployer) *Deployer {
+	if svc == nil || (tool == nil && win == nil) {
 		return nil
 	}
-	return &Deployer{svc: svc, tool: tool}
+	return &Deployer{svc: svc, tool: tool, win: win}
+}
+
+func (d *Deployer) macOn() error {
+	if d.tool == nil {
+		return fmt.Errorf("%w: deploying to Macs through Jamf is turned off; set MDM_JAMF_DEPLOY=true", core.ErrNotImplemented)
+	}
+	return nil
+}
+
+func (d *Deployer) winOn() error {
+	if d.win == nil {
+		return fmt.Errorf("%w: deploying to Windows through Intune is turned off; set MDM_INTUNE_WRITE=true", core.ErrNotImplemented)
+	}
+	return nil
 }
 
 // toolError keeps core error kinds and turns anything else (an HTTP error
@@ -46,13 +62,16 @@ func toolError(err error) error {
 
 // DeployTitles implements core.PlanDeployService.
 func (d *Deployer) DeployTitles(ctx context.Context, q string) ([]core.AppTitle, error) {
+	if err := d.macOn(); err != nil {
+		return nil, err
+	}
 	t, err := d.tool.SearchAppTitles(ctx, q)
 	return t, toolError(err)
 }
 
 // ringTargets returns the ring's Macs that have the plan's app below the
 // target version and a Jamf computer ID.
-func (d *Deployer) ringTargets(ctx context.Context, planID string, ring int) (*core.UpdatePlan, *core.RingDeployPreview, []string, error) {
+func (d *Deployer) ringTargets(ctx context.Context, planID string, ring int, platform string) (*core.UpdatePlan, *core.RingDeployPreview, []string, error) {
 	p, err := d.svc.cfg.Store.GetUpdatePlan(ctx, planID)
 	if err != nil {
 		return nil, nil, nil, err
@@ -72,21 +91,25 @@ func (d *Deployer) ringTargets(ctx context.Context, planID string, ring int) (*c
 	for i := range snap.Devices {
 		byID[snap.Devices[i].ID] = &snap.Devices[i]
 	}
-	pv := &core.RingDeployPreview{Ring: p.Rings[ring].Name, Tool: "jamf", Skipped: map[string]int{}, Members: []core.PlanMember{}, Deployment: p.Rings[ring].Deployment}
+	tool, src, other, notIn := "jamf", core.SourceJamf, "not a Mac (deploy Windows through Intune)", "not in Jamf"
+	if platform == string(core.PlatformWindows) {
+		tool, src, other, notIn = "intune", core.SourceIntune, "not a Windows PC (deploy Macs through Jamf)", "not in Intune"
+	}
+	pv := &core.RingDeployPreview{Ring: p.Rings[ring].Name, Tool: tool, Skipped: map[string]int{}, Members: []core.PlanMember{}, Deployment: p.Rings[ring].Deployment}
 	var ids []string
 	for _, m := range res.Rings[ring].Members {
 		dev := byID[m.DeviceID]
 		switch {
-		case m.Platform != string(core.PlatformMacOS):
-			pv.Skipped["not a Mac (deploy Windows through Intune)"]++
+		case m.Platform != platform:
+			pv.Skipped[other]++
 		case m.Status == MemberUpdated:
 			pv.Skipped["already on the target version"]++
 		case m.Status != MemberPending:
 			pv.Skipped["no version data"]++
-		case dev == nil || dev.Sources[core.SourceJamf].ID == "":
-			pv.Skipped["not in Jamf"]++
+		case dev == nil || dev.Sources[src].ID == "":
+			pv.Skipped[notIn]++
 		default:
-			ids = append(ids, dev.Sources[core.SourceJamf].ID)
+			ids = append(ids, dev.Sources[src].ID)
 			pv.Members = append(pv.Members, m)
 		}
 	}
@@ -97,7 +120,10 @@ func (d *Deployer) ringTargets(ctx context.Context, planID string, ring int) (*c
 
 // PreviewRingDeploy implements core.PlanDeployService.
 func (d *Deployer) PreviewRingDeploy(ctx context.Context, planID string, ring int) (*core.RingDeployPreview, error) {
-	_, pv, _, err := d.ringTargets(ctx, planID, ring)
+	if err := d.macOn(); err != nil {
+		return nil, err
+	}
+	_, pv, _, err := d.ringTargets(ctx, planID, ring, string(core.PlatformMacOS))
 	return pv, err
 }
 
@@ -112,10 +138,13 @@ func groupName(p *core.UpdatePlan, ring int) string {
 // DeployRing implements core.PlanDeployService.
 func (d *Deployer) DeployRing(ctx context.Context, planID string, ring int, appTitleID string, confirm int) (*core.RingDeployment, error) {
 	appTitleID = strings.TrimSpace(appTitleID)
+	if err := d.macOn(); err != nil {
+		return nil, err
+	}
 	if appTitleID == "" {
 		return nil, fmt.Errorf("%w: choose the app from the Jamf App Catalog", core.ErrInvalid)
 	}
-	p, pv, ids, err := d.ringTargets(ctx, planID, ring)
+	p, pv, ids, err := d.ringTargets(ctx, planID, ring, string(core.PlatformMacOS))
 	if err != nil {
 		return nil, err
 	}
@@ -153,8 +182,20 @@ func (d *Deployer) StopRing(ctx context.Context, planID string, ring int) (*core
 		return nil, fmt.Errorf("%w: this ring has not been deployed", core.ErrNotFound)
 	}
 	dep := *p.Rings[ring].Deployment
-	if err := d.tool.StopAppDeployment(ctx, dep.DeploymentID); err != nil {
-		return nil, toolError(err)
+	if dep.Tool == "intune" {
+		if err := d.winOn(); err != nil {
+			return nil, err
+		}
+		if err := d.win.StopRemediation(ctx, dep.DeploymentID); err != nil {
+			return nil, toolError(err)
+		}
+	} else {
+		if err := d.macOn(); err != nil {
+			return nil, err
+		}
+		if err := d.tool.StopAppDeployment(ctx, dep.DeploymentID); err != nil {
+			return nil, toolError(err)
+		}
 	}
 	dep.State = core.DeploymentStopped
 	dep.By = core.ActorFromContext(ctx)
@@ -162,7 +203,7 @@ func (d *Deployer) StopRing(ctx context.Context, planID string, ring int) (*core
 	if err := d.saveDeployment(ctx, p.ID, ring, &dep); err != nil {
 		return nil, err
 	}
-	d.svc.audit(ctx, "update_plan.deploy_stopped", "update_plan", p.ID, map[string]string{"ring": p.Rings[ring].Name, "tool": "jamf", "jamf_deployment": dep.DeploymentID})
+	d.svc.audit(ctx, "update_plan.deploy_stopped", "update_plan", p.ID, map[string]string{"ring": p.Rings[ring].Name, "tool": firstNonEmpty(dep.Tool, "jamf"), "deployment": dep.DeploymentID})
 	return &dep, nil
 }
 
@@ -175,7 +216,18 @@ func (d *Deployer) RingDeployStatus(ctx context.Context, planID string, ring int
 	if ring < 0 || ring >= len(p.Rings) || p.Rings[ring].Deployment == nil {
 		return nil, fmt.Errorf("%w: this ring has not been deployed", core.ErrNotFound)
 	}
-	st, err := d.tool.AppDeploymentStatus(ctx, p.Rings[ring].Deployment.DeploymentID)
+	dep := p.Rings[ring].Deployment
+	if dep.Tool == "intune" {
+		if err := d.winOn(); err != nil {
+			return nil, err
+		}
+		st, err := d.win.RemediationStatus(ctx, dep.DeploymentID)
+		return st, toolError(err)
+	}
+	if err := d.macOn(); err != nil {
+		return nil, err
+	}
+	st, err := d.tool.AppDeploymentStatus(ctx, dep.DeploymentID)
 	return st, toolError(err)
 }
 
@@ -192,4 +244,98 @@ func (d *Deployer) saveDeployment(ctx context.Context, planID string, ring int, 
 	p.Rings[ring].Deployment = dep
 	p.UpdatedAt = d.svc.now()
 	return d.svc.cfg.Store.UpdateUpdatePlan(ctx, p)
+}
+
+// planAppMatch returns the installed-app name a plan tracks (the quoted
+// value of its Software clause: `e/ Software f/ Name = "Google Chrome"`).
+func planAppMatch(p *core.UpdatePlan) string {
+	if i := strings.Index(p.App, `"`); i >= 0 {
+		if j := strings.Index(p.App[i+1:], `"`); j > 0 {
+			return strings.TrimSpace(p.App[i+1 : i+1+j])
+		}
+	}
+	return ""
+}
+
+// WindowsPackage implements core.PlanDeployService.
+func (d *Deployer) WindowsPackage(ctx context.Context, planID string) (*core.WindowsPackage, error) {
+	if err := d.winOn(); err != nil {
+		return nil, err
+	}
+	p, err := d.svc.cfg.Store.GetUpdatePlan(ctx, planID)
+	if err != nil {
+		return nil, err
+	}
+	m := planAppMatch(p)
+	id, product := intel.WingetID(m)
+	return &core.WindowsPackage{WingetID: id, Product: product, AppMatch: m}, nil
+}
+
+// EntraGroups implements core.PlanDeployService.
+func (d *Deployer) EntraGroups(ctx context.Context, q string) ([]core.DirectoryGroup, error) {
+	if err := d.winOn(); err != nil {
+		return nil, err
+	}
+	g, err := d.win.SearchGroups(ctx, q)
+	return g, toolError(err)
+}
+
+// PreviewWindowsRing implements core.PlanDeployService.
+func (d *Deployer) PreviewWindowsRing(ctx context.Context, planID string, ring int) (*core.RingDeployPreview, error) {
+	if err := d.winOn(); err != nil {
+		return nil, err
+	}
+	_, pv, _, err := d.ringTargets(ctx, planID, ring, string(core.PlatformWindows))
+	return pv, err
+}
+
+// DeployWindowsRing implements core.PlanDeployService: one Intune
+// Remediation for the ring, assigned to the chosen Entra group. The PCs it
+// updates are the group's PCs below the target version; the preview count
+// the admin confirms is the ring's PCs that need it.
+func (d *Deployer) DeployWindowsRing(ctx context.Context, planID string, ring int, req core.WindowsRingDeploy) (*core.RingDeployment, error) {
+	if err := d.winOn(); err != nil {
+		return nil, err
+	}
+	p, pv, ids, err := d.ringTargets(ctx, planID, ring, string(core.PlatformWindows))
+	if err != nil {
+		return nil, err
+	}
+	if p.Status == core.PlanStatusPaused || p.Status == core.PlanStatusDone {
+		return nil, fmt.Errorf("%w: the plan is %s; set it active to deploy", core.ErrConflict, p.Status)
+	}
+	if strings.TrimSpace(p.TargetVersion) == "" {
+		return nil, fmt.Errorf("%w: the plan has no target version", core.ErrInvalid)
+	}
+	m := planAppMatch(p)
+	if m == "" {
+		return nil, fmt.Errorf("%w: the plan's Software must name the app in quotes (e/ Software f/ Name = \"Google Chrome\")", core.ErrInvalid)
+	}
+	if req.ConfirmComputers != len(ids) {
+		return nil, fmt.Errorf("%w: the ring now has %d PCs to update (you confirmed %d); review and confirm again", core.ErrConflict, len(ids), req.ConfirmComputers)
+	}
+	dep, err := d.win.DeployRemediation(ctx, core.WindowsDeployRequest{Name: groupName(p, ring), WingetID: strings.TrimSpace(req.WingetID), AppMatch: m,
+		TargetVersion: strings.TrimSpace(p.TargetVersion), GroupID: strings.TrimSpace(req.GroupID), GroupName: strings.TrimSpace(req.GroupName), Existing: p.Rings[ring].Deployment})
+	if err != nil {
+		d.svc.audit(ctx, "update_plan.deploy_failed", "update_plan", p.ID, map[string]string{"ring": pv.Ring, "tool": "intune", "error": err.Error()})
+		return nil, toolError(err)
+	}
+	dep.Computers = len(ids)
+	dep.By = core.ActorFromContext(ctx)
+	if err := d.saveDeployment(ctx, p.ID, ring, dep); err != nil {
+		return nil, err
+	}
+	d.svc.audit(ctx, "update_plan.deployed", "update_plan", p.ID, map[string]string{
+		"ring": pv.Ring, "tool": "intune", "app": m, "winget": dep.AppTitleID, "target": dep.AppVersion,
+		"pcs": strconv.Itoa(dep.Computers), "remediation": dep.DeploymentID, "entra_group": dep.GroupName})
+	return dep, nil
+}
+
+func firstNonEmpty(v ...string) string {
+	for _, s := range v {
+		if s != "" {
+			return s
+		}
+	}
+	return ""
 }

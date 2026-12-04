@@ -85,7 +85,11 @@ var FleetRoutes = []FleetRoute{
 	{"GET", "update-plans/{id}/rings/{ring}/deploy", "Patching", "(admin)", "RingDeployPreview", true},
 	{"POST", "update-plans/{id}/rings/{ring}/deploy", "Patching", "{app_title_id, confirm_computers} (admin)", "RingDeployment", true},
 	{"POST", "update-plans/{id}/rings/{ring}/stop", "Patching", "(admin)", "RingDeployment", true},
-	{"GET", "update-plans/{id}/rings/{ring}/deploy-status", "Patching", "(admin)", "Jamf installation summary", true},
+	{"GET", "update-plans/{id}/rings/{ring}/deploy-status", "Patching", "(admin)", "installation summary (Jamf or Intune)", true},
+	{"GET", "update-plans/{id}/rings/{ring}/deploy-windows", "Patching", "(admin)", "RingDeployPreview (Windows PCs)", true},
+	{"POST", "update-plans/{id}/rings/{ring}/deploy-windows", "Patching", "WindowsRingDeploy (admin)", "RingDeployment; 501 unless MDM_INTUNE_WRITE", true},
+	{"GET", "update-plans/{id}/windows-package", "Patching", "(admin)", "WindowsPackage (suggested winget ID)", true},
+	{"GET", "update-plans/deploy/entra-groups", "Patching", "?q= (admin)", "{items: DirectoryGroup[]}", true},
 
 	// Evidence reports
 	{"GET", "reports/evidence", "Patching", "?kind=posture|update_plan&plan_id=&format=json|csv", "EvidenceReport or text/csv", false},

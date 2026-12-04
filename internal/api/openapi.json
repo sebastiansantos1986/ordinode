@@ -6321,6 +6321,191 @@
           }
         }
       }
+    },
+    "/update-plans/{id}/rings/{ring}/deploy-windows": {
+      "get": {
+        "operationId": "previewWindowsRing",
+        "summary": "Windows PCs a ring deployment would update",
+        "tags": [
+          "Patching"
+        ],
+        "description": "Admin only. Windows deploys use Intune Remediations with winget; 501 unless MDM_INTUNE_WRITE=true and Intune is configured.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "ring",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Windows PCs a ring deployment would update",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          }
+        }
+      },
+      "post": {
+        "operationId": "deployWindowsRing",
+        "summary": "Deploy a ring to Windows through an Intune Remediation",
+        "tags": [
+          "Patching"
+        ],
+        "description": "Admin only. Windows deploys use Intune Remediations with winget; 501 unless MDM_INTUNE_WRITE=true and Intune is configured.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "ring",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Deploy a ring to Windows through an Intune Remediation",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "winget_id",
+                  "group_id",
+                  "confirm_computers"
+                ],
+                "properties": {
+                  "winget_id": {
+                    "type": "string"
+                  },
+                  "group_id": {
+                    "type": "string"
+                  },
+                  "group_name": {
+                    "type": "string"
+                  },
+                  "confirm_computers": {
+                    "type": "integer"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/update-plans/{id}/windows-package": {
+      "get": {
+        "operationId": "windowsPackage",
+        "summary": "Suggested winget package for a plan",
+        "tags": [
+          "Patching"
+        ],
+        "description": "Admin only. Windows deploys use Intune Remediations with winget; 501 unless MDM_INTUNE_WRITE=true and Intune is configured.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Suggested winget package for a plan",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          }
+        }
+      }
+    },
+    "/update-plans/deploy/entra-groups": {
+      "get": {
+        "operationId": "entraGroups",
+        "summary": "Search Entra groups",
+        "tags": [
+          "Patching"
+        ],
+        "description": "Admin only. Windows deploys use Intune Remediations with winget; 501 unless MDM_INTUNE_WRITE=true and Intune is configured.",
+        "parameters": [
+          {
+            "name": "q",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Search Entra groups",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          }
+        }
+      }
     }
   },
   "components": {

@@ -302,4 +302,9 @@ type PlanDeployService interface {
 	DeployRing(ctx context.Context, planID string, ring int, appTitleID string, confirmCount int) (*RingDeployment, error)
 	StopRing(ctx context.Context, planID string, ring int) (*RingDeployment, error)
 	RingDeployStatus(ctx context.Context, planID string, ring int) (map[string]any, error)
+	// Windows (Intune Remediations + winget); ErrNotImplemented when off.
+	WindowsPackage(ctx context.Context, planID string) (*WindowsPackage, error)
+	EntraGroups(ctx context.Context, q string) ([]DirectoryGroup, error)
+	PreviewWindowsRing(ctx context.Context, planID string, ring int) (*RingDeployPreview, error)
+	DeployWindowsRing(ctx context.Context, planID string, ring int, req WindowsRingDeploy) (*RingDeployment, error)
 }

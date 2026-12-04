@@ -300,10 +300,12 @@
       var ringRows = (p.rings || []).map(function (r, i) {
         var dep = r.deployment;
         var depCell = h('td', { class: 'nowrap' },
-          dep ? h('div', null, pill(dep.state === 'deployed' ? 'Deployed via Jamf' : 'Stopped', dep.state === 'deployed' ? 'green' : 'gray'),
-            h('div', { class: 'cell-sub', text: dep.app_title + (dep.app_version ? ' ' + dep.app_version : '') + ' · ' + plural(dep.computers, 'Mac') }),
+          dep ? h('div', null, pill(dep.state === 'deployed' ? (dep.tool === 'intune' ? 'Deployed via Intune' : 'Deployed via Jamf') : 'Stopped', dep.state === 'deployed' ? 'green' : 'gray'),
+            h('div', { class: 'cell-sub', text: dep.app_title + (dep.app_version ? ' ' + dep.app_version : '') + ' · ' + plural(dep.computers, dep.tool === 'intune' ? 'PC' : 'Mac') }),
             h('div', { class: 'cell-sub', text: (dep.by ? dep.by.replace(/^user:/, '') + ' · ' : '') + fmtAgo(dep.at) })) : null,
-          (!p.platform || p.platform === 'macos') ? button(dep ? 'Manage' : 'Deploy to Jamf', function () { deployPanel(deploySlot, p, i, ctx); }, dep ? 'btn-small' : 'btn-small btn-primary', { 'data-write': true }) : h('span', { class: 'muted small', text: 'Windows: deploy in Intune' }));
+          p.platform === 'windows' || (dep && dep.tool === 'intune')
+            ? button(dep ? 'Manage' : 'Deploy to Intune', function () { winDeployPanel(deploySlot, p, i, ctx); }, dep ? 'btn-small' : 'btn-small btn-primary', { 'data-write': true })
+            : button(dep ? 'Manage' : 'Deploy to Jamf', function () { deployPanel(deploySlot, p, i, ctx); }, dep ? 'btn-small' : 'btn-small btn-primary', { 'data-write': true }));
         return h('tr', null, h('td', null, h('b', { text: (i + 1) + '. ' + r.name }), r.devices ? h('div', { class: 'cell-sub mono', text: r.devices }) : h('div', { class: 'cell-sub', text: 'Everyone not in an earlier ring' })),
           h('td', { text: r.start || '—' }), h('td', { text: r.deadline || '—' }),
           h('td', null, progressBar(Object.assign({ total: r.total, pct: r.pct }, r.counts))),
@@ -347,6 +349,102 @@
         deploySlot,
         members);
     });
+  }
+
+  // winDeployPanel: deploy one ring to Windows through an Intune
+  // Remediation (winget), assigned to an Entra group (admin only).
+  function winDeployPanel(slot, p, ringIdx, ctx) {
+    clear(slot);
+    var ring = p.rings[ringIdx];
+    var dep = ring.deployment;
+    var base = '/update-plans/' + enc(p.id) + '/rings/' + (ringIdx + 1);
+    var err = h('p', { class: 'form-error', role: 'alert' });
+    var pkgIn = h('input', { type: 'text', class: 'mono', spellcheck: 'false', placeholder: 'e.g. Google.Chrome', 'aria-label': 'winget package ID', value: dep && dep.tool === 'intune' ? dep.app_title_id : '' });
+    var pkgNote = h('p', { class: 'small muted' });
+    var grpFind = h('input', { type: 'search', placeholder: 'Type the start of the group name', 'aria-label': 'Find an Entra group' });
+    var grpSel = select([['', 'Search for a group…']], '', { 'aria-label': 'Entra group' });
+    if (dep && dep.tool === 'intune' && dep.static_group_id) {
+      clear(grpSel);
+      grpSel.append(h('option', { value: dep.static_group_id, text: dep.group_name || dep.static_group_id }));
+    }
+    var previewEl = h('div'), statusEl = h('div');
+    var confirmBox = h('input', { type: 'checkbox', id: 'wdep-ok' });
+    var deployBtn = button('Deploy', null, 'btn-primary', { 'data-write': true });
+    var preview = null, timer = null;
+    function searchGroups() {
+      var q = grpFind.value.trim();
+      get('/update-plans/deploy/entra-groups', q ? { q: q } : null).then(function (r) {
+        var keep = grpSel.value;
+        clear(grpSel);
+        var gs = items(r);
+        grpSel.append(h('option', { value: '', text: gs.length ? 'Choose a group (' + gs.length + (gs.length === 25 ? '+' : '') + ')…' : 'No group starts with that' }));
+        gs.forEach(function (g) { grpSel.append(h('option', { value: g.id, text: g.name })); });
+        if (keep && gs.some(function (g) { return g.id === keep; })) grpSel.value = keep;
+        else if (gs.length === 1) grpSel.value = gs[0].id;
+      }, function (e) { err.textContent = errMsg(e); });
+    }
+    grpFind.addEventListener('input', function () { clearTimeout(timer); timer = setTimeout(searchGroups, 300); });
+    get('/update-plans/' + enc(p.id) + '/windows-package').then(function (pk) {
+      if (!pkgIn.value && pk.winget_id) pkgIn.value = pk.winget_id;
+      pkgNote.textContent = pk.winget_id ? 'Suggested from Ordinode’s app catalog (' + pk.product + '). Check it on winget.run or with "winget search" if unsure.'
+        : 'Ordinode does not know the winget package for "' + (pk.app_match || 'this app') + '". Find it with "winget search" and type it here.';
+    }, function (e) { err.textContent = errMsg(e); });
+    function loadPreview() {
+      clear(previewEl);
+      previewEl.append(h('p', { class: 'muted', text: 'Checking which PCs in this ring need the update…' }));
+      get(base + '/deploy-windows').then(function (pv) {
+        preview = pv;
+        clear(previewEl);
+        var skipped = Object.keys(pv.skipped || {}).map(function (k) { return plural(pv.skipped[k], 'device') + ' ' + k; });
+        previewEl.append(
+          h('p', null, h('b', { text: plural(pv.computers, 'PC') }), ' in ', h('b', { text: pv.ring }), ' have the app below ' + p.target_version + '.'),
+          h('p', { class: 'card-note', text: 'The Remediation runs every hour on the PCs in the Entra group you choose. Each PC checks its own version and only updates if it is below ' + p.target_version + '; up-to-date PCs are left alone.' }),
+          skipped.length ? h('p', { class: 'small muted', text: 'Not counted: ' + skipped.join(' · ') + '.' }) : null,
+          pv.members && pv.members.length ? h('details', null, h('summary', { text: 'Show the ' + plural(pv.members.length, 'PC') }),
+            h('div', { class: 'inner-table' }, table('tbl-min-560', 'PCs to update', ['PC', 'User', 'Installed'], pv.members.slice(0, 500).map(function (m) {
+              return h('tr', null, h('td', null, h('a', { href: deviceHref(m.id), text: m.hostname || m.id })), h('td', { text: m.user || '—' }), h('td', { class: 'mono', text: m.version || '—' }));
+            }), ''))) : null);
+        deployBtn.textContent = (dep ? 'Redeploy' : 'Deploy') + ' for ' + plural(pv.computers, 'PC');
+      }, function (e) { clear(previewEl); err.textContent = errMsg(e); });
+    }
+    function loadStatus() {
+      if (!dep) return;
+      get(base + '/deploy-status').then(function (st) {
+        clear(statusEl);
+        var keys = Object.keys(st || {});
+        statusEl.append(h('p', { class: 'small' }, h('b', { text: 'Intune says: ' }), keys.length ? keys.map(function (k) { return k + ' ' + st[k]; }).join(' · ') : 'no runs yet (PCs run it within an hour of their next check-in)'));
+      }, function (e) { statusEl.append(h('p', { class: 'muted small', text: 'Intune status unavailable: ' + errMsg(e) })); });
+    }
+    deployBtn.addEventListener('click', O.busy(deployBtn, function () {
+      err.textContent = '';
+      if (!pkgIn.value.trim()) { err.textContent = 'Enter the winget package ID.'; return null; }
+      if (!grpSel.value) { err.textContent = 'Choose the Entra group.'; return null; }
+      if (!preview) { err.textContent = 'Wait for the PC count.'; return null; }
+      if (!confirmBox.checked) { err.textContent = 'Tick the confirmation box first.'; return null; }
+      var gname = grpSel.options[grpSel.selectedIndex] ? grpSel.options[grpSel.selectedIndex].text : '';
+      return api('POST', base + '/deploy-windows', { winget_id: pkgIn.value.trim(), group_id: grpSel.value, group_name: gname, confirm_computers: preview.computers }).then(function () {
+        toast('Deployed through Intune');
+        ctx.reload();
+      }, function (e) { err.textContent = errMsg(e); loadPreview(); });
+    }));
+    var stopBtn = dep && dep.state === 'deployed' ? actionButton('Stop deployment', 'btn-danger-outline', function () {
+      if (!window.confirm('Stop the Intune Remediation for "' + ring.name + '"? Its assignment is removed; PCs that already updated keep the new version.')) return null;
+      return api('POST', base + '/stop').then(function () { toast('Deployment stopped'); ctx.reload(); });
+    }) : null;
+    slot.append(h('section', { class: 'card deploy-card', 'aria-label': 'Deploy ' + ring.name + ' through Intune' },
+      h('div', { class: 'card-head' }, h('h2', { text: (dep ? 'Intune deployment · ' : 'Deploy through Intune · ') + ring.name }), button('Close', function () { clear(slot); }, 'btn-small')),
+      dep ? h('div', { class: 'notice' }, (dep.state === 'deployed' ? 'Deployed ' : 'Stopped ') + fmtAgo(dep.at) + ' · winget ' + dep.app_title_id + ' · Entra group "' + (dep.group_name || dep.static_group_id) + '"') : null,
+      statusEl,
+      h('h3', { text: '1. Package' }), field('winget package ID', pkgIn), pkgNote,
+      h('h3', { text: '2. Entra group' }), field('Find a group', grpFind), field('Group', grpSel, 'Start with a small pilot group.'),
+      h('h3', { text: '3. PCs' }), previewEl,
+      h('h3', { text: '4. Confirm' }),
+      h('label', { class: 'check', for: 'wdep-ok' }, confirmBox, ' I understand Ordinode creates an Intune Remediation that silently updates this app with winget on PCs in the group that are below the target version.'),
+      err, h('div', { class: 'form-actions' }, deployBtn, stopBtn)));
+    searchGroups();
+    loadPreview();
+    loadStatus();
+    slot.scrollIntoView({ behavior: 'smooth', block: 'start' });
   }
 
   // deployPanel: deploy one ring through Jamf App Installers (admin only).

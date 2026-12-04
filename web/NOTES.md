@@ -154,6 +154,10 @@ New calls in **app.js**:
 * `POST /update-plans/{id}/rings/{ring}/deploy` body `{app_title_id, confirm_computers}` (admin; confirm must equal the preview count)
 * `POST /update-plans/{id}/rings/{ring}/stop` (admin; disables the Jamf deployment)
 * `GET /update-plans/{id}/rings/{ring}/deploy-status` (admin; Jamf installation summary)
+* `GET /update-plans/{id}/rings/{ring}/deploy-windows` (admin; Windows PCs that would be updated)
+* `POST /update-plans/{id}/rings/{ring}/deploy-windows` body `{winget_id, group_id, group_name, confirm_computers}` (admin)
+* `GET /update-plans/{id}/windows-package` (admin; suggested winget ID)
+* `GET /update-plans/deploy/entra-groups` `?q=` (admin)
 * `GET /notifications` `?limit=100`
 * `POST /notifications` body `CreateNotificationRequest`
 * `GET /notification-actions` `?limit=100`

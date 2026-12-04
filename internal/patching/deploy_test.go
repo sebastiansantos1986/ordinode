@@ -57,7 +57,7 @@ func TestDeployRing(t *testing.T) {
 		t.Fatal(err)
 	}
 	tool := &fakeDeployTool{}
-	d := NewDeployer(env.svc, tool)
+	d := NewDeployer(env.svc, tool, nil)
 	ctx := core.WithActor(context.Background(), "user:admin")
 
 	pv, err := d.PreviewRingDeploy(ctx, p.ID, 0)
@@ -120,5 +120,75 @@ func TestDeployRing(t *testing.T) {
 	_ = env.store.UpdateUpdatePlan(context.Background(), stored)
 	if _, err := d.DeployRing(ctx, p.ID, 0, "0BF", 1); !errors.Is(err, core.ErrConflict) {
 		t.Fatalf("paused plan deployed: %v", err)
+	}
+}
+
+type fakeWinTool struct {
+	reqs    []core.WindowsDeployRequest
+	stopped []string
+}
+
+func (f *fakeWinTool) SearchGroups(context.Context, string) ([]core.DirectoryGroup, error) {
+	return []core.DirectoryGroup{{ID: "g", Name: "Pilot PCs"}}, nil
+}
+func (f *fakeWinTool) DeployRemediation(_ context.Context, r core.WindowsDeployRequest) (*core.RingDeployment, error) {
+	f.reqs = append(f.reqs, r)
+	return &core.RingDeployment{Tool: "intune", AppTitleID: r.WingetID, AppTitle: r.AppMatch, AppVersion: r.TargetVersion, DeploymentID: "rem1",
+		StaticGroupID: r.GroupID, GroupName: r.GroupName, State: core.DeploymentDeployed}, nil
+}
+func (f *fakeWinTool) StopRemediation(_ context.Context, id string) error {
+	f.stopped = append(f.stopped, id)
+	return nil
+}
+func (f *fakeWinTool) RemediationStatus(context.Context, string) (map[string]any, error) {
+	return map[string]any{"updated": 3}, nil
+}
+
+func TestDeployWindowsRing(t *testing.T) {
+	now := time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)
+	pc := func(id, ver, intuneID string) core.FleetDevice {
+		d := core.FleetDevice{ID: id, Hostname: id, Platform: "windows", LastCheckIn: &now, AppsSource: core.SourceCrowdStrike,
+			Apps: []core.SourceApp{{Name: "7-Zip", Version: ver}}, Sources: map[core.SourceKind]core.SourcePresence{}}
+		if intuneID != "" {
+			d.Sources[core.SourceIntune] = core.SourcePresence{ID: intuneID}
+		}
+		return d
+	}
+	devs := []core.FleetDevice{pc("pc-a", "24.08", "i1"), pc("pc-b", "26.03", "i2"), pc("pc-c", "23.01", "")}
+	env := newEnv(t, now, devs, nil)
+	ctx := core.WithActor(context.Background(), "user:admin")
+	p, err := env.svc.SaveUpdatePlan(ctx, core.UpdatePlan{Name: "7-Zip", App: `e/ Software f/ Name = "7-Zip"`, TargetVersion: "26.03", Rings: []core.PlanRing{{Name: "Pilot"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	win := &fakeWinTool{}
+	if NewDeployer(env.svc, nil, nil) != nil {
+		t.Fatal("no tools: no deployer")
+	}
+	d := NewDeployer(env.svc, nil, win)
+	if _, err := d.PreviewRingDeploy(ctx, p.ID, 0); !errors.Is(err, core.ErrNotImplemented) {
+		t.Fatal("Mac deploys are off without Jamf")
+	}
+	pkg, err := d.WindowsPackage(ctx, p.ID)
+	if err != nil || pkg.WingetID != "7zip.7zip" || pkg.AppMatch != "7-Zip" {
+		t.Fatalf("%v %+v", err, pkg)
+	}
+	pv, err := d.PreviewWindowsRing(ctx, p.ID, 0)
+	if err != nil || pv.Computers != 1 || pv.Tool != "intune" || pv.Skipped["not in Intune"] != 1 || pv.Skipped["already on the target version"] != 1 {
+		t.Fatalf("%v %+v", err, pv)
+	}
+	if _, err := d.DeployWindowsRing(ctx, p.ID, 0, core.WindowsRingDeploy{WingetID: "7zip.7zip", GroupID: "g", ConfirmComputers: 2}); !errors.Is(err, core.ErrConflict) {
+		t.Fatal("stale confirmation")
+	}
+	dep, err := d.DeployWindowsRing(ctx, p.ID, 0, core.WindowsRingDeploy{WingetID: "7zip.7zip", GroupID: "g", GroupName: "Pilot PCs", ConfirmComputers: 1})
+	if err != nil || dep.Computers != 1 || dep.By != "user:admin" || win.reqs[0].TargetVersion != "26.03" || win.reqs[0].AppMatch != "7-Zip" || win.reqs[0].Name != "Ordinode · 7-Zip · Pilot" {
+		t.Fatalf("%v %+v %+v", err, dep, win.reqs)
+	}
+	st, err := d.RingDeployStatus(ctx, p.ID, 0)
+	if err != nil || st["updated"] != 3 {
+		t.Fatalf("status %v %v", st, err)
+	}
+	if s, err := d.StopRing(ctx, p.ID, 0); err != nil || s.State != core.DeploymentStopped || win.stopped[0] != "rem1" {
+		t.Fatalf("stop %v %+v", err, s)
 	}
 }

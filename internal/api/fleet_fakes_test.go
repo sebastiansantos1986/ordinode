@@ -383,3 +383,16 @@ func (fakeIntuneBaselines) PolicyDevices(context.Context, string) ([]core.Policy
 func (fakeIntuneBaselines) CreateBaseline(context.Context, string, string, string) (string, int, int, bool, error) {
 	return "p1", 300, 0, true, nil
 }
+
+func (fakePlanDeploy) WindowsPackage(context.Context, string) (*core.WindowsPackage, error) {
+	return &core.WindowsPackage{WingetID: "Google.Chrome", AppMatch: "Google Chrome"}, nil
+}
+func (fakePlanDeploy) EntraGroups(context.Context, string) ([]core.DirectoryGroup, error) {
+	return nil, nil
+}
+func (fakePlanDeploy) PreviewWindowsRing(context.Context, string, int) (*core.RingDeployPreview, error) {
+	return &core.RingDeployPreview{}, nil
+}
+func (fakePlanDeploy) DeployWindowsRing(context.Context, string, int, core.WindowsRingDeploy) (*core.RingDeployment, error) {
+	return &core.RingDeployment{}, nil
+}
