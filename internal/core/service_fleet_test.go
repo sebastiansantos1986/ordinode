@@ -348,7 +348,7 @@ func TestUnmanagedDeviceRefusesMDMActions(t *testing.T) {
 	noErr(t, e.svc.Devices.Delete(ctx, "agentonly"))
 }
 
-// Issue #19 (Shield H1): a remote-locked device cannot be deleted; once
+// Issue #19 (security review H1): a remote-locked device cannot be deleted; once
 // unlocked it can, and its lock record (with the unlock code) is cleared.
 func TestDeleteRemoteLockedDevice(t *testing.T) {
 	e, fs := newFleetEnv(t)
@@ -442,7 +442,7 @@ func getLock(t *testing.T, fs *fleetFake, deviceID string) map[string]any {
 	return m
 }
 
-// Shield re-review H1(b): a lock follows its agent when the agent moves to
+// security review H1(b): a lock follows its agent when the agent moves to
 // another device record (admin link); a target with its own lock refuses.
 func TestLinkAgentMovesRemoteLock(t *testing.T) {
 	e, fs := newFleetEnv(t)
@@ -480,7 +480,7 @@ func TestLinkAgentMovesRemoteLock(t *testing.T) {
 	wantErr(t, e.svc.Devices.Delete(ctx, mdm.ID), ErrConflict)
 }
 
-// Shield re-review H1(b): the agent-only -> MDM merge (not blocked) takes the lock along.
+// security review H1(b): the agent-only -> MDM merge (not blocked) takes the lock along.
 func TestMergeMovesRemoteLock(t *testing.T) {
 	e, fs := newFleetEnv(t)
 	_, secret := e.token(PlatformWindows, 0)
@@ -513,7 +513,7 @@ func TestDeleteKeepsForgottenTombstone(t *testing.T) {
 	}
 }
 
-// Shield third pass (LOW): a merge that cannot move the agent puts the lock back.
+// security review (LOW): a merge that cannot move the agent puts the lock back.
 func TestMergeFailureMovesLockBack(t *testing.T) {
 	e, fs := newFleetEnv(t)
 	_, secret := e.token(PlatformWindows, 0)
@@ -535,7 +535,7 @@ func TestMergeFailureMovesLockBack(t *testing.T) {
 	}
 }
 
-// Shield fifth pass (L2): a merge that fails half-way moves the agents it
+// security review (L2): a merge that fails half-way moves the agents it
 // already moved back; the lock stays with them on the agent-only record.
 func TestPartialMergeMovesAgentsBack(t *testing.T) {
 	e, fs := newFleetEnv(t)

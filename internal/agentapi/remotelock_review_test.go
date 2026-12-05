@@ -1,6 +1,6 @@
 package agentapi
 
-// Security review (Shield, sprint 2) of the remote lock: the scenarios of
+// Security review (security review, sprint 2) of the remote lock: the scenarios of
 // shield_lock_test.go turned into assertions, plus the fixes M3, M4 and the
 // LOW items.
 
@@ -117,7 +117,7 @@ func TestReviewForgetLostComputer(t *testing.T) {
 	}
 }
 
-// H1 (Shield TestShieldDeleteDeviceWhileLocked): the device delete itself is
+// H1 (security review Testsecurity reviewDeleteDeviceWhileLocked): the device delete itself is
 // refused in core (core.TestDeleteRemoteLockedDevice); a cleared record
 // ("null") reads as "no lock" and a PC still applying it is released.
 func TestReviewClearedRecord(t *testing.T) {
@@ -134,7 +134,7 @@ func TestReviewClearedRecord(t *testing.T) {
 	}
 }
 
-// M3 (Shield TestShieldRevokeThenNewAgentGetsCode): another agent linked to
+// M3 (security review Testsecurity reviewRevokeThenNewAgentGetsCode): another agent linked to
 // the device (reinstall with a device-bound token) gets a NEW code; the old
 // one is never sent again.
 func TestReviewCodeRotatesForAnotherAgent(t *testing.T) {
@@ -316,7 +316,7 @@ func TestReviewInputLimitsAndVersion(t *testing.T) {
 	}
 }
 
-// Re-review H1(a) (Shield2 TestShield2ApproveLinkWhileLocked): approving a
+// Re-review H1(a) (security review2 Testsecurity review2ApproveLinkWhileLocked): approving a
 // pending link onto a locked computer would revoke its agent: refused.
 func TestReviewApproveLinkWhileLocked(t *testing.T) {
 	l, id, _ := lockedEnv(t)

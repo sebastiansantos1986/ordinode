@@ -1,6 +1,6 @@
 package agentapi
 
-// Shield, third pass: a locked PC that was offline longer than its agent
+// security review: a locked PC that was offline longer than its agent
 // certificate (90 days) must still get its lock and renew; a 401 on the
 // lock routes says why for genuine agent certificates.
 
@@ -147,7 +147,7 @@ func TestReviewPurgeForgottenLocks(t *testing.T) {
 	}
 }
 
-// Shield, fourth pass: a lost renewal response leaves the agent with its
+// security review: a lost renewal response leaves the agent with its
 // superseded certificate. It is reported as superseded (not final) and may
 // renew again while the new certificate was never used.
 func TestReviewLostRenewalResponse(t *testing.T) {
@@ -211,7 +211,7 @@ func TestReviewUsedSuccessorEndsPreviousGrace(t *testing.T) {
 	}
 }
 
-// Shield, fourth pass: renewing with an expired certificate only while the
+// security review: renewing with an expired certificate only while the
 // device's lock is engaged, and only up to a year after expiry.
 func TestReviewExpiredRenewLimits(t *testing.T) {
 	renewWith := func(l *lockEnv) (int, string) {
@@ -224,7 +224,7 @@ func TestReviewExpiredRenewLimits(t *testing.T) {
 	if code, reason := renewWith(u); code != 401 || reason != "unauthorized" {
 		t.Fatalf("expired, not locked = %d %s", code, reason)
 	}
-	// Shield4 RenewAgeLimit: 5 years expired, not locked.
+	// security review4 RenewAgeLimit: 5 years expired, not locked.
 	u.clock.Advance(5 * 365 * 24 * time.Hour)
 	if code, _ := renewWith(u); code != 401 {
 		t.Fatalf("5 years expired = %d", code)
@@ -238,7 +238,7 @@ func TestReviewExpiredRenewLimits(t *testing.T) {
 	if code, _ := status401(t, l.agent, http.MethodGet, l.server.URL+core.PathAgentLock+"?applied="+url.QueryEscape(id), nil); code != 401 {
 		t.Fatalf("lock route, expired > 1 year = %d", code)
 	}
-	// Shield4 RevokedExpiredRenew: revoked (after its unlock) and expired.
+	// security review4 RevokedExpiredRenew: revoked (after its unlock) and expired.
 	r, rid, _ := lockedEnv(t)
 	if _, err := r.svc.Unlock(adminCtx(), r.deviceID, core.RemoteUnlockRequest{Reason: "x"}); err != nil {
 		t.Fatal(err)

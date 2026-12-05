@@ -5,12 +5,12 @@ GitHub issue #19. Windows MDM has no usable remote lock (Intune's is preview-onl
 PCs with its own agent. macOS keeps using the MDM lock command; the server model is platform-aware
 but only Windows is implemented here.
 
-**Status:** server, console and agent are implemented and unit-tested, and Shield's review (sprint 2)
-is addressed (see "Security review fixes"). The agent part has **not run on real Windows yet** — use
-the VM checklist at the end before enabling it for real computers.
+**Status:** server, console and agent are implemented and unit-tested, and the security
+review is addressed (see "Security review fixes"). The agent part has **not run on real Windows yet** — use
+the pre-production VM checklist at the end before enabling it for real computers.
 
-**Defaults pending Sebastian's decision** (Max's recommendations; each is one switch, listed here so
-they are easy to change):
+**Defaults** (pending the owner's decision; each is one switch, listed here so they are easy to
+change):
 
 | Decision | Default | Where to change it |
 |---|---|---|
@@ -89,7 +89,7 @@ For a user who is offline (no network, so the console unlock never arrives) or l
 3. The Ordinode Lock task sees the break-glass sign-in, signs that session out, restores normal sign-in
    (as for a console unlock), deletes the account and remembers "unlocked via break_glass". The user then
    signs in normally. On first use Windows creates a profile, so this takes up to 1–2 minutes.
-4. When the PC is online again the agent reports it; the console shows *Unlocked through: Unlock code*,
+4. When the PC is online again the agent reports it; the console shows *Unlocked through: Unlock code at the sign-in screen*,
    the code is marked used, and audited `remote_lock.break_glass_used`.
 
 Design:
@@ -276,7 +276,7 @@ unlock (fail-open rather than locked forever). A failed lock is rolled back by t
 retried; lock again to retry.
 
 **Not implemented on purpose:** bulk / group lock (the Computers mass-action menu stays macOS-only).
-Shield must review the feature before one click can lock many PCs.
+The security review must cover it before one click can lock many PCs.
 
 ## Offline, reboot, upgrade, uninstall
 
@@ -333,7 +333,7 @@ Remove-Item $k -Recurse
 
 Then unlock in the console so it stops asking the agent to lock.
 
-## Security review fixes (Shield, sprint 2)
+## Security review fixes
 
 | Finding | Fix |
 |---|---|
@@ -357,7 +357,7 @@ Then unlock in the console so it stops asking the agent to lock.
 
 Automated (all run in CI-like sandboxes, no Windows needed):
 
-- Go: `internal/agentapi/remotelock_review_test.go` (Shield's scenarios as assertions: revoke / delete /
+- Go: `internal/agentapi/remotelock_review_test.go` (the security review's scenarios as assertions: revoke / delete /
   forget while locked, cleared record, code rotation for another agent, codes cleared, sealed codes with
   key rotation / unknown key / required key, character limits, bidi, agent version),
   `internal/core` `TestDeleteRemoteLockedDevice` and `TestSecretSealer`,
@@ -377,7 +377,7 @@ Automated (all run in CI-like sandboxes, no Windows needed):
   review (enforcer after an unlock; two concurrent applies) plus the real named mutex, a report that
   changes while being sent, and the undeletable-account retry.
 
-### Manual VM checklist (pending Sebastian's VMs)
+### Pre-production VM checklist
 
 Use a Windows 11 VM (and one Windows 10 22H2) with a snapshot, enrolled with the agent from this branch,
 a standard user account and the built-in Administrator enabled with a known password (for recovery).
@@ -458,10 +458,10 @@ Take a snapshot first.
     certificate is installed (lab build with a pause) and check the next run logs "Using the newer agent
     certificate".
 
-## Questions for Sebastian
+## Open questions for the owner
 
-The five questions below are answered provisionally by the defaults at the top of this page (Max's
-recommendations, not yet approved). Still open:
+Answered provisionally by the defaults at the top of this page; one owner decision is already in
+(no self-release of a locked PC, see "Deleting the device…"). Still open:
 
 1. OK that **API tokens cannot lock/unlock** (admin users and the bootstrap token only)? Automation such
    as offboarding scripts would need a user session or the bootstrap token.

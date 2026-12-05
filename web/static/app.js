@@ -1859,7 +1859,7 @@
   // ---------------------------------------------------------------------
   // Remote lock of Windows PCs through the Ordinode Agent (issue #19,
   // docs/remote-lock-windows.md). One computer at a time: bulk / group lock
-  // is deliberately not offered until the security review (Shield) has
+  // is deliberately not offered until the security review has
   // looked at it — do not add it to the mass actions menu before that.
 
   // Remote lock needs Ordinode Agent 2.3.0 or later (the server answers 409 otherwise).

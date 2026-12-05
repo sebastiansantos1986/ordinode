@@ -243,6 +243,9 @@ New calls in **app.js**:
 * `DELETE /agent-tokens/{id}`
 * `GET /devices` `?limit=500` (existing)
 * `GET /devices/{id}/agent` (404 = no agent)
+* `GET /agents/kept-unlock-codes` (admins only; Agent settings › Kept unlock codes, remote lock)
+* `POST /devices/{id}/remote-lock/unlock-code` and `POST /devices/{id}/remote-lock/delete-kept-code`
+  body `{"reason"}` (Kept unlock codes card; also for deleted computers)
 * `POST /devices/{id}/actions/install-agent` (no body)
 * `GET /agent-policy`, `PUT /agent-policy` body `AgentPolicy`
 * `GET /notification-settings`, `PUT /notification-settings` body `NotificationSettings`

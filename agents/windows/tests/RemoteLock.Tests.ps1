@@ -242,7 +242,7 @@ Describe 'Ordinode remote lock' {
       Test-LockExemptSession (New-TestSession 1 'Administrator' 'CONTOSO' 'S-1-5-21-4-5-6-500') | Should -Be $false
       Test-LockExemptSession (New-TestSession 1 'admin2' 'PC-LAB-1' 'S-1-5-21-1-2-3-1001') | Should -Be $false
       Test-LockExemptSession (New-TestSession 1 'x' 'PC-LAB-1' $null) | Should -Be $false
-      # The rule is one setting ($LockExemptRids), pending Sebastian's decision.
+      # The rule is one setting ($LockExemptRids), a default pending the owner's decision.
       $script:LockExemptRids = @(500, 1001)
       Test-LockExemptSession (New-TestSession 1 'admin2' 'PC-LAB-1' 'S-1-5-21-1-2-3-1001') | Should -Be $true
       $script:LockExemptRids = @()

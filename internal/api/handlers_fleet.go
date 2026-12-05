@@ -110,7 +110,7 @@ func (a *API) fleetRoutes() {
 	// Remote lock of agent-managed Windows PCs (issue #19). Writes and the
 	// unlock code are for admin users and the bootstrap token only (not
 	// viewers, not API tokens). Bulk / group lock is deliberately not
-	// offered until the security review (Shield) has looked at it.
+	// offered until the security review has looked at it.
 	a.handle(p+"devices/{id}/remote-lock", route{get: a.getRemoteLock, post: a.adminOnly(a.remoteLock)})
 	a.handle(p+"devices/{id}/remote-lock/unlock", route{post: a.adminOnly(a.remoteUnlock)})
 	a.handle(p+"devices/{id}/remote-lock/unlock-code", route{post: a.adminOnly(a.remoteLockCode)})

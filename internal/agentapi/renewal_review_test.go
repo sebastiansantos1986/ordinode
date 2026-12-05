@@ -1,6 +1,6 @@
 package agentapi
 
-// Shield, fifth pass: renewals are serialized; the previous-certificate path
+// security review: renewals are serialized; the previous-certificate path
 // follows the expired-certificate rule and a 7-day window; links move the
 // lock back on failure; renewal state and tombstone index are cleaned up.
 
@@ -103,7 +103,7 @@ func TestReviewConcurrentPreviousRenewals(t *testing.T) {
 }
 
 // L1: the previous-certificate path follows the expired-certificate rule
-// (Shield5 TestShield5ExpiredPreviousUnlocked) and the 7-day window.
+// (security review5 Testsecurity review5ExpiredPreviousUnlocked) and the 7-day window.
 func TestReviewPreviousCertLimits(t *testing.T) {
 	// Unlocked device, previous certificate expired: refused.
 	l := newLockEnv(t, core.PlatformWindows)
@@ -134,7 +134,7 @@ func TestReviewPreviousCertLimits(t *testing.T) {
 	_ = id
 }
 
-// Shield5 TestShield5SuccessorRevoked: a renewal with the previous
+// security review5 Testsecurity review5SuccessorRevoked: a renewal with the previous
 // certificate revokes the never-used successor; once the newest is used the
 // previous is done.
 func TestReviewSuccessorRevoked(t *testing.T) {

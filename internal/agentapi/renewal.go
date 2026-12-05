@@ -9,7 +9,7 @@ import (
 	"github.com/sebastiansantos1986/ordinode/internal/core"
 )
 
-// Recovery from a lost renewal response (Shield, fourth pass). Renew
+// Recovery from a lost renewal response (security review). Renew
 // replaces the agent's certificate and revokes the old one; if the agent
 // never receives the response it is left with a revoked certificate and
 // would have to be re-enrolled with a token. So the previous certificate

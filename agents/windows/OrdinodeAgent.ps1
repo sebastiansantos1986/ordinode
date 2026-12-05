@@ -690,7 +690,7 @@ $RenewMutexName = 'Global\OrdinodeRenew'
 $RenewMutexTimeout = [TimeSpan]::FromMinutes(2)
 # SIDs of break-glass accounts that could not be deleted yet (retried at every check).
 $AgentRegistryPath = 'HKLM:\SOFTWARE\Ordinode'
-# DEFAULT (pending Sebastian's decision, docs/remote-lock-windows.md): sessions of these RIDs of THIS
+# DEFAULT (pending the owner's decision, docs/remote-lock-windows.md): sessions of these RIDs of THIS
 # computer's local accounts are never signed out. 500 = the built-in Administrator (LAPS).
 $LockExemptRids = @(500)
 # The break-glass account may only sign in at the console: network, Remote Desktop, batch and service
