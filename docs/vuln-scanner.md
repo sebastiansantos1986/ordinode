@@ -124,6 +124,57 @@ DisplayVersion 3.12.1150.0 -> 3.12.1) and Java ("Java 8 Update 471" ->
 * The workspace that builds Ordinode cannot reach NVD: the NVD parser is
   tested with recorded responses (internal/intel tests), never live.
 
-## Status
+## Accuracy against CrowdStrike
 
-See "What's left" at the end; this section is updated with each commit.
+`GET /api/v1/posture/vulnerabilities` returns `comparison`
+(`core.ScannerComparison`, shown as a collapsed card at the end of the
+Vulnerabilities page) when CrowdStrike Spotlight data exists. On every
+device with a CrowdStrike sensor and an app inventory it counts device +
+CVE findings: found by both, only by Ordinode (possible false positives,
+or CrowdStrike not re-checked yet), only by CrowdStrike for products
+Ordinode scans (possible false negatives), and CrowdStrike findings for
+products Ordinode does not scan (coverage gap, not a miss); per product,
+most disagreement first. This is the live false-positive / negative
+report of issue #13: read it on the production fleet before turning
+CrowdStrike off for a customer.
+
+## Status (sprint 2)
+
+Done:
+
+* Inventory normalization: `internal/vulnscan` (curated table, bundle ID
+  / uninstall key / name + publisher, product keys, version rules, version
+  comparison and ranges), 45 recorded inventory entries in tests.
+* NVD matching through `internal/intel` for every product of the table
+  with CPEs; ranges kept per CPE (fixes products with several CPEs losing
+  CVEs); "running on" macOS / Windows configurations honoured; recorded
+  NVD fixture (`internal/intel/testdata/nvd-secure-client.json`).
+* OS findings: macOS from SOFA, Windows 10/11 from MSRC with the KB
+  (existing feeds, now labelled as Ordinode findings).
+* Source `ordinode` + `feed` on findings; merged with CrowdStrike per
+  device + CVE; same risk score; Vulnerabilities page, Fix first, device
+  page and Explore (`Vulnerability.Source`, `.Feed`, `.App`) show it.
+* Comparison with CrowdStrike (above).
+
+## What's left
+
+1. **Java and Office.** Identified, not matched. Java needs NVD's
+   `update` CPE field (`jre:1.8.0:update_471`) parsed into a comparable
+   version; Office needs the MSRC "Microsoft 365 Apps" / Office products
+   mapped from channel build (16.0.19328.20190) to KBs/fixed builds.
+2. **Safari.** Fixed with macOS or by its own updates (SOFA lists Safari
+   releases and their CVEs); not mapped yet.
+3. **More products.** The table covers ~30 apps; extend it from the
+   fleet's most common unmatched apps (Explore: apps without findings) and
+   the comparison card's "not covered" products. Each new product needs
+   its CPE checked on nvd.nist.gov and test entries.
+4. **Linux / other OSes.** Not in scope (no agent).
+5. **Firefox ESR on macOS** is matched as Firefox (same bundle ID); read
+   `CFBundleShortVersionString` + `Firefox ESR` channel from the agent to
+   tell them apart.
+6. **Accuracy run on the live fleet.** The comparison card is ready; the
+   numbers need a review with CrowdStrike data from production (QA: Echo),
+   and agent tests for the inventory fields it relies on (Pilot).
+7. **NVD API key.** Without `MDM_NVD_API_KEY` the first full download of
+   ~35 CPEs takes several minutes (NVD's public rate limit); set it on the
+   live server.
