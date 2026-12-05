@@ -740,6 +740,10 @@ td.right .btn-link + .btn-link { margin-left: 14px; }
 .pv-body.pre { white-space: pre-wrap; }
 .pv-body a { color: #2563EB; }
 .pv-body code { background: #ECEEF3; color: #11151F; }
+/* The popup is always light (like macOS / Windows), so its headings must not
+   take the console's theme colour (--text is near-white in the dark theme). */
+.pv-body .md-h { color: #11151F; font-size: 12.5px; font-weight: 700; margin-top: 4px; }
+.pv-body strong { color: #11151F; }
 .pv-popup .popup-mock-icon { width: 34px; height: 34px; flex: none; }
 .pv-popup .popup-mock-icon.glyph { background: #ECEEF3; font-size: 20px; border-radius: 8px; }
 .pv-popup.pv-toast .popup-mock-icon { width: 26px; height: 26px; }

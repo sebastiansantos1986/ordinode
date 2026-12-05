@@ -622,7 +622,7 @@
   // Icons & branding: organization name and logo, icon library.
   function brandingCard(icons, appearance) {
     var errEl = h('p', { class: 'form-error', role: 'alert' });
-    var org = h('input', { type: 'text', maxlength: '200', value: appearance.organization || '', placeholder: 'e.g. Sebastian IT Consulting' });
+    var org = h('input', { type: 'text', maxlength: '200', value: appearance.organization || '', placeholder: 'e.g. Acme Corp' });
     var logo = select(iconChoices(icons, false), appearance.logo || '-', { 'aria-label': 'Organization logo' });
     var accent = h('input', { type: 'text', maxlength: '7', value: appearance.accent_color || '#2563EB', placeholder: '#2563EB', class: 'mono' });
     var saveBrand = actionButton('Save branding', 'btn-primary', function () {

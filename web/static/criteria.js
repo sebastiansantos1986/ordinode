@@ -133,7 +133,7 @@
     // Computer
     { id: 'name', label: 'Computer name', cat: 'Computer', value: { kind: 'text', placeholder: 'e.g. LT-0' }, ops: eqOps('Hostname', ['is', 'is_not', 'contains', 'not_contains', 'starts_with']) },
     { id: 'serial', label: 'Serial number', cat: 'Computer', value: { kind: 'text', placeholder: 'e.g. C02' }, ops: eqOps('SerialNumber', ['is', 'is_not', 'contains', 'starts_with']) },
-    { id: 'user', label: 'User (name or email)', cat: 'Computer', value: { kind: 'text', placeholder: 'e.g. sebastian' }, ops: [
+    { id: 'user', label: 'User (name or email)', cat: 'Computer', value: { kind: 'text', placeholder: 'e.g. alex' }, ops: [
       { id: 'contains', label: 'contains', build: function (v) { return OR([F('User', 'contains', v), F('Email', 'contains', v)]); } },
       { id: 'is', label: 'is', build: function (v) { return OR([F('User', '=', v), F('Email', '=', v)]); } },
       { id: 'not_contains', label: 'does not contain', build: function (v) { return AND([F('User', 'not_contains', v), F('Email', 'not_contains', v)]); } }] },
@@ -807,6 +807,10 @@
   window.OrdinodeCriteria = Object.freeze({
     builder: criteriaBuilder, appPicker: appPicker, toQuery: toQuery, fromClauses: fromClauses, rowsText: rowsText,
     describe: describe, describeInto: describeInto, describeApp: describeApp, appClause: appClause, whenReady: whenReady, GROUP_BY: GROUP_BY,
+    // invalidate drops the cached criteria choices (apps, device rules) and
+    // parsed queries: call it after saving device rules so a new rule is
+    // offered at once instead of after the 60-second cache.
+    invalidate: function () { metaP = null; metaAt = 0; parseCache = {}; },
     // criteria lists the criteria (id, label, category) for tests and docs.
     criteria: function () { return CRITERIA.map(function (c) { return { id: c.id, label: c.label, cat: c.cat, ops: c.ops.map(function (o) { return { id: o.id, label: o.label, none: !!o.none }; }), value: c.value, value2: c.value2 || null }; }); }
   });
