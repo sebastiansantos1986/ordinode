@@ -13,7 +13,7 @@ func simpleFleet(now time.Time) []core.FleetDevice {
 	yes, no := true, false
 	return []core.FleetDevice{
 		{ID: "1", Hostname: "LT-001", SerialNumber: "SN1", Platform: "windows", OS: core.SourceOS{Name: "Windows 11 Enterprise", Version: "10.0.26100.7711"},
-			User: core.SourceUser{Name: "Ana Diaz", Email: "ana@corp.com"}, LastCheckIn: ago(time.Hour), Encrypted: &yes,
+			User: core.SourceUser{Name: "Ana Diaz", Email: "ana@corp.com"}, UserGroups: []string{"Finance", "All staff"}, LastCheckIn: ago(time.Hour), Encrypted: &yes,
 			Apps:    []core.SourceApp{{Name: "Okta Verify", Version: "9.70.1"}, {Name: "Forcepoint™ Endpoint", Version: "30.9.208"}},
 			Sources: map[core.SourceKind]core.SourcePresence{core.SourceIntune: {OSVersion: "10.0.26100.7711", LastCheckIn: ago(20 * 24 * time.Hour)}, core.SourceCrowdStrike: {OSVersion: "10.0.26100.7711", LastCheckIn: ago(time.Hour)}}},
 		{ID: "2", Hostname: "LT-002", SerialNumber: "SN2", Platform: "windows", OS: core.SourceOS{Name: "Windows 11 Enterprise", Version: "10.0.26100.7000"},
@@ -48,6 +48,8 @@ func TestOrdinodeSearch(t *testing.T) {
 		"name:LT*":                              "1,2",
 		"NOT os:windows":                        "3",
 		"e/ Device f/ Platform = macos":         "3",
+		`group:"Finance"`:                       "1",
+		`!group:finance os:windows`:             "2",
 	}
 	for q, want := range cases {
 		pq, err := Parse(q)

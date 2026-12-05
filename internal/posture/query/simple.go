@@ -379,6 +379,10 @@ func (f simpleFilter) render() string {
 		if f.negated {
 			prefix = "not r/"
 		}
+		if f.rel == EntityGroup {
+			// Groups belong to the device's user (Device > User > Group).
+			return prefix + " ( e/ " + EntityUser + " r/ ( e/ " + EntityGroup + " " + inner + " ) )"
+		}
 		return prefix + " ( e/ " + f.rel + " " + inner + " )"
 	case f.field.Name == "_any":
 		parts := []string{f.cond("f/ Hostname"), f.cond("f/ User"), f.cond("f/ Email"), f.cond("f/ SerialNumber")}
