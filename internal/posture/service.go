@@ -526,7 +526,7 @@ func (s *Service) history(ctx context.Context) []core.PostureHistoryPoint {
 
 // Overview implements core.PostureService.
 func (s *Service) Overview(ctx context.Context) (*core.PostureOverview, error) {
-	snap, err := s.Snapshot(ctx, false)
+	snap, err := s.readSnapshot(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -668,7 +668,7 @@ func NeutralizeCSVCell(s string) string {
 
 // ExportCSV implements core.PostureService.
 func (s *Service) ExportCSV(ctx context.Context, w io.Writer) error {
-	snap, err := s.Snapshot(ctx, false)
+	snap, err := s.readSnapshot(ctx)
 	if err != nil {
 		return err
 	}
@@ -733,7 +733,7 @@ func (s *Service) sourceStatus(ctx context.Context, kind core.SourceKind) *core.
 
 // Vulnerabilities implements core.PostureService.
 func (s *Service) Vulnerabilities(ctx context.Context) (*core.VulnerabilityReport, error) {
-	snap, err := s.Snapshot(ctx, false)
+	snap, err := s.readSnapshot(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -948,7 +948,7 @@ func (s *Service) appNames(snap *core.PostureSnapshot) map[string][]core.AppName
 
 // Config implements core.PostureService.
 func (s *Service) Config(ctx context.Context) (*core.FleetConfigSummary, error) {
-	snap, err := s.Snapshot(ctx, false)
+	snap, err := s.readSnapshot(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -1184,7 +1184,7 @@ func (s *Service) DashboardData(ctx context.Context, id string) (*core.Dashboard
 	if dash == nil {
 		return nil, fmt.Errorf("%w: dashboard %q", core.ErrNotFound, id)
 	}
-	snap, err := s.Snapshot(ctx, false)
+	snap, err := s.readSnapshot(ctx)
 	if err != nil {
 		return nil, err
 	}
