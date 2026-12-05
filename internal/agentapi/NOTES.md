@@ -13,6 +13,7 @@
 | `deploy.go` | `AgentDeployer`, `EnrollmentHook`, install tickets |
 | `sanitize.go` | `SanitizeHeartbeat`, `SanitizeInventory`, `ClampPolicy`, `SanitizeNotificationSettings` |
 | `handler.go` | `/agent/v1/*` HTTP handler, body decoding, enroll rate limits |
+| `remotelock.go` | `core.RemoteLockService`: remote lock of Windows PCs through the agent (issue #19) |
 
 Tests use in-test fakes (`fakes_test.go`: a partial `core.FullStore`, an
 audit recorder and a `CommandService` that builds payloads with
@@ -130,3 +131,23 @@ certificates.
   a client certificate (as before).
 - `ServiceConfig.ServerURL` must be the external https base URL, or Deploy
   answers ErrInvalid.
+
+## Remote lock (issue #19, docs/remote-lock-windows.md)
+
+- State: one settings document per device, `agent.remote_lock.<device id>`
+  (`storedLock`: the public `core.RemoteLock` + the unlock code + whether it
+  was used). No migration; history capped at `core.MaxRemoteLockHistory`.
+- The unlock code (16 chars, ~79 bits, `XXXX-XXXX-XXXX-XXXX`) is generated
+  here with crypto/rand and stored in that document in clear text so admins
+  can read it to a user (database access = code access; it only unlocks one
+  computer once). It leaves the server only through `RevealUnlockCode`
+  (admin, audited `remote_lock.code_revealed`) and in `GET /agent/v1/lock`
+  while the agent has not applied the lock yet (`?applied=` differs).
+- Agent protocol is desired-state: `Instruction(applied)` answers lock /
+  unlock / none; the agent converges and reports with `Report`. A lock the
+  computer applies but the server no longer tracks (device record deleted,
+  lock replaced) is answered with "unlock <that id>" (fail-open). A failed
+  lock is terminal (the agent rolled it back); a new request makes a new lock.
+- Audit actions: `remote_lock.lock`, `remote_lock.unlock` (reason in details,
+  `repeated=true` for idempotent repeats), `remote_lock.code_revealed`,
+  `remote_lock.reported`, `remote_lock.break_glass_used`.

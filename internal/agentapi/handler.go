@@ -26,7 +26,10 @@ import (
 type HandlerConfig struct {
 	Agents        core.AgentService        // required
 	Notifications core.NotificationService // nil -> notification paths answer 501
-	CA            pki.CA                   // required (Verify + template check)
+	// Locks serves the remote lock paths (nil -> 501; agents skip the lock
+	// check then).
+	Locks core.RemoteLockService
+	CA    pki.CA // required (Verify + template check)
 	// ClientCerts extracts the client certificate (TLS or trusted-proxy
 	// header mode), the same Extractor the MDM endpoints use.
 	ClientCerts identity.Extractor
@@ -154,6 +157,8 @@ var (
 	routeNotifications = route{http.MethodGet, (*Handler).notifications}
 	routeAck           = route{http.MethodPost, (*Handler).ack}
 	routeAction        = route{http.MethodPost, (*Handler).action}
+	routeLock          = route{http.MethodGet, (*Handler).lockInstruction}
+	routeLockResult    = route{http.MethodPost, (*Handler).lockResult}
 )
 
 // matchRoute maps an authenticated path to its route (and notification ID).
@@ -171,6 +176,15 @@ func matchRoute(path string) (route, string, bool) {
 		return routeCompliance, "", true
 	case core.PathAgentNotifications:
 		return routeNotifications, "", true
+	case core.PathAgentLock:
+		return routeLock, "", true
+	}
+	if rest, ok := strings.CutPrefix(path, core.PathAgentLock+"/"); ok {
+		id, verb, ok := strings.Cut(rest, "/")
+		if !ok || verb != "result" || id == "" || len(id) > 128 {
+			return route{}, "", false
+		}
+		return routeLockResult, id, true
 	}
 	rest, ok := strings.CutPrefix(path, core.PathAgentNotifications+"/")
 	if !ok {
@@ -397,6 +411,37 @@ func (h *Handler) action(w http.ResponseWriter, r *http.Request, a *core.Agent, 
 		status = http.StatusOK
 	}
 	writeJSON(w, status, act)
+}
+
+// lockInstruction answers GET PathAgentLock?applied=<lock id>.
+func (h *Handler) lockInstruction(w http.ResponseWriter, r *http.Request, a *core.Agent, _ string) {
+	if h.cfg.Locks == nil {
+		writeError(w, http.StatusNotImplemented, "not_implemented", "not implemented")
+		return
+	}
+	in, err := h.cfg.Locks.Instruction(r.Context(), a.ID, r.URL.Query().Get("applied"))
+	if err != nil {
+		h.fail(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, in)
+}
+
+// lockResult records POST PathAgentLock/{id}/result.
+func (h *Handler) lockResult(w http.ResponseWriter, r *http.Request, a *core.Agent, id string) {
+	if h.cfg.Locks == nil {
+		writeError(w, http.StatusNotImplemented, "not_implemented", "not implemented")
+		return
+	}
+	var rep core.AgentLockReport
+	if !decodeBody(w, r, &rep) {
+		return
+	}
+	if _, err := h.cfg.Locks.Report(r.Context(), a.ID, id, rep); err != nil {
+		h.fail(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }
 
 // fail maps service errors (docs/merge-patchops.md §5.2). Messages of 401

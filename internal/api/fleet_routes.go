@@ -127,6 +127,15 @@ var FleetRoutes = []FleetRoute{
 	{"PUT", "agent-deployment", "AgentDeploy", "AgentDeploymentSettings", "AgentDeploymentSettings", false},
 	{"POST", "devices/{id}/actions/install-agent", "AgentDeploy", "", `201 {"items":[Command]}`, false},
 
+	// Remote lock of agent-managed Windows PCs (issue #19,
+	// docs/remote-lock-windows.md). POSTs: admin users and the bootstrap
+	// token only (adminOnly: not API tokens). No bulk / group lock yet:
+	// it needs the security review first.
+	{"GET", "devices/{id}/remote-lock", "RemoteLocks", "", "RemoteLock (status \"none\" when never locked; never the code)", false},
+	{"POST", "devices/{id}/remote-lock", "RemoteLocks", "RemoteLockRequest {message, reason, confirm_name}", "201 RemoteLock (200 when already locked or locking)", false},
+	{"POST", "devices/{id}/remote-lock/unlock", "RemoteLocks", "RemoteUnlockRequest {reason}", "200 RemoteLock (409 when not locked)", false},
+	{"POST", "devices/{id}/remote-lock/unlock-code", "RemoteLocks", "", "200 RemoteLockCode (audited remote_lock.code_revealed; 409 when no usable code)", false},
+
 	// Agent link review (serial-spoofing protection, internal/agentapi/links.go).
 	// Served by api.Config.AgentLinks (internal/server adapts agentapi's
 	// LinkApprover); 501 without it. Approval and rejection are audited by

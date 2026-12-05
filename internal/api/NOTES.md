@@ -213,3 +213,15 @@ Required by the changes above:
     (agentapi `RejectLink`: certificate revoked, agent deleted, placeholder
     device removed; audited `agent.link_rejected` and `agent.deleted`); 404
     when the agent has no pending link.
+
+## Remote lock (issue #19)
+
+* `GET/POST devices/{id}/remote-lock`, `POST .../remote-lock/unlock`,
+  `POST .../remote-lock/unlock-code` are served by `Services.RemoteLocks`
+  (501 without it) and listed in `FleetRoutes`. The POSTs use `adminOnly`:
+  admin console users and the bootstrap token only — viewers AND API tokens
+  get 403 (a leaked automation token must not be able to lock the fleet or
+  read unlock codes). GET is readable by viewers and never contains the code.
+* The code is revealed with POST (CSRF-checked, `Cache-Control: no-store`).
+* Windows MDM `actions/lock` still answers 400 by design; the console uses
+  the agent routes for Windows. No bulk / group lock yet (security review).

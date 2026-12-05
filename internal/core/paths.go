@@ -46,6 +46,8 @@ const (
 	PathAgentNotifications      = "/agent/v1/notifications"              // GET -> 200 {"items":[AgentNotification]}
 	PathAgentNotificationAck    = "/agent/v1/notifications/{id}/ack"     // POST -> 204
 	PathAgentNotificationAction = "/agent/v1/notifications/{id}/actions" // POST NotificationActionInput -> 201 (200 duplicate) NotificationAction
+	PathAgentLock               = "/agent/v1/lock"                       // GET ?applied=<lock id> -> 200 AgentLockInstruction (remote lock, Windows)
+	PathAgentLockResult         = "/agent/v1/lock/{id}/result"           // POST AgentLockReport -> 204
 )
 
 // JoinURL joins the external base URL (e.g. "https://mdm.example.com" or

@@ -1,0 +1,185 @@
+package core
+
+import (
+	"context"
+	"time"
+)
+
+// Remote lock of agent-managed computers (GitHub issue #19).
+//
+// Windows MDM has no supported remote lock (Intune's is preview-only and
+// the OMA-DM path answers 400 by design, see internal/windows/omadm/NOTES.md),
+// so Ordinode locks Windows PCs through the Ordinode Agent: the agent signs
+// every interactive session out, blocks interactive sign-in while locked and
+// shows the admin's message on the sign-in screen. The model is
+// platform-aware; only PlatformWindows is implemented (macOS uses the MDM
+// DeviceLock command). See docs/remote-lock-windows.md.
+//
+// There is one lock record per device. A new lock request (after an unlock
+// or a failure) replaces it with a new ID; the record keeps the history of
+// the current lock. Every request and every agent report is audited.
+
+// RemoteLockAction is what the console last asked for.
+type RemoteLockAction string
+
+const (
+	RemoteLockActionLock   RemoteLockAction = "lock"
+	RemoteLockActionUnlock RemoteLockAction = "unlock"
+)
+
+// RemoteLockStatus is where the last request stands.
+type RemoteLockStatus string
+
+const (
+	// RemoteLockNone: the device was never locked (GET only).
+	RemoteLockNone RemoteLockStatus = "none"
+	// RemoteLockSent: the request waits for the agent (its next check,
+	// about every 2 minutes; DeliveredAt is set once the agent fetched it).
+	RemoteLockSent     RemoteLockStatus = "sent"
+	RemoteLockLocked   RemoteLockStatus = "locked"
+	RemoteLockUnlocked RemoteLockStatus = "unlocked"
+	// RemoteLockFailed: the agent could not apply the request (Error).
+	// A failed lock was rolled back by the agent; lock again to retry.
+	RemoteLockFailed RemoteLockStatus = "failed"
+)
+
+// How a computer was unlocked (RemoteLock.UnlockedVia).
+const (
+	RemoteUnlockViaConsole    = "console"     // Unlock from the console
+	RemoteUnlockViaBreakGlass = "break_glass" // one-time unlock code at the sign-in screen
+	RemoteUnlockViaLocal      = "local"       // on the computer (agent reinstall or uninstall)
+)
+
+// Break-glass state reported by the agent (RemoteLock.BreakGlass).
+const (
+	BreakGlassReady       = "ready"       // the unlock code works at the sign-in screen
+	BreakGlassUnavailable = "unavailable" // the agent could not set it up (see Error)
+	BreakGlassUsed        = "used"
+)
+
+// RemoteLockAccount is the local account whose password is the one-time
+// unlock code (break-glass, see docs/remote-lock-windows.md). Signing in as
+// .\OrdinodeUnlock with the code unlocks the computer offline.
+const RemoteLockAccount = "OrdinodeUnlock"
+
+// Limits of a lock request.
+const (
+	MaxRemoteLockMessage = 500
+	MaxRemoteLockReason  = 500
+	MaxRemoteLockHistory = 50
+)
+
+// DefaultRemoteLockMessage is shown on the sign-in screen when the admin
+// leaves the message empty.
+const DefaultRemoteLockMessage = "This computer has been locked by your IT department. Please contact IT support."
+
+// RemoteLock is the lock state of one device. The unlock code is never part
+// of it (RemoteLockService.RevealUnlockCode).
+type RemoteLock struct {
+	ID       string           `json:"id"`
+	DeviceID string           `json:"device_id"`
+	Platform Platform         `json:"platform"`
+	Action   RemoteLockAction `json:"action"`
+	Status   RemoteLockStatus `json:"status"`
+	// Message is shown on the sign-in screen while locked.
+	Message     string     `json:"message"`
+	LockedBy    string     `json:"locked_by"` // actor of the lock request
+	LockReason  string     `json:"lock_reason"`
+	RequestedAt time.Time  `json:"requested_at"`
+	DeliveredAt *time.Time `json:"delivered_at,omitempty"` // the agent fetched the current request
+	LockedAt    *time.Time `json:"locked_at,omitempty"`    // the agent reported "locked"
+
+	UnlockRequestedBy string     `json:"unlock_requested_by,omitempty"`
+	UnlockReason      string     `json:"unlock_reason,omitempty"`
+	UnlockRequestedAt *time.Time `json:"unlock_requested_at,omitempty"`
+	UnlockedAt        *time.Time `json:"unlocked_at,omitempty"`
+	UnlockedVia       string     `json:"unlocked_via,omitempty"`
+
+	// BreakGlass: "" until the agent reports, then ready / unavailable / used.
+	BreakGlass string `json:"break_glass,omitempty"`
+	// CodeAvailable: an unlock code exists for this lock and was not used.
+	CodeAvailable bool      `json:"code_available"`
+	Error         string    `json:"error,omitempty"`
+	UpdatedAt     time.Time `json:"updated_at"`
+	// History of this lock, oldest first (at most MaxRemoteLockHistory).
+	History []RemoteLockEvent `json:"history,omitempty"`
+}
+
+// RemoteLockEvent is one step of a lock's history.
+type RemoteLockEvent struct {
+	At     time.Time `json:"at"`
+	Event  string    `json:"event"` // lock_requested, unlock_requested, delivered, locked, unlocked, failed, code_revealed, ...
+	Actor  string    `json:"actor,omitempty"`
+	Detail string    `json:"detail,omitempty"`
+}
+
+// RemoteLockRequest is the body of POST /devices/{id}/remote-lock.
+type RemoteLockRequest struct {
+	// Message is shown on the sign-in screen ("" -> DefaultRemoteLockMessage).
+	Message string `json:"message"`
+	// Reason is required and goes to the audit log.
+	Reason string `json:"reason"`
+	// ConfirmName must equal the computer's name (case-insensitive): the
+	// console makes the admin type it.
+	ConfirmName string `json:"confirm_name"`
+}
+
+// RemoteUnlockRequest is the body of POST /devices/{id}/remote-lock/unlock.
+type RemoteUnlockRequest struct {
+	Reason string `json:"reason"` // required
+}
+
+// RemoteLockCode is the break-glass unlock code of the current lock.
+type RemoteLockCode struct {
+	LockID  string `json:"lock_id"`
+	Code    string `json:"code"`
+	Account string `json:"account"` // sign in as .\<Account> with Code as the password
+}
+
+// AgentLockInstruction is GET PathAgentLock: what the agent must do.
+type AgentLockInstruction struct {
+	Action  string `json:"action"` // "lock", "unlock" or "none"
+	ID      string `json:"id,omitempty"`
+	Message string `json:"message,omitempty"`
+	// UnlockCode is sent only with "lock" when the agent has not applied
+	// this lock yet (?applied= differs): it becomes the password of the
+	// one-time RemoteLockAccount. Never logged.
+	UnlockCode string `json:"unlock_code,omitempty"`
+}
+
+// AgentLockReport is POST PathAgentLock/{id}/result.
+type AgentLockReport struct {
+	Status      RemoteLockStatus `json:"status"`                 // locked, unlocked or failed
+	UnlockedVia string           `json:"unlocked_via,omitempty"` // with unlocked
+	BreakGlass  string           `json:"break_glass,omitempty"`  // with locked: ready or unavailable
+	Error       string           `json:"error,omitempty"`
+	// At is when it happened on the computer (a break-glass unlock may be
+	// reported long after it happened offline). Clamped by the server.
+	At *time.Time `json:"at,omitempty"`
+}
+
+// RemoteLockService locks agent-managed computers. Admin side: RemoteLock,
+// Lock, Unlock, RevealUnlockCode. Agent side: Instruction, Report.
+type RemoteLockService interface {
+	// RemoteLock returns the device's lock (Status RemoteLockNone when it
+	// was never locked). ErrNotFound for an unknown device.
+	RemoteLock(ctx context.Context, deviceID string) (*RemoteLock, error)
+	// Lock requests a lock. created=false when the device is already
+	// locked or being locked (idempotent: the existing lock is returned).
+	// ErrInvalid: not a Windows computer, missing reason, wrong
+	// confirmation name. ErrConflict: no active agent.
+	Lock(ctx context.Context, deviceID string, req RemoteLockRequest) (lock *RemoteLock, created bool, err error)
+	// Unlock requests an unlock (idempotent). ErrConflict when the device
+	// is not locked.
+	Unlock(ctx context.Context, deviceID string, req RemoteUnlockRequest) (*RemoteLock, error)
+	// RevealUnlockCode returns the break-glass code (audited).
+	// ErrConflict when there is no usable code.
+	RevealUnlockCode(ctx context.Context, deviceID string) (*RemoteLockCode, error)
+
+	// Instruction tells an agent what to do; applied is the lock ID the
+	// agent has applied ("" for none).
+	Instruction(ctx context.Context, agentID, applied string) (*AgentLockInstruction, error)
+	// Report records the agent's result for lockID. Returns nil (no error)
+	// for a report about a lock the server no longer tracks.
+	Report(ctx context.Context, agentID, lockID string, r AgentLockReport) (*RemoteLock, error)
+}

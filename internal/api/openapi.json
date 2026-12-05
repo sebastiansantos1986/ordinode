@@ -7189,6 +7189,222 @@
           }
         }
       }
+    },
+    "/devices/{id}/remote-lock": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/id"
+        }
+      ],
+      "get": {
+        "operationId": "getRemoteLock",
+        "summary": "Remote lock state of a computer (Windows, through the Ordinode Agent)",
+        "tags": [
+          "agents"
+        ],
+        "description": "Backed by core.Services.RemoteLocks (501 when not configured). Status \"none\" when the computer was never locked. Never contains the unlock code. See docs/remote-lock-windows.md.",
+        "responses": {
+          "200": {
+            "description": "Lock state",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteLock"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "501": {
+            "$ref": "#/components/responses/NotImplemented"
+          }
+        }
+      },
+      "post": {
+        "operationId": "remoteLock",
+        "summary": "Lock a Windows computer through the Ordinode Agent",
+        "tags": [
+          "agents"
+        ],
+        "description": "Admin users and the bootstrap token only (viewers and API tokens: 403). The agent signs every session out and blocks interactive sign-in at its next check (about 2 minutes). reason is required (audit log); confirm_name must equal the computer name. 400 for a non-Windows computer, 409 without an active agent. Idempotent: 200 with the existing lock when the computer is already locked or being locked. Audited remote_lock.lock.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RemoteLockRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Lock requested",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteLock"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "Already locked or being locked",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteLock"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "501": {
+            "$ref": "#/components/responses/NotImplemented"
+          }
+        }
+      }
+    },
+    "/devices/{id}/remote-lock/unlock": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/id"
+        }
+      ],
+      "post": {
+        "operationId": "remoteUnlock",
+        "summary": "Unlock a computer locked through the Ordinode Agent",
+        "tags": [
+          "agents"
+        ],
+        "description": "Admin users and the bootstrap token only. reason is required. Idempotent. 409 when the computer is not locked. Audited remote_lock.unlock.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RemoteUnlockRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Unlock requested",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteLock"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "501": {
+            "$ref": "#/components/responses/NotImplemented"
+          }
+        }
+      }
+    },
+    "/devices/{id}/remote-lock/unlock-code": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/id"
+        }
+      ],
+      "post": {
+        "operationId": "revealRemoteLockCode",
+        "summary": "Reveal the one-time break-glass unlock code",
+        "tags": [
+          "agents"
+        ],
+        "description": "Admin users and the bootstrap token only. The user signs in as .\\\\OrdinodeUnlock with this code as the password at the locked computer's sign-in screen (works offline, single use). 409 when there is no usable code. Audited remote_lock.code_revealed.",
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The code",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteLockCode"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "501": {
+            "$ref": "#/components/responses/NotImplemented"
+          }
+        }
+      }
     }
   },
   "components": {
@@ -8569,6 +8785,65 @@
           "created_at": {
             "type": "string",
             "format": "date-time"
+          }
+        }
+      },
+      "RemoteLock": {
+        "type": "object",
+        "description": "core.RemoteLock: id, device_id, platform, action (lock|unlock), status (none|sent|locked|unlocked|failed), message, locked_by, lock_reason, requested_at, delivered_at, locked_at, unlock_requested_by, unlock_reason, unlock_requested_at, unlocked_at, unlocked_via (console|break_glass|local), break_glass (ready|unavailable|used), code_available, error, updated_at, history[{at, event, actor, detail}]"
+      },
+      "RemoteLockRequest": {
+        "type": "object",
+        "required": [
+          "reason",
+          "confirm_name"
+        ],
+        "properties": {
+          "message": {
+            "type": "string",
+            "maxLength": 500,
+            "description": "Shown on the sign-in screen (empty: a default text)"
+          },
+          "reason": {
+            "type": "string",
+            "maxLength": 500
+          },
+          "confirm_name": {
+            "type": "string",
+            "description": "The computer name, typed by the admin"
+          }
+        }
+      },
+      "RemoteUnlockRequest": {
+        "type": "object",
+        "required": [
+          "reason"
+        ],
+        "properties": {
+          "reason": {
+            "type": "string",
+            "maxLength": 500
+          }
+        }
+      },
+      "RemoteLockCode": {
+        "type": "object",
+        "required": [
+          "lock_id",
+          "code",
+          "account"
+        ],
+        "properties": {
+          "lock_id": {
+            "type": "string"
+          },
+          "code": {
+            "type": "string",
+            "example": "7K4M-9QX2-HT3P-W8RD"
+          },
+          "account": {
+            "type": "string",
+            "example": "OrdinodeUnlock"
           }
         }
       }

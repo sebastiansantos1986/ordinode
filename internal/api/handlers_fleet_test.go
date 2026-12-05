@@ -38,6 +38,7 @@ func withFleet(h *harness) *fleetFakes {
 		return &core.Device{ID: id}, nil
 	}
 	s.PlanDeploy = fakePlanDeploy{}
+	s.RemoteLocks = &fakeRemoteLocks{created: true}
 	s.Popups = fakePopups{}
 	if c, err := compliance.New(compliance.Config{Deployer: fakeComplianceDeployer{}, Intune: fakeIntuneBaselines{}, IntuneWrite: true}); err == nil {
 		s.Compliance = c
@@ -76,6 +77,10 @@ func routeBody(r FleetRoute) any {
 		return `{"items":[]}`
 	case "agents/{id}/link":
 		return `{"device_id":"d1"}`
+	case "devices/{id}/remote-lock":
+		return `{"reason":"test","confirm_name":"x1"}`
+	case "devices/{id}/remote-lock/unlock":
+		return `{"reason":"test"}`
 	case "compliance/windows/baselines":
 		return `{"template_id":"66df8dce-0166-4b82-92f7-1f74e3ca17a3_4"}`
 	case "compliance/jamf/setup":

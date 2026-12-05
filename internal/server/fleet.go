@@ -389,6 +389,7 @@ func newFleet(ctx context.Context, d fleetDeps) (*fleet, error) {
 	}
 	if f.agents != nil {
 		d.svcs.Agents, d.svcs.Notifications, d.svcs.AgentDeploy = f.agents, f.agents, f.agents
+		d.svcs.RemoteLocks = f.agents
 	}
 	if f.popups != nil {
 		d.svcs.Popups = f.popups
@@ -544,7 +545,7 @@ func agentHandler(cfg *config.Config, svcs *core.Services, ca pki.CA, certs iden
 	}
 	if svcs.Agents != nil {
 		h, err := agentapi.NewHandler(agentapi.HandlerConfig{
-			Agents: svcs.Agents, Notifications: svcs.Notifications, CA: ca,
+			Agents: svcs.Agents, Notifications: svcs.Notifications, Locks: svcs.RemoteLocks, CA: ca,
 			ClientCerts: certs, ClientIP: clientIPFunc(certs), Log: log.With("component", "agent-api"),
 			ComplianceScript: func(baseline, macos string) (string, error) {
 				if svcs.Compliance == nil {

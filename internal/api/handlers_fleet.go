@@ -107,6 +107,13 @@ func (a *API) fleetRoutes() {
 	a.handle(p+"agent-policy", route{get: a.getAgentPolicy, put: a.putAgentPolicy})
 	a.handle(p+"agent-deployment", route{get: a.getAgentDeployment, put: a.putAgentDeployment})
 	a.handle(p+"devices/{id}/actions/install-agent", route{post: a.installAgent})
+	// Remote lock of agent-managed Windows PCs (issue #19). Writes and the
+	// unlock code are for admin users and the bootstrap token only (not
+	// viewers, not API tokens). Bulk / group lock is deliberately not
+	// offered until the security review (Shield) has looked at it.
+	a.handle(p+"devices/{id}/remote-lock", route{get: a.getRemoteLock, post: a.adminOnly(a.remoteLock)})
+	a.handle(p+"devices/{id}/remote-lock/unlock", route{post: a.adminOnly(a.remoteUnlock)})
+	a.handle(p+"devices/{id}/remote-lock/unlock-code", route{post: a.adminOnly(a.remoteLockCode)})
 
 	// End-user notifications (simulation)
 	a.handle(p+"notifications", route{get: a.listNotifications, post: a.createNotification})
@@ -1727,6 +1734,82 @@ func (a *API) installAgent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	a.writeJSON(w, http.StatusCreated, itemsResponse(redactCommands(cmds)))
+}
+
+// ---------------------------------------------------------------------------
+// Remote lock (Windows, through the Ordinode Agent)
+
+func (a *API) getRemoteLock(w http.ResponseWriter, r *http.Request) {
+	s := a.cfg.Services.RemoteLocks
+	if !a.available(w, r, s) {
+		return
+	}
+	l, err := s.RemoteLock(r.Context(), r.PathValue("id"))
+	if err != nil {
+		a.fail(w, r, err)
+		return
+	}
+	a.writeJSON(w, http.StatusOK, l)
+}
+
+func (a *API) remoteLock(w http.ResponseWriter, r *http.Request) {
+	s := a.cfg.Services.RemoteLocks
+	if !a.available(w, r, s) {
+		return
+	}
+	var req core.RemoteLockRequest
+	if err := decodeJSON(w, r, &req, false); err != nil {
+		a.fail(w, r, err)
+		return
+	}
+	l, created, err := s.Lock(r.Context(), r.PathValue("id"), req)
+	if err != nil {
+		a.fail(w, r, err)
+		return
+	}
+	status := http.StatusOK
+	if created {
+		status = http.StatusCreated
+	}
+	a.writeJSON(w, status, l)
+}
+
+func (a *API) remoteUnlock(w http.ResponseWriter, r *http.Request) {
+	s := a.cfg.Services.RemoteLocks
+	if !a.available(w, r, s) {
+		return
+	}
+	var req core.RemoteUnlockRequest
+	if err := decodeJSON(w, r, &req, false); err != nil {
+		a.fail(w, r, err)
+		return
+	}
+	l, err := s.Unlock(r.Context(), r.PathValue("id"), req)
+	if err != nil {
+		a.fail(w, r, err)
+		return
+	}
+	a.writeJSON(w, http.StatusOK, l)
+}
+
+// remoteLockCode reveals the break-glass unlock code (POST: never cached,
+// CSRF-checked, audited by the service).
+func (a *API) remoteLockCode(w http.ResponseWriter, r *http.Request) {
+	s := a.cfg.Services.RemoteLocks
+	if !a.available(w, r, s) {
+		return
+	}
+	if err := decodeJSON(w, r, &struct{}{}, true); err != nil {
+		a.fail(w, r, err)
+		return
+	}
+	c, err := s.RevealUnlockCode(r.Context(), r.PathValue("id"))
+	if err != nil {
+		a.fail(w, r, err)
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	a.writeJSON(w, http.StatusOK, c)
 }
 
 // ---------------------------------------------------------------------------
