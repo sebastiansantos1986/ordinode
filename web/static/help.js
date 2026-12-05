@@ -198,7 +198,8 @@
   }
 
   // Searches that found nothing are reported once per query (after the
-  // person stops typing) so writers know which article to add.
+  // person stops typing) so writers know which article to add. Only when
+  // signed in as a console user: the server refuses API tokens.
   var reported = {};
   var reportTimer = null;
   function reportMiss(q) {
@@ -207,7 +208,12 @@
     if (key.length < 3 || reported[key]) return;
     reportTimer = setTimeout(function () {
       reported[key] = true;
-      O.api('POST', '/kb/unmatched-searches', { query: q.trim().slice(0, 120) }).catch(function () { /* best effort */ });
+      // Only console users (a username sign-in) may report; an API token
+      // would get 403.
+      O.loadInfo().then(function (info) {
+        if (!info || info.auth_kind !== 'session') return null;
+        return O.api('POST', '/kb/unmatched-searches', { query: q.trim().slice(0, 120) });
+      }).catch(function () { /* best effort */ });
     }, 1500);
   }
 

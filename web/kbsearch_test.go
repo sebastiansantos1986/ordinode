@@ -133,6 +133,11 @@ func TestKBSearch(t *testing.T) {
 		{"widget", "", ""},
 		{"exposure", "fix-first-and-vulnerabilities", ""},
 		{"cve", "fix-first-and-vulnerabilities", "vulnerabilities-every-open-cve"},
+		// A word mentioned once is enough when the knowledge base rarely
+		// uses it, or when it is the whole query.
+		{"Notifier", "send-user-popups", ""},
+		{"Regina", "send-user-popups", ""},
+		{"FileVault", "search-and-save", ""},
 		// Stop words are ignored.
 		{"how do I send a popup", "send-user-popups", ""},
 	}

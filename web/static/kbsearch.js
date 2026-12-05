@@ -136,7 +136,7 @@
 
   // buildIndex indexes articles [{slug, md}] (in the order of the index).
   function buildIndex(articles) {
-    var docs = [], vocab = {};
+    var docs = [], vocab = {}, df = {};
     function addVocab(toks) { toks.forEach(function (t) { vocab[t.w] = (vocab[t.w] || 0) + 1; }); }
     (articles || []).forEach(function (a, ai) {
       var p = parseArticle(a.slug, a.md);
@@ -148,10 +148,12 @@
           titleToks: titleToks, headingToks: tokens(s.heading), bodyToks: tokens(s.body), order: ai * 1000 + si
         };
         addVocab(d.headingToks); addVocab(d.bodyToks);
+        var seen = {};
+        d.headingToks.concat(d.bodyToks).forEach(function (t) { if (!seen[t.w]) { seen[t.w] = true; df[t.w] = (df[t.w] || 0) + 1; } });
         docs.push(d);
       });
     });
-    return { docs: docs, vocab: vocab, words: Object.keys(vocab) };
+    return { docs: docs, vocab: vocab, df: df, words: Object.keys(vocab) };
   }
 
   function phraseToks(p) { return tokens(p).map(function (t) { return t.w; }); }
@@ -212,7 +214,7 @@
         q = 1;
         for (k = 0; k < n && q > 0; k++) q = Math.min(q, cached(cache, alt.toks[k], toks[i + k].w));
         q *= factor;
-        if (q > best.q) best = { q: q, pos: [] };
+        if (q > best.q) best = { q: q, pos: [], syn: !!alt.syn };
         if (q > 0 && q === best.q) for (k = 0; k < n; k++) best.pos.push(i + k);
       }
       if (n < 2 || best.q > 0) return;
@@ -229,7 +231,7 @@
         pos = pos.concat(at);
       }
       q = low * factor * 0.6;
-      if (q > best.q) best = { q: q, pos: pos };
+      if (q > best.q) best = { q: q, pos: pos, syn: !!alt.syn };
     });
     return best;
   }
@@ -276,6 +278,10 @@
   // "how do I lock a computer" is about "lock". They still rank, but do not
   // make a section a result on their own.
   var GENERIC = {};
+  // WEAK words are too common in passing (icon names, menu items) for one
+  // mention to answer a search on its own.
+  var WEAK = {};
+  'lock alert info warning restart'.split(' ').forEach(function (w) { WEAK[w] = true; });
   ('computer device machine endpoint mac pc window maco console ordinode page user ' +
    'use get set make see open click thing way').split(' ').forEach(function (w) { GENERIC[w] = true; });
 
@@ -291,7 +297,7 @@
     var cache = {}, scored = [], bestMatched = 0;
     index.docs.forEach(function (d) {
       var score = 0, matched = 0, local = false, hpos = [], bpos = [], allTitle = true;
-      var spec = 0, strong = false, bodyHits = 0;
+      var spec = 0, strong = false, bodyHits = 0, rareHit = false;
       cs.forEach(function (c) {
         var t = matchField(c, d.titleToks, cache), hd = matchField(c, d.headingToks, cache), b = matchField(c, d.bodyToks, cache);
         if (t.q < 0.7) allTitle = false;
@@ -301,6 +307,13 @@
           spec++;
           if (t.q || hd.q) strong = true;
           bodyHits += b.pos.length;
+          // One mention is enough for a word the knowledge base rarely
+          // uses ("FileVault", "Notifier") or when the whole query is one
+          // specific word, if it is the word itself (not a synonym) and not
+          // a WEAK one.
+          if (b.q && !b.syn && !WEAK[c.label] && b.pos.some(function (i) {
+            return (index.df[d.bodyToks[i].w] || 0) <= 2 || specific === 1;
+          })) rareHit = true;
         }
         if (hd.q || b.q) local = true;
         score += Math.max(10 * t.q, 5 * hd.q, b.q) + 3 * hd.q + 0.5 * b.q + 0.05 * Math.min(b.pos.length, 6);
@@ -310,7 +323,7 @@
       // A lone word mentioned once in passing (an icon called "Lock" in a
       // list) is not an answer: it must be in the title or a heading, or
       // the meaningful words must come up at least twice in the text.
-      if (!strong && bodyHits < 2) return;
+      if (!strong && bodyHits < 2 && !rareHit) return;
       // The whole query is in the article's title: its opening section
       // (What you'll get) comes first.
       if (allTitle && d.order % 1000 === 0 && !d.heading) score += 4;
