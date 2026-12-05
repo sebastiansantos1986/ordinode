@@ -125,7 +125,9 @@
     return h('button', p, label);
   }
 
-  function pill(text, color) { return h('span', { class: 'pill pill-' + color, text: text }); }
+  // pill: a small label. Neutral (gray) unless a colour is given; keep red
+  // and orange for real failures and action needed, at most one per row.
+  function pill(text, color) { return h('span', { class: 'pill pill-' + (color || 'gray'), text: text }); }
   function statusText(text, color) { return h('span', { class: 'st st-' + color, text: text }); }
 
   function platformLabel(p) { return p === 'macos' ? 'macOS' : p === 'windows' ? 'Windows' : (p || 'Any'); }
@@ -146,6 +148,13 @@
   }
 
   function srOnly(text) { return h('span', { class: 'sr-only', text: text }); }
+
+  // trunc shows long secondary text (emails, serials) on one line with an
+  // ellipsis; the full value is in the tooltip.
+  function trunc(text, cls) {
+    var t = String(text == null ? '' : text);
+    return h('div', { class: 'trunc ' + (cls || 'cell-sub'), title: t || null, text: t });
+  }
 
   // tableCard wraps a table in the white card with an optional heading and
   // horizontal scrolling on narrow screens.
@@ -416,12 +425,34 @@
     slot.append(mb);
   }
 
+  // Sidebar links to pages that are empty on this server stay hidden until
+  // they have data (cheap limit=1 list calls after sign-in). Their routes
+  // still work by URL; the link shows while its page is open.
+  var EMPTY_NAV = { profiles: '/profiles', commands: '/commands', enrollment: '/enrollment-tokens',
+    findings: '/findings', catalog: '/catalog', remediations: '/remediations' };
+  function navLink(section) { return document.querySelector('#sidebar a.nav-link[data-section="' + section + '"]'); }
+  function syncNavLink(a) { a.hidden = a.getAttribute('data-empty') === 'true' && a.getAttribute('aria-current') !== 'page'; }
+  function checkNavCount(section) {
+    var a = navLink(section);
+    if (!a) return;
+    api('GET', EMPTY_NAV[section] + qs({ limit: 1 }), undefined, null, true).then(function (d) {
+      a.setAttribute('data-empty', items(d).length ? 'false' : 'true');
+      syncNavLink(a);
+    }, function (e) {
+      // 501: the feature is off on this server. Other errors: keep the link.
+      a.setAttribute('data-empty', isUnavailable(e) ? 'true' : 'false');
+      syncNavLink(a);
+    });
+  }
+  function checkEmptyNav() { Object.keys(EMPTY_NAV).forEach(checkNavCount); }
+
   // enter shows the console after a successful sign-in.
   function enter(auth) {
     state.auth = auth;
     state.info = null;
     state.loginPanel = auth === 'token' ? 'token' : 'password';
     showShell();
+    checkEmptyNav();
     if (!location.hash || location.hash === '#' || location.hash === '#/') location.hash = '#/dashboard';
     else render();
   }
@@ -623,8 +654,15 @@
     }
     if (!view) { location.replace('#/dashboard'); return; }
     document.querySelectorAll('#sidebar a[data-section]').forEach(function (a) {
-      if (a.getAttribute('data-section') === section) a.setAttribute('aria-current', 'page');
+      var sec = a.getAttribute('data-section');
+      var was = a.getAttribute('aria-current') === 'page';
+      if (sec === section) a.setAttribute('aria-current', 'page');
       else a.removeAttribute('aria-current');
+      if (EMPTY_NAV[sec]) {
+        syncNavLink(a);
+        // Leaving a page that was empty: it may have data now.
+        if (was && sec !== section && a.getAttribute('data-empty') === 'true') checkNavCount(sec);
+      }
     });
     if (document.getElementById('shell').classList.contains('nav-open')) setNav(false);
     var gs = document.getElementById('global-search');
@@ -1158,9 +1196,9 @@
           h('td', null, lastInv[d.id] ? timeEl(lastInv[d.id], true) : dash()),
           h('td', { class: 'wrap-sm' }, d.model || dash()),
           h('td', null, d.os_version || dash()),
-          h('td', { class: 'mono' }, d.serial_number || dash()),
+          h('td', { class: 'mono td-trunc', title: d.serial_number || null }, d.serial_number || dash()),
           h('td', null, statusText(st[0], st[1])),
-          h('td', null, deviceUser(d) || dash()),
+          h('td', { class: 'td-trunc', title: deviceUser(d) || null }, deviceUser(d) || dash()),
           h('td', null, seenBy[d.id] ? seenBy[d.id].map(function (k) { return SOURCE_SHORT[k]; }).join(' · ') : dash()));
         cb.addEventListener('change', function () {
           if (cb.checked) sel[d.id] = true; else delete sel[d.id];
@@ -2043,7 +2081,7 @@
   function viewCommands(ctx) {
     var status = ctx.query.get('status') || '';
     var type = ctx.query.get('type') || '';
-    var limit = 100;
+    var limit = 50;
     return Promise.all([
       get('/commands', { status: status === 'pending' ? DELIVERABLE : status, type: type, limit: limit }),
       soft(get('/devices', { limit: 500 }))
@@ -2388,7 +2426,7 @@
   function viewAudit(ctx) {
     var q = ctx.query;
     var filters = { action: q.get('action') || '', target_type: q.get('target_type') || '', actor: q.get('actor') || '', target_id: q.get('target_id') || '' };
-    var limit = 100;
+    var limit = 50;
     // Resolve api:token:<id> actors to token names (bootstrap only).
     var names = loadInfo().then(function (info) {
       return info && info.can_manage_api_tokens ? get('/api-tokens', { limit: 500 }).then(items) : [];
@@ -2735,7 +2773,7 @@
 
   window.Ordinode = Object.freeze({
     h: h, add: add, clear: clear, svg: svg, safeHref: safeHref, field: field, select: select, button: button,
-    pill: pill, statusText: statusText, platformLabel: platformLabel, dash: dash, table: table, srOnly: srOnly,
+    pill: pill, statusText: statusText, trunc: trunc, platformLabel: platformLabel, dash: dash, table: table, srOnly: srOnly,
     tableCard: tableCard, parseTime: parseTime, fmtTime: fmtTime, fmtDate: fmtDate, fmtAgo: fmtAgo, timeEl: timeEl,
     plural: plural, yesNo: yesNo, onOff: onOff, api: api, get: get, items: items, enc: enc, soft: soft, toast: toast, errMsg: errMsg,
     copyText: copyText, secretBox: secretBox, isViewer: isViewer, applyRole: applyRole, crumbs: crumbs,
