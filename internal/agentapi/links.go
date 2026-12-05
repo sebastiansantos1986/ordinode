@@ -183,15 +183,20 @@ func (s *Service) ApproveLink(ctx context.Context, agentID, deviceID string) (*c
 	if err != nil {
 		return nil, err
 	}
-	if movedLock != nil {
-		s.audit(ctx, "remote_lock.moved", "device", target.ID, map[string]string{
-			"lock_id": movedLock.ID, "from_device_id": placeholder, "agent_id": a.ID, "reason": "agent link approved"})
-	}
 	a.DeviceID = target.ID
 	a.PendingLink = nil
 	a.UpdatedAt = s.now()
 	if err := s.cfg.Store.UpdateAgent(ctx, a); err != nil {
+		if movedLock != nil { // the agent stayed: its lock goes back with it
+			if _, merr := core.MoveRemoteLock(ctx, s.cfg.Store, target.ID, placeholder, s.now()); merr != nil {
+				s.cfg.Log.Error("agentapi: remote lock not moved back", "lock", movedLock.ID, "err", merr)
+			}
+		}
 		return nil, err
+	}
+	if movedLock != nil {
+		s.audit(ctx, "remote_lock.moved", "device", target.ID, map[string]string{
+			"lock_id": movedLock.ID, "from_device_id": placeholder, "agent_id": a.ID, "reason": "agent link approved"})
 	}
 	s.replaceOthers(ctx, target.ID, a.ID)
 	s.deleteOrphanPlaceholder(ctx, placeholder)

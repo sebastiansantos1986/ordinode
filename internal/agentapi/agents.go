@@ -281,6 +281,7 @@ func (s *Service) deleteLocked(ctx context.Context, a *core.Agent) error {
 	if err := s.cfg.Store.DeleteAgent(ctx, a.ID); err != nil {
 		return err
 	}
+	s.forgetRenewal(ctx, a.ID)
 	s.deleteOrphanPlaceholder(ctx, a.DeviceID)
 	s.audit(ctx, "agent.deleted", "agent", a.ID, map[string]string{"device_id": a.DeviceID})
 	return nil

@@ -22,6 +22,9 @@ const (
 	// MaxPreviousCertRenewals bounds renewals with the previous certificate
 	// (each one means another lost response).
 	MaxPreviousCertRenewals = 3
+	// PreviousCertRenewWindow: the previous certificate may renew only this
+	// long after the newest certificate was issued.
+	PreviousCertRenewWindow = 7 * 24 * time.Hour
 )
 
 type renewalState struct {
@@ -62,14 +65,21 @@ func (s *Service) recordRenewal(ctx context.Context, agentID, oldFingerprint, ne
 
 // noteCertUsed marks the agent's current certificate as used (it
 // authenticated a request), which ends the previous certificate's grace.
-// Cached per agent so that it costs one settings read per agent and
-// certificate, not one per request.
+// Compare-and-set under s.mu: only when the renewal state still names this
+// certificate as current (a renewal in between leaves it alone). Cached per
+// agent so that it costs one settings read per agent and certificate.
 func (s *Service) noteCertUsed(ctx context.Context, a *core.Agent) {
 	s.usedMu.Lock()
 	done := s.certUsed[a.ID] == a.CertFingerprint
 	s.usedMu.Unlock()
 	if done {
 		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	cur, err := s.cfg.Store.GetAgent(ctx, a.ID)
+	if err != nil || cur.CertFingerprint != a.CertFingerprint {
+		return // renewed meanwhile: this certificate is no longer current
 	}
 	st, err := s.loadRenewal(ctx, a.ID)
 	if err != nil {
@@ -105,21 +115,40 @@ func (s *Service) AgentByCommonName(ctx context.Context, cn string) (*core.Agent
 	return a, nil
 }
 
-// PreviousCertAgent implements the lost-renewal recovery (see above).
+// PreviousCertAgent implements the lost-renewal recovery (see above). Renew
+// checks the same conditions again under s.mu (previousMayRenew).
 func (s *Service) PreviousCertAgent(ctx context.Context, fingerprint, cn string) (*core.Agent, error) {
 	a, err := s.AgentByCommonName(ctx, cn)
 	if err != nil || a == nil || fingerprint == "" {
 		return nil, err
 	}
-	st, err := s.loadRenewal(ctx, a.ID)
-	if err != nil || st == nil {
+	if ok, err := s.previousMayRenew(ctx, a, fingerprint); err != nil || !ok {
 		return nil, err
 	}
-	if st.PreviousFingerprint != fingerprint || st.CurrentFingerprint != a.CertFingerprint || st.CurrentUsed ||
-		st.PreviousRenewals >= MaxPreviousCertRenewals {
-		return nil, nil
-	}
 	return a, nil
+}
+
+// previousMayRenew: fingerprint is a's previous certificate, its successor
+// is a's current certificate and was never used, fewer than
+// MaxPreviousCertRenewals renewals with it, and the successor was issued
+// less than PreviousCertRenewWindow ago.
+func (s *Service) previousMayRenew(ctx context.Context, a *core.Agent, fingerprint string) (bool, error) {
+	st, err := s.loadRenewal(ctx, a.ID)
+	if err != nil || st == nil {
+		return false, err
+	}
+	return st.PreviousFingerprint == fingerprint && st.CurrentFingerprint == a.CertFingerprint && !st.CurrentUsed &&
+		st.PreviousRenewals < MaxPreviousCertRenewals && s.now().Sub(st.RenewedAt) <= PreviousCertRenewWindow, nil
+}
+
+// forgetRenewal drops an agent's renewal state (agent deleted).
+func (s *Service) forgetRenewal(ctx context.Context, agentID string) {
+	if _, err := s.cfg.Store.GetSetting(ctx, agentRenewalPrefix+agentID); err == nil {
+		_ = s.cfg.Store.PutSetting(ctx, agentRenewalPrefix+agentID, []byte("null"), s.now())
+	}
+	s.usedMu.Lock()
+	delete(s.certUsed, agentID)
+	s.usedMu.Unlock()
 }
 
 // RemoteLockEngagedOn reports whether deviceID's remote lock is engaged.

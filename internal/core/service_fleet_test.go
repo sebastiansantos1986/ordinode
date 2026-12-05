@@ -24,6 +24,9 @@ type fleetFake struct {
 	agentTokens map[string]*AgentEnrollmentToken
 	settings    map[string][]byte
 	failUpdate  error // UpdateAgent fails with it when set
+	failAfter   int   // with failOnce: the update number (0-based) that fails
+	failOnce    bool  // fail only that one update (a transient error)
+	updates     int
 }
 
 func (f *fleetFake) GetSetting(_ context.Context, key string) ([]byte, error) {
@@ -116,7 +119,9 @@ func (f *fleetFake) GetAgentToken(_ context.Context, id string) (*AgentEnrollmen
 func (f *fleetFake) UpdateAgent(_ context.Context, a *Agent) error {
 	f.fmu.Lock()
 	defer f.fmu.Unlock()
-	if f.failUpdate != nil {
+	n := f.updates
+	f.updates++
+	if f.failUpdate != nil && (!f.failOnce || n == f.failAfter) {
 		return f.failUpdate
 	}
 	if _, ok := f.agents[a.ID]; !ok {
@@ -527,5 +532,39 @@ func TestMergeFailureMovesLockBack(t *testing.T) {
 	}
 	if _, err := e.svc.Devices.Get(ctx, "winagent"); err != nil {
 		t.Fatalf("agent-only device deleted: %v", err)
+	}
+}
+
+// Shield fifth pass (L2): a merge that fails half-way moves the agents it
+// already moved back; the lock stays with them on the agent-only record.
+func TestPartialMergeMovesAgentsBack(t *testing.T) {
+	e, fs := newFleetEnv(t)
+	_, secret := e.token(PlatformWindows, 0)
+	d := e.enrollWin("WIN-DEV-P", secret)
+	fs.addUnmanaged(t, "winagent", PlatformWindows, "PF-999", true)
+	fs.fmu.Lock()
+	fs.agents["agent-second"] = &Agent{ID: "agent-second", DeviceID: "winagent", Platform: PlatformWindows, Status: AgentStatusRevoked, EnrollmentTokenID: "tok-winagent"}
+	fs.failAfter, fs.failOnce, fs.failUpdate = 1, true, errors.New("db down") // the second move fails once
+	fs.fmu.Unlock()
+	putLock(t, fs, "winagent", map[string]any{"id": "l5", "action": "lock", "status": "locked"})
+	e.win.parse = func(c *Command) (*InventorySnapshot, error) { return &InventorySnapshot{SerialNumber: "PF-999"}, nil }
+	cmds := must[[]Command](t)(e.svc.Commands.PendingForDevice(ctx, d.ID, 10))
+	fs.fmu.Lock()
+	fs.updates = 0
+	fs.fmu.Unlock()
+	noErr(t, e.svc.Commands.ReportResult(ctx, CommandResult{CommandID: cmds[0].ID, DeviceID: d.ID, Status: CommandAcknowledged}))
+	fs.fmu.Lock()
+	fs.failUpdate = nil
+	fs.fmu.Unlock()
+	for _, id := range []string{"agent-winagent", "agent-second"} {
+		if a, _ := fs.GetAgent(ctx, id); a.DeviceID != "winagent" {
+			t.Fatalf("%s left on %s", id, a.DeviceID)
+		}
+	}
+	if got := getLock(t, fs, "winagent"); got["id"] != "l5" {
+		t.Fatalf("lock = %v", got)
+	}
+	if got := getLock(t, fs, d.ID); got != nil {
+		t.Fatalf("lock on the MDM record: %v", got)
 	}
 }

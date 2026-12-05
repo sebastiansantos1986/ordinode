@@ -35,6 +35,7 @@ type fakeStore struct {
 	// Failure injection for the enroll compensation tests.
 	failCreateAgent error
 	failGetSetting  map[string]error
+	failUpdateAgent error // UpdateAgent fails with it when set
 }
 
 func newFakeStore() *fakeStore {
@@ -435,6 +436,9 @@ func (s *fakeStore) GetAgentByCertFingerprint(_ context.Context, fp string) (*co
 func (s *fakeStore) UpdateAgent(_ context.Context, a *core.Agent) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.failUpdateAgent != nil {
+		return s.failUpdateAgent
+	}
 	old, ok := s.agents[a.ID]
 	if !ok {
 		return core.ErrNotFound

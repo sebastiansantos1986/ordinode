@@ -139,27 +139,28 @@ func (b *base) mergeUnmanaged(ctx context.Context, dev *Device) {
 	if err != nil || u.Status != DeviceStatusUnmanaged {
 		return // gone or adopted meanwhile
 	}
-	// The remote lock (issue #19) follows the agents to the MDM record. Held
-	// until the agent-only record is gone.
+	// The remote lock (issue #19) follows the agents to the MDM record, after
+	// all of them moved; a failure half-way moves the moved agents back, so
+	// a lock and the agent enforcing it are never separated. Held until the
+	// agent-only record is gone.
 	settings, _ := b.store.(RemoteLockSettings)
 	unlockRL := LockRemoteLocks()
 	defer unlockRL()
-	movedLock, err := MoveRemoteLock(ctx, settings, u.ID, dev.ID, b.now())
-	if err != nil {
-		// Both records locked (should not happen): keep them apart rather
-		// than drop a lock.
-		b.log.Warn("merge of agent-only device skipped: remote lock", "device_id", dev.ID, "merged_device_id", u.ID, "err", err)
-		return
-	}
-	if movedLock != nil {
-		b.audit(ctx, "remote_lock.moved", "device", dev.ID, map[string]string{
-			"lock_id": movedLock.ID, "from_device_id": u.ID, "reason": "agent-only device adopted by MDM"})
+	if src, _ := loadRemoteLockRecord(ctx, settings, u.ID); src != nil && !src.Forgotten && src.ID != "" {
+		if err := RemoteLockEngagedOn(ctx, settings, dev.ID, dev.DeviceName); err != nil {
+			// Both records locked (should not happen): keep them apart rather
+			// than drop a lock.
+			b.log.Warn("merge of agent-only device skipped: remote lock", "device_id", dev.ID, "merged_device_id", u.ID, "err", err)
+			return
+		}
 	}
 	var moved int
+	var movedAgents []Agent
 	for {
 		agents, err := fs.ListAgents(ctx, AgentFilter{DeviceID: u.ID, Page: Page{Limit: MaxPageLimit}})
 		if err != nil {
 			b.log.Warn("merge of agent-only device: list agents failed", "device_id", u.ID, "err", err)
+			b.unmoveAgents(ctx, fs, movedAgents, u.ID)
 			return
 		}
 		if len(agents) == 0 {
@@ -171,19 +172,22 @@ func (b *base) mergeUnmanaged(ctx context.Context, dev *Device) {
 			a.UpdatedAt = b.now()
 			if err := fs.UpdateAgent(ctx, &a); err != nil {
 				b.log.Warn("merge of agent-only device: agent not moved", "agent_id", a.ID, "err", err)
-				if movedLock != nil && moved == 0 {
-					// No agent moved: the lock goes back with them (like LinkAgent).
-					if _, merr := MoveRemoteLock(ctx, settings, dev.ID, u.ID, b.now()); merr != nil {
-						b.log.Error("merge of agent-only device: remote lock not moved back", "lock_id", movedLock.ID, "err", merr)
-					} else {
-						b.audit(ctx, "remote_lock.moved", "device", u.ID, map[string]string{
-							"lock_id": movedLock.ID, "from_device_id": dev.ID, "reason": "merge failed, moved back"})
-					}
-				}
+				b.unmoveAgents(ctx, fs, movedAgents, u.ID)
 				return
 			}
+			movedAgents = append(movedAgents, a)
 			moved++
 		}
+	}
+	movedLock, err := MoveRemoteLock(ctx, settings, u.ID, dev.ID, b.now())
+	if err != nil {
+		b.log.Warn("merge of agent-only device: remote lock not moved, agents moved back", "device_id", dev.ID, "err", err)
+		b.unmoveAgents(ctx, fs, movedAgents, u.ID)
+		return
+	}
+	if movedLock != nil {
+		b.audit(ctx, "remote_lock.moved", "device", dev.ID, map[string]string{
+			"lock_id": movedLock.ID, "from_device_id": u.ID, "reason": "agent-only device adopted by MDM"})
 	}
 	// Keep the latest agent inventory so posture does not lose it until the
 	// agent uploads again.
@@ -213,6 +217,19 @@ func (b *base) mergeUnmanaged(ctx context.Context, dev *Device) {
 		"from": "agent", "merged_device_id": u.ID, "agents_moved": fmt.Sprint(moved),
 		"platform": string(dev.Platform), "serial": NormalizeSerial(dev.SerialNumber),
 	})
+}
+
+// unmoveAgents moves agents back to deviceID after a failed merge (best
+// effort, logged).
+func (b *base) unmoveAgents(ctx context.Context, fs FleetStore, agents []Agent, deviceID string) {
+	for i := range agents {
+		a := agents[i]
+		a.DeviceID = deviceID
+		a.UpdatedAt = b.now()
+		if err := fs.UpdateAgent(ctx, &a); err != nil {
+			b.log.Error("merge of agent-only device: agent not moved back", "agent_id", a.ID, "err", err)
+		}
+	}
 }
 
 // runEnrollmentHooks calls every EnrollmentHook for dev. Best effort: errors

@@ -405,6 +405,22 @@ func (s *Service) Renew(ctx context.Context, agentID string, req core.AgentRenew
 	if a.Status != core.AgentStatusActive {
 		return nil, core.ErrUnauthorized
 	}
+	// Re-check, under s.mu, that the certificate the request authenticated
+	// with is still the one that may renew: a concurrent renewal may have
+	// replaced it meanwhile (only one of two racing renewals wins).
+	rc, hasRC := renewCertOf(ctx)
+	if hasRC {
+		if rc.previous {
+			if ok, err := s.previousMayRenew(ctx, a, rc.fingerprint); err != nil || !ok {
+				if err != nil {
+					return nil, err
+				}
+				return nil, core.ErrUnauthorized
+			}
+		} else if rc.fingerprint != a.CertFingerprint {
+			return nil, core.ErrUnauthorized
+		}
+	}
 	cert, err := s.cfg.CA.IssueFromCSR(ctx, csr, pki.IssueOptions{
 		Template:          core.CertTemplateAgentIdentity,
 		CommonName:        core.AgentCertCommonName(a.ID),
@@ -430,7 +446,7 @@ func (s *Service) Renew(ctx context.Context, agentID string, req core.AgentRenew
 			s.cfg.Log.Warn("agentapi: revoke previous agent certificate", "agent", a.ID, "err", err)
 		}
 	}
-	viaPrevious := renewedViaPrevious(ctx)
+	viaPrevious := hasRC && rc.previous
 	s.recordRenewal(ctx, a.ID, oldFingerprint, a.CertFingerprint, viaPrevious)
 	details := map[string]string{"cert_serial": a.CertSerial}
 	if viaPrevious {

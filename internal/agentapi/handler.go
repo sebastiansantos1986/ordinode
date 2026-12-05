@@ -87,13 +87,19 @@ const (
 // still accepted on the allowExpired routes.
 const MaxExpiredCertAge = 365 * 24 * time.Hour
 
-type renewViaPreviousKey struct{}
+type renewCertKey struct{}
 
-// renewedViaPrevious reports whether the request was authenticated with the
-// agent's previous certificate (lost renewal response).
-func renewedViaPrevious(ctx context.Context) bool {
-	v, _ := ctx.Value(renewViaPreviousKey{}).(bool)
-	return v
+// renewCert is the certificate a renew request authenticated with:
+// Renew re-checks it under the service mutex (two renewals racing with the
+// same certificate: only one wins).
+type renewCert struct {
+	fingerprint string
+	previous    bool // the agent's previous certificate (lost renewal response)
+}
+
+func renewCertOf(ctx context.Context) (renewCert, bool) {
+	v, ok := ctx.Value(renewCertKey{}).(renewCert)
+	return v, ok
 }
 
 // Enroll rate limits (doc.go: 10/min per client IP and per token).
@@ -303,10 +309,17 @@ func (h *Handler) authenticate(w http.ResponseWriter, r *http.Request, rt route)
 			// the new one was never used.
 			if rt.renew && lc != nil && h.relaxed.VerifyIssued(r.Context(), cert, core.CertTemplateAgentIdentity) == nil {
 				if a, perr := lc.PreviousCertAgent(r.Context(), core.CertFingerprint(cert.Raw), cert.Subject.CommonName); perr == nil && a != nil {
-					if h.expiredTooLong(cert) {
-						return deny("previous certificate expired too long ago", nil)
+					if h.now().After(cert.NotAfter) {
+						// Same rules as for the current certificate: an expired
+						// certificate renews only for a locked device, < 1 year.
+						if h.expiredTooLong(cert) {
+							return deny("previous certificate expired too long ago", nil)
+						}
+						if engaged, lerr := lc.RemoteLockEngagedOn(r.Context(), a.DeviceID); lerr != nil || !engaged {
+							return deny("expired previous certificate, device not locked", lerr)
+						}
 					}
-					*r = *r.WithContext(context.WithValue(r.Context(), renewViaPreviousKey{}, true))
+					*r = *r.WithContext(context.WithValue(r.Context(), renewCertKey{}, renewCert{fingerprint: core.CertFingerprint(cert.Raw), previous: true}))
 					h.cfg.Log.Info("agentapi: renewal with the previous certificate (lost renewal response)", "agent", a.ID)
 					return a, true
 				}
@@ -333,6 +346,9 @@ func (h *Handler) authenticate(w http.ResponseWriter, r *http.Request, rt route)
 	// Defence in depth: the certificate must be the one bound to the agent.
 	if a.CertFingerprint != core.CertFingerprint(cert.Raw) || cert.Subject.CommonName != core.AgentCertCommonName(a.ID) {
 		return deny("binding", nil)
+	}
+	if rt.renew {
+		*r = *r.WithContext(context.WithValue(r.Context(), renewCertKey{}, renewCert{fingerprint: core.CertFingerprint(cert.Raw)}))
 	}
 	if h.now().After(cert.NotAfter) { // expired: only on allowExpired routes (checked above)
 		if h.expiredTooLong(cert) {

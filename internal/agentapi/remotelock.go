@@ -945,9 +945,15 @@ func (s *Service) unindexTombstone(ctx context.Context, deviceID string) {
 	}
 }
 
-// RepairTombstoneIndex adds tombstones of existing devices that are missing
-// from the index (run at start, before the purge). Returns how many.
+// RepairTombstoneIndex (run at start, before the purge) drops index entries
+// that no longer point at a tombstone (whether or not the device still
+// exists; entries of deleted devices that do are purged by retention) and
+// adds tombstones of existing devices missing from the index. Returns how
+// many it added.
 func (s *Service) RepairTombstoneIndex(ctx context.Context) (int, error) {
+	if err := s.pruneTombstoneIndex(ctx); err != nil {
+		return 0, err
+	}
 	added := 0
 	for off := 0; ; off += core.MaxPageLimit {
 		devs, err := s.cfg.Store.ListDevices(ctx, core.DeviceFilter{Platform: core.PlatformWindows, Page: core.Page{Limit: core.MaxPageLimit, Offset: off}})
@@ -967,6 +973,31 @@ func (s *Service) RepairTombstoneIndex(ctx context.Context) (int, error) {
 			return added, nil
 		}
 	}
+}
+
+func (s *Service) pruneTombstoneIndex(ctx context.Context) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	defer core.LockRemoteLocks()()
+	idx := map[string]time.Time{}
+	if _, err := s.getSetting(ctx, settingRemoteLockTombstones, &idx); err != nil {
+		return err
+	}
+	changed := false
+	for deviceID := range idx {
+		l, err := s.loadRecord(ctx, deviceID)
+		if err != nil {
+			return err
+		}
+		if l == nil || !l.Forgotten {
+			delete(idx, deviceID)
+			changed = true
+		}
+	}
+	if !changed {
+		return nil
+	}
+	return s.putSetting(ctx, settingRemoteLockTombstones, idx)
 }
 
 func (s *Service) repairTombstone(ctx context.Context, deviceID string) (bool, error) {
