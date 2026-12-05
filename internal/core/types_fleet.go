@@ -749,6 +749,82 @@ type PostureOverview struct {
 	Devices       []FleetDeviceSummary        `json:"devices"`
 }
 
+// PostureSummaryView is GET /api/v1/posture/summary: everything the Home
+// dashboard and the Posture page render except the device list (which is
+// paged by GET /api/v1/posture/devices). It is a few kilobytes where
+// PostureOverview carries every device. The snapshot-derived part is cached
+// with the posture snapshot; Syncing, FeedsProgress and Sources are live.
+type PostureSummaryView struct {
+	GeneratedAt   time.Time                   `json:"generated_at"`
+	Syncing       bool                        `json:"syncing"`
+	FeedsProgress string                      `json:"feeds_progress,omitempty"`
+	Settings      PostureSettings             `json:"settings"`
+	Sources       []SourceStatus              `json:"sources"`
+	Summary       PostureSummary              `json:"summary"`
+	Coverage      PostureCoverage             `json:"coverage"`
+	Baselines     PostureBaselines            `json:"baselines"`
+	TopRisks      []RiskType                  `json:"top_risks"` // first 8 (Posture shows 8, Home 5)
+	OS            map[string][]OSVersionCount `json:"os"`
+	// OSStatus counts devices per platform and os_status
+	// (platform -> current | update_available | ... -> devices).
+	OSStatus      map[string]map[string]int `json:"os_status"`
+	Unencrypted   int                       `json:"unencrypted"`    // encrypted == false
+	NonCompliant  int                       `json:"noncompliant"`   // compliance noncompliant, conflict or error
+	OSUnsupported int                       `json:"os_unsupported"` // os_status unsupported
+	// BehindInstalls sums AppSummary.Behind over every app.
+	BehindInstalls int `json:"behind_installs"`
+	// AppsBehind: the apps with installs behind target among the first 200
+	// ranked apps (PostureOverview.Apps), without the version breakdown.
+	AppsBehind []AppBehindRow `json:"apps_behind"`
+	// AppNames: sorted distinct names of those 200 apps (app-path export).
+	AppNames []string              `json:"app_names"`
+	Trend    []PostureHistoryPoint `json:"trend"`
+}
+
+// AppBehindRow is one row of the Posture page's outdated-applications table
+// (AppSummary without Versions and CurrentPct).
+type AppBehindRow struct {
+	Name          string `json:"name"`
+	Platform      string `json:"platform"`
+	Installs      int    `json:"installs"`
+	Behind        int    `json:"behind"`
+	TargetVersion string `json:"target_version"`
+	TargetSource  string `json:"target_source"`
+	Watchlisted   bool   `json:"watchlisted"`
+	Severity      string `json:"severity"`
+}
+
+// FleetDeviceFilter selects merged devices for GET /api/v1/posture/devices
+// (the Posture page's device table). Empty fields match everything.
+type FleetDeviceFilter struct {
+	// Search: case-insensitive substring of hostname, serial number, user
+	// name or email, model, OS version, outdated app names or issue titles.
+	Search   string
+	Platform string // macos | windows
+	Risk     string // critical | high | medium | low | healthy
+	// Source: mdm | agent | intune | jamf | crowdstrike (the device is seen
+	// by that source) or no-agent (no Ordinode Agent).
+	Source string
+	Issue  string // PostureIssue.Key or ID
+	// App / AppPlatform: devices with this app (exact name) behind target,
+	// on AppPlatform when set.
+	App         string
+	AppPlatform string
+	Page        Page
+}
+
+// FleetDevicePage is one page of FleetDeviceSummary in snapshot order
+// (risk score descending, then hostname): the list envelope plus counts.
+type FleetDevicePage struct {
+	Items      []FleetDeviceSummary `json:"items"`
+	NextOffset *int                 `json:"next_offset"`
+	Count      int                  `json:"count"` // devices matching the filter
+	Total      int                  `json:"total"` // devices in the fleet
+	// IssueTitle is the top-risk title of the Issue filter (when known).
+	IssueTitle  string    `json:"issue_title,omitempty"`
+	GeneratedAt time.Time `json:"generated_at"`
+}
+
 // PostureSettings are the tunables (PatchOps POSTURE_* env vars; in Ordinode
 // config keys posture_* / MDM_POSTURE_*).
 type PostureSettings struct {

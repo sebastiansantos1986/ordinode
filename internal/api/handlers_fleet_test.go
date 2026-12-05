@@ -511,3 +511,36 @@ func TestPostureQueryLengthLimit(t *testing.T) {
 	ok := url.QueryEscape("e/ Device f/ Name = " + strings.Repeat("é", 3980))
 	wantStatus(t, h.do("GET", "/api/v1/posture/query/parse?q="+ok, nil), 200)
 }
+
+// The Home and Posture pages load the summary and page the devices instead
+// of the whole overview.
+func TestPostureSummaryAndDevices(t *testing.T) {
+	h := newHarness(t)
+	f := withFleet(h)
+	w := h.do("GET", "/api/v1/posture/summary", nil)
+	wantStatus(t, w, 200)
+	sum := decode[core.PostureSummaryView](t, w)
+	if len(sum.TopRisks) != 1 || sum.TopRisks[0].ID != "disk_unencrypted" || !f.posture.has("Summary") || f.posture.has("Overview") {
+		t.Fatalf("%+v %v", sum, f.posture.calls)
+	}
+	if strings.Contains(w.Body.String(), `"devices":[`) {
+		t.Fatalf("summary must not carry the device list: %s", w.Body.String())
+	}
+
+	w = h.do("GET", "/api/v1/posture/devices?q=okta&platform=macos&risk=high&source=no-agent&issue=disk_unencrypted&app=Zoom&app_platform=macos&limit=100&offset=200", nil)
+	wantStatus(t, w, 200)
+	page := decode[core.FleetDevicePage](t, w)
+	if len(page.Items) != 1 || page.NextOffset == nil || *page.NextOffset != 201 || page.Count != 5 || page.Total != 9 ||
+		!f.posture.has("Devices(okta,macos,high,no-agent,disk_unencrypted,Zoom,macos,100,200)") {
+		t.Fatalf("%+v %v", page, f.posture.calls)
+	}
+	// Defaults and page bounds come from parsePage.
+	wantStatus(t, h.do("GET", "/api/v1/posture/devices?limit=9999", nil), 200)
+	if !f.posture.has(fmt.Sprintf("Devices(,,,,,,,%d,0)", core.MaxPageLimit)) {
+		t.Fatalf("%v", f.posture.calls)
+	}
+	wantError(t, h.do("GET", "/api/v1/posture/devices?offset=-1", nil), 400, "bad_request")
+	f.posture.err = fmt.Errorf("%w: risk must be ...", core.ErrInvalid)
+	wantError(t, h.do("GET", "/api/v1/posture/devices?risk=extreme", nil), 400, "bad_request")
+	wantError(t, h.do("GET", "/api/v1/posture/summary", nil), 400, "bad_request")
+}

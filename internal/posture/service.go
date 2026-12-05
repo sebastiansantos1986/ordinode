@@ -87,6 +87,11 @@ type Service struct {
 	adhocGroups []string
 	adhocFresh  time.Time // last recompute forced by an ad-hoc query
 	knownGroups map[string]bool
+	snapStatic  string     // staticKey of s.snap (see recentSnapshot)
+	readMu      sync.Mutex // one readSnapshot recompute at a time
+	// summary caches the snapshot-derived part of Summary for summaryOf.
+	summary   *core.PostureSummaryView
+	summaryOf *core.PostureSnapshot
 }
 
 var _ core.PostureService = (*Service)(nil)
@@ -288,13 +293,10 @@ func (s *Service) snapshot(ctx context.Context, fresh, history bool) (*core.Post
 	for i := range agents {
 		agentSeen = append(agentSeen, agents[i].LastSeenAt)
 	}
-	var cat []string
-	for _, e := range catalog {
-		cat = append(cat, e.Identity+"="+e.ApprovedVersion+"/"+e.Severity)
-	}
 	now := s.now()
 	s.mu.Lock()
-	fp := fmt.Sprintf("%d|%s|%d|%s|%s|%d", len(devices), newestSeen(seen), len(agents), newestSeen(agentSeen), strings.Join(cat, ","), s.generation)
+	static := staticKey(catalog, s.generation)
+	fp := fmt.Sprintf("%d|%s|%d|%s|%s", len(devices), newestSeen(seen), len(agents), newestSeen(agentSeen), static)
 	if !fresh && s.snap != nil && s.fingerprint == fp && now.Sub(s.snapAt) < cacheTTL {
 		snap := s.snap
 		s.mu.Unlock()
@@ -414,7 +416,7 @@ func (s *Service) snapshot(ctx context.Context, fresh, history bool) (*core.Post
 	}
 
 	s.mu.Lock()
-	s.snap, s.snapAt, s.fingerprint, s.connected = snap, now, fp, in.Connected
+	s.snap, s.snapAt, s.fingerprint, s.snapStatic, s.connected = snap, now, fp, static, in.Connected
 	s.mu.Unlock()
 	return snap, nil
 }
@@ -529,26 +531,35 @@ func (s *Service) Overview(ctx context.Context) (*core.PostureOverview, error) {
 		return nil, err
 	}
 	o := &core.PostureOverview{GeneratedAt: snap.GeneratedAt, Settings: s.cfg.Settings, Summary: snap.Summary, Coverage: snap.Coverage,
-		Baselines: snap.Baselines, TopRisks: snap.TopRisks, OS: snap.OS, Trend: s.history(ctx), Sources: []core.SourceStatus{}}
+		Baselines: snap.Baselines, TopRisks: snap.TopRisks, OS: snap.OS, Trend: s.history(ctx)}
 	o.Apps = snap.Apps[:min(overviewApps, len(snap.Apps))]
-	if s.cfg.Sources != nil {
-		o.Syncing = s.cfg.Sources.Syncing()
-		if st, err := s.cfg.Sources.Statuses(ctx); err == nil {
-			o.Sources = append(o.Sources, st...)
-		}
-	}
-	if s.cfg.Feeds != nil && s.cfg.Feeds.Refreshing() {
-		o.FeedsProgress = s.cfg.Feeds.Progress()
-	}
-	generated := snap.GeneratedAt
-	o.Sources = append(o.Sources,
-		core.SourceStatus{Source: core.SourceMDM, Label: "Ordinode MDM", Configured: true, State: core.SourceStateOK, DeviceCount: snap.Coverage.InMDM, SyncedAt: &generated},
-		core.SourceStatus{Source: core.SourceAgent, Label: "Ordinode Agent", Configured: true, State: core.SourceStateOK, DeviceCount: snap.Coverage.WithAgent, SyncedAt: &generated})
+	o.Syncing, o.FeedsProgress, o.Sources = s.liveStatus(ctx, snap)
 	o.Devices = make([]core.FleetDeviceSummary, len(snap.Devices))
 	for i := range snap.Devices {
 		o.Devices[i] = Summarize(&snap.Devices[i])
 	}
 	return o, nil
+}
+
+// liveStatus is the part of Overview and Summary that is not cached with
+// the snapshot: sync state, feed progress and source statuses (the
+// configured sources, then Ordinode MDM and Agent).
+func (s *Service) liveStatus(ctx context.Context, snap *core.PostureSnapshot) (syncing bool, progress string, sources []core.SourceStatus) {
+	sources = []core.SourceStatus{}
+	if s.cfg.Sources != nil {
+		syncing = s.cfg.Sources.Syncing()
+		if st, err := s.cfg.Sources.Statuses(ctx); err == nil {
+			sources = append(sources, st...)
+		}
+	}
+	if s.cfg.Feeds != nil && s.cfg.Feeds.Refreshing() {
+		progress = s.cfg.Feeds.Progress()
+	}
+	generated := snap.GeneratedAt
+	sources = append(sources,
+		core.SourceStatus{Source: core.SourceMDM, Label: "Ordinode MDM", Configured: true, State: core.SourceStateOK, DeviceCount: snap.Coverage.InMDM, SyncedAt: &generated},
+		core.SourceStatus{Source: core.SourceAgent, Label: "Ordinode Agent", Configured: true, State: core.SourceStateOK, DeviceCount: snap.Coverage.WithAgent, SyncedAt: &generated})
+	return syncing, progress, sources
 }
 
 // Device implements core.PostureService.

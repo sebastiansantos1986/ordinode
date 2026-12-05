@@ -26,6 +26,17 @@ and `fleet-config.mjs`; `posturetest` ports `sample-fleet.mjs`.
   day (series `posture`) and one `{"count":n}` per dashboard query per day
   (series `query:<sha256 of Normalize(q)>`); unchanged points are not
   rewritten; 180 kept.
+* **Summary / Devices** (`GET posture/summary`, `GET posture/devices`, the
+  Home and Posture pages): read the snapshot through `readSnapshot`, which
+  serves the cached snapshot for up to 5 minutes even when devices or agents
+  checked in since (the full fingerprint changes on nearly every request on
+  a large fleet, so `Snapshot` would recompute every time); a catalog
+  change, a save, `Invalidate` or `Snapshot(fresh)` (Sync now) is seen at
+  once. Concurrent callers share one recompute. `BuildSummary` (plus the
+  trend) is cached per snapshot; sources and sync state are live.
+  `FilterDevices` mirrors the Posture page's former client-side filter.
+  1,600 synthetic devices: summary ≈ 7 KB vs ≈ 2.8 MB for `GET posture`
+  (`TestSummaryPayloadSize`).
 * `SaveDashboard` returns ErrInvalid when a 51st dashboard would be created
   (PatchOps silently dropped it). Empty/nameless rules and invalid tracked
   KBs are skipped on save, as in PatchOps; invalid rule conditions and

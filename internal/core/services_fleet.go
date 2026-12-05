@@ -222,6 +222,12 @@ type PostureService interface {
 	// recomputation. Also records the daily posture and query history.
 	Snapshot(ctx context.Context, fresh bool) (*PostureSnapshot, error)
 	Overview(ctx context.Context) (*PostureOverview, error)
+	// Summary is Overview without the device list (Home and Posture
+	// pages), cached with the snapshot.
+	Summary(ctx context.Context) (*PostureSummaryView, error)
+	// Devices pages the merged devices matching f (ErrInvalid for an
+	// unknown platform, risk or source, or a search over 200 bytes).
+	Devices(ctx context.Context, f FleetDeviceFilter) (*FleetDevicePage, error)
 	// Device returns one FleetDevice by FleetDevice.ID or Ordinode
 	// Device.ID, with redacted raw records. ErrNotFound if absent.
 	Device(ctx context.Context, id string) (*FleetDevice, error)
