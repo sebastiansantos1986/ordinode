@@ -152,6 +152,7 @@
         O.render();
       }, function (e) { errEl.textContent = errMsg(e); });
     });
+    C.whenReady([save], [crit]);
     slot.append(card('grp-h', g.id ? 'Edit group' : 'New group', h('div', { class: 'form' },
       h('div', { class: 'form-row' }, field('Name', name), field('Description', desc)),
       h('div', { class: 'segmented', role: 'group', 'aria-label': 'Group type' }, smartBtn, staticBtn),
@@ -563,6 +564,7 @@
       }, function (e) { errEl.textContent = errMsg(e); });
     }, { title: 'Show it once, right away, to every computer that matches' });
 
+    C.whenReady([save, sendNow], [crit]);
     var formEl = h('div', { class: 'form' },
       templates,
       h('div', { class: 'form-row' }, field('Name', name), field('Show when', check)),

@@ -81,11 +81,22 @@ deferred feature scripts can register their routes first.
     they parse back as one row.
   * Saved queries are read back through `GET /posture/query/parse`: each
     `clauses` node is unified with each criterion's template (`build(S1, S2)`
-    with sentinel values), plus `also` templates for what Ordinode search
-    writes (`app:` = Name contains, `risk:a,b` = contains_any). Anything else
+    with sentinel values). "is" and "contains" are separate operators
+    (Application, Application version, Entra ID group, CVE), each read back
+    only into itself, so re-saving never changes what a query matches; `also`
+    templates are kept only where the meaning is identical (`risk:high` =
+    RiskLevel contains high). `Compliance contains …` is ambiguous and stays
+    read-only. New Application rows default to "name contains". Anything else
     (mixed AND/OR, fields not offered) is shown in plain words (the parse
     description), read-only, with **Replace with new criteria**; saving keeps
     the saved query untouched until it is replaced.
+  * Loading: until a builder / app picker has loaded its saved query
+    (`/posture/config` + parse), `query()` / `value()` / `isEmpty()` answer
+    with the saved query unchanged and `validate()` says it is loading;
+    `OrdinodeCriteria.whenReady(buttons, editors)` keeps Save / Preview
+    disabled until every editor on the form is ready. An app clause that
+    cannot be parsed or loaded is shown read-only (kept as saved). An unticked
+    platform of a device rule keeps its saved detection.
   * Live count: `GET /posture/query?q=&limit=1` (debounced 400 ms) → "N of T
     computers match" (`role=status`). Search, Patch Tuesday and popups show
     their own results instead.

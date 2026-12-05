@@ -974,6 +974,7 @@
         series: used.map(function (x, i) { return { label: x.label.value.trim() || (used.length > 1 ? 'Series ' + (i + 1) : t), query: x.crit.query(), tone: x.tone.value }; }) };
       return onSave(out).catch(function (e) { errEl.textContent = errMsg(e); });
     });
+    C.whenReady([save], series.map(function (x) { return x.crit; }));
     slot.append(h('section', { class: 'card widget-form', 'aria-labelledby': 'wf-h' }, h('h2', { id: 'wf-h', text: editing ? 'Edit widget' : 'Add widget' }),
       sugg.length ? field('Start from', pick) : null,
       h('div', { class: 'form-row' }, field('Title', title), field('Chart', type), groupField),
@@ -1765,16 +1766,19 @@
       var sm = scope.validate();
       if (sm) throw new Error('Scope: ' + sm);
       if (!scope.isEmpty()) out.scope = scope.query();
+      // A platform that is not ticked keeps its detection (as before the
+      // builder), so ticking it again later does not lose it.
       ['macos', 'windows'].forEach(function (p) {
-        if (!out.platforms[p]) return;
-        if (out.kind === 'os') {
-          var m = det[p].os.validate();
-          if (m) throw new Error(platformLabel(p) + ': ' + m);
-          if (!det[p].os.isEmpty()) out.detect[p] = det[p].os.query();
-        } else {
-          var v = det[p].app.value();
-          if (v) out.detect[p] = v;
+        var ed = out.kind === 'os' ? det[p].os : det[p].app;
+        var saved = r.kind === out.kind ? (r.detect || {})[p] : '';
+        var m = ed.validate();
+        if (m) {
+          if (out.platforms[p]) throw new Error(platformLabel(p) + ': ' + m);
+          if (saved) out.detect[p] = saved;
+          return;
         }
+        var v = out.kind === 'os' ? (ed.isEmpty() ? '' : ed.query()) : ed.value();
+        if (v) out.detect[p] = v;
       });
       return out;
     }
@@ -1807,6 +1811,7 @@
       h('div', { class: 'field' }, h('span', { text: 'Scope: check only these computers' }), scope.el),
       errEl, preview,
       h('div', { class: 'form-actions' }, save, prevBtn, button('Cancel', function () { clear(slot); }))));
+    C.whenReady([save, prevBtn], [scope, det.macos.app, det.macos.os, det.windows.app, det.windows.os]);
     name.focus();
   }
 

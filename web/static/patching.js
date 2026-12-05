@@ -605,6 +605,8 @@
           return { name: x.name.value.trim(), devices: x.devices.isEmpty() ? undefined : x.devices.query(), start: x.start.value || undefined, deadline: x.deadline.value || undefined };
         }) };
       if (!b.name) throw new Error('Enter a name.');
+      var am = app.validate();
+      if (am) throw new Error(am);
       if (!b.app) throw new Error('Name the software.');
       if (!b.target_version) throw new Error('Enter the target version.');
       if (b.rings.some(function (r) { return !r.name; })) throw new Error('Every ring needs a name.');
@@ -635,6 +637,7 @@
         ringsBox, h('div', null, button('+ Add ring', function () { var x = addRing(); if (x) x.name.focus(); }, 'btn-small'))),
       errEl, preview,
       h('div', { class: 'form-actions' }, submit, prevBtn, h('a', { class: 'btn', href: isNew ? '#/update-plans' : '#/update-plans/' + enc(p.id) }, 'Cancel')));
+    CR.whenReady([submit, prevBtn], [app].concat(rings.map(function (x) { return x.devices; })));
     form.addEventListener('submit', function (ev) {
       ev.preventDefault();
       if (submit.disabled) return;
@@ -984,6 +987,7 @@
           toast('Search deleted'); load();
         }, function (e) { toast(errMsg(e), true); });
       }));
+      CR.whenReady([saveBtn], [crit]);
       var csvBtn = button('Download CSV', null);
       csvBtn.addEventListener('click', O.busy(csvBtn, function () {
         var sq = new URLSearchParams({ q: text.value.trim(), tz: userTZ(), name: titleIn.value.trim() });

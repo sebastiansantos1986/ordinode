@@ -87,7 +87,7 @@ var simpleFields = []simpleField{
 	{SearchField{Name: "app.publisher", Kind: "text", Desc: "Publisher of the app in the same search", Examples: []string{"app.publisher:microsoft"}}, "", EntityApp, "Publisher"},
 	{SearchField{Name: "kb", Kind: "text", Desc: "Installed Windows update (KB)", Examples: []string{"kb:KB5070773", "!kb:KB5070773"}}, "", "SecurityPatch", "UniquePatchId"},
 	{SearchField{Name: "cve", Kind: "text", Desc: "Open vulnerability by CVE id", Examples: []string{"cve:CVE-2025-1234"}}, "", "Vulnerability", "CVE"},
-	{SearchField{Name: "group", Kind: "text", Desc: "Member of a group (Entra ID / Jamf)", Examples: []string{`group:"Finance"`}}, "", "Group", "Name"},
+	{SearchField{Name: "group", Kind: "text", Desc: "The user is in this Microsoft Entra ID group (needs Intune with group read permission)", Examples: []string{`group:"Finance"`}}, "", "Group", "Name"},
 }
 
 var simpleByName = func() map[string]*simpleField {

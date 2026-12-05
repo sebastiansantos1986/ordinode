@@ -103,11 +103,17 @@
     return { id: id, label: label, cat: cat, note: note, value: { kind: 'number', placeholder: '0' }, ops: cmpOps(field, ['gt', 'is', 'lt']).concat([
       { id: 'known', label: 'is known', none: true, build: function () { return F(field, 'exists'); } }]) };
   }
+  function appVersionCrit(id, label, nameOp) {
+    function b(op) { return function (v, w) { return R('App', [F('Name', nameOp, v), F('Version', op, w)]); }; }
+    return { id: id, label: label, cat: 'Applications', value: { kind: 'app' }, value2: { kind: 'version', placeholder: 'Version, e.g. 131.0' }, layout: 'value-op-value2', ops: [
+      { id: 'lt', label: 'version is less than', build: b('<') }, { id: 'ge', label: 'version is at least', build: b('>=') },
+      { id: 'gt', label: 'version is more than', build: b('>') }, { id: 'is', label: 'version is', build: b('=') }] };
+  }
   function listOrNumber(field) {
     function list(v) { return String(v) === S1 ? [S1] : String(v).split(',').map(function (x) { return x.trim(); }).filter(Boolean); }
     return [
       { id: 'in', label: 'is any of', build: function (v) { return F(field, 'in', list(v)); } },
-      { id: 'not_in', label: 'is none of', build: function (v) { return F(field, 'not_in', list(v)); } }].concat(cmpOps(field, ['lt', 'ge']));
+      { id: 'not_in', label: 'is none of', build: function (v) { return F(field, 'not_in', list(v)); } }].concat(cmpOps(field, ['is', 'lt', 'ge']));
   }
 
   var VULNS = [
@@ -170,7 +176,7 @@
         also: [function (v) { return v.indexOf(',') >= 0 ? F('RiskLevel', 'contains_any', v.split(',')) : F('RiskLevel', 'contains', v); }] },
       { id: 'is_not', label: 'is not', build: function (v) { return v.indexOf(',') >= 0 ? F('RiskLevel', 'not_in', v.split(',')) : F('RiskLevel', '!=', v); } }] },
     { id: 'compliance', label: 'Intune compliance', cat: 'Security', value: { kind: 'select', options: [['compliant', 'Compliant'], ['noncompliant', 'Not compliant'], ['ingraceperiod', 'In grace period'], ['unknown', 'Unknown']] }, ops: [
-      { id: 'is', label: 'is', build: function (v) { return F('Compliance', '=', v); }, also: [function (v) { return F('Compliance', 'contains', v); }] },
+      { id: 'is', label: 'is', build: function (v) { return F('Compliance', '=', v); } },
       { id: 'is_not', label: 'is not', build: function (v) { return F('Compliance', '!=', v); } }] },
     countCrit('failing', 'Compliance rules failing (Mac)', 'Security', 'FailedComplianceRules', 'Reported by the Ordinode Agent'),
     // Vulnerabilities
@@ -178,22 +184,22 @@
       { id: 'has', label: 'has', build: function (v) { return R('Vulnerability', vulnItems(v)); } },
       { id: 'has_not', label: 'does not have', build: function (v) { return R('Vulnerability', vulnItems(v), true); } }] },
     { id: 'cve', label: 'Vulnerability (CVE)', cat: 'Vulnerabilities', value: { kind: 'text', placeholder: 'e.g. CVE-2025-21298' }, ops: [
-      { id: 'has', label: 'has', build: function (v) { return R('Vulnerability', [F('CVE', '=', v)]); }, also: [function (v) { return R('Vulnerability', [F('CVE', 'contains', v)]); }] },
-      { id: 'has_not', label: 'does not have', build: function (v) { return R('Vulnerability', [F('CVE', '=', v)], true); } }] },
+      { id: 'has', label: 'has CVE', build: function (v) { return R('Vulnerability', [F('CVE', '=', v)]); } },
+      { id: 'contains', label: 'has a CVE containing', build: function (v) { return R('Vulnerability', [F('CVE', 'contains', v)]); } },
+      { id: 'has_not', label: 'does not have CVE', build: function (v) { return R('Vulnerability', [F('CVE', '=', v)], true); } }] },
     countCrit('cves', 'Number of open vulnerabilities', 'Vulnerabilities', 'OpenCVEs'),
     countCrit('critical', 'Number of critical vulnerabilities', 'Vulnerabilities', 'CriticalCVEs'),
     countCrit('exploited', 'Number of exploited vulnerabilities', 'Vulnerabilities', 'ExploitedCVEs', 'On the CISA KEV list or actively used'),
     // Applications
-    { id: 'app', label: 'Application', cat: 'Applications', value: { kind: 'app' }, layout: 'value-op', ops: [
-      { id: 'installed', label: 'is installed', build: function (v) { return R('App', [F('Name', '=', v)]); } },
-      { id: 'not_installed', label: 'is not installed', build: function (v) { return R('App', [F('Name', '=', v)], true); } },
-      { id: 'contains', label: 'is installed (name contains)', build: function (v) { return R('App', [F('Name', 'contains', v)]); } },
-      { id: 'not_contains', label: 'is not installed (name contains)', build: function (v) { return R('App', [F('Name', 'contains', v)], true); } }] },
-    { id: 'appversion', label: 'Application version', cat: 'Applications', value: { kind: 'app' }, value2: { kind: 'version', placeholder: 'Version, e.g. 131.0' }, layout: 'value-op-value2', ops: [
-      { id: 'lt', label: 'version is less than', build: function (v, w) { return R('App', [F('Name', '=', v), F('Version', '<', w)]); }, also: [function (v, w) { return R('App', [F('Name', 'contains', v), F('Version', '<', w)]); }] },
-      { id: 'ge', label: 'version is at least', build: function (v, w) { return R('App', [F('Name', '=', v), F('Version', '>=', w)]); }, also: [function (v, w) { return R('App', [F('Name', 'contains', v), F('Version', '>=', w)]); }] },
-      { id: 'gt', label: 'version is more than', build: function (v, w) { return R('App', [F('Name', '=', v), F('Version', '>', w)]); }, also: [function (v, w) { return R('App', [F('Name', 'contains', v), F('Version', '>', w)]); }] },
-      { id: 'is', label: 'version is', build: function (v, w) { return R('App', [F('Name', '=', v), F('Version', '=', w)]); }, also: [function (v, w) { return R('App', [F('Name', 'contains', v), F('Version', '=', w)]); }] }] },
+    // Application name: "contains" (the default, like Ordinode search's
+    // app:) or "is" (exact name); each is read back only into itself.
+    { id: 'app', label: 'Application', cat: 'Applications', value: { kind: 'app' }, ops: [
+      { id: 'contains', label: 'installed, name contains', build: function (v) { return R('App', [F('Name', 'contains', v)]); } },
+      { id: 'installed', label: 'installed, name is', build: function (v) { return R('App', [F('Name', '=', v)]); } },
+      { id: 'not_contains', label: 'not installed, name contains', build: function (v) { return R('App', [F('Name', 'contains', v)], true); } },
+      { id: 'not_installed', label: 'not installed, name is', build: function (v) { return R('App', [F('Name', '=', v)], true); } }] },
+    appVersionCrit('appversionc', 'Application version (name contains)', 'contains'),
+    appVersionCrit('appversion', 'Application version (exact name)', '='),
     countCrit('apps', 'Number of installed applications', 'Applications', 'AppCount'),
     // Check-ins and sources
     dateCrit('seen', 'Last check-in', 'Check-ins and sources', 'LastSeenAt', 'From any source'),
@@ -206,8 +212,10 @@
     dateCrit('csseen', 'Last CrowdStrike report', 'Check-ins and sources', 'CrowdStrikeLastSeenAt'),
     // Directory
     { id: 'group', label: 'User’s Entra ID group', cat: 'Directory', note: 'Needs Intune connected with group read permission', value: { kind: 'text', placeholder: 'e.g. Finance' }, ops: [
-      { id: 'is', label: 'is', build: function (v) { return R('User', [R('Group', [F('Name', '=', v)])]); }, also: [function (v) { return R('User', [R('Group', [F('Name', 'contains', v)])]); }] },
-      { id: 'is_not', label: 'is not', build: function (v) { return R('User', [R('Group', [F('Name', '=', v)])], true); } }] },
+      { id: 'is', label: 'is', build: function (v) { return R('User', [R('Group', [F('Name', '=', v)])]); } },
+      { id: 'contains', label: 'name contains', build: function (v) { return R('User', [R('Group', [F('Name', 'contains', v)])]); } },
+      { id: 'is_not', label: 'is not', build: function (v) { return R('User', [R('Group', [F('Name', '=', v)])], true); } },
+      { id: 'not_contains', label: 'name does not contain', build: function (v) { return R('User', [R('Group', [F('Name', 'contains', v)])], true); } }] },
     { id: 'ea', label: 'Jamf extension attribute', cat: 'Directory', value: { kind: 'text', placeholder: 'Attribute name' }, value2: { kind: 'text', placeholder: 'Value' }, layout: 'value-op-value2', ops: [
       { id: 'is', label: 'is', build: function (v, w) { return R('ExtensionAttribute', [F('Name', '=', v), F('Value', '=', w)]); } },
       { id: 'contains', label: 'contains', build: function (v, w) { return R('ExtensionAttribute', [F('Name', '=', v), F('Value', 'contains', w)]); } }] }
@@ -452,6 +460,9 @@
   function criteriaBuilder(opts) {
     opts = opts || {};
     var rows = [], match = 'all', legacy = null, m = { apps: [], rules: [] };
+    // While the saved query is loading (config + parse), the builder
+    // answers with that query unchanged, so a save cannot wipe it.
+    var loading = true, original = String(opts.query || '').trim(), loadSeq = 0;
     var uid = O.nextId('crit');
     var appList = h('datalist', { id: uid + '-apps' });
     var matchSel = O.select([['all', 'all'], ['any', 'any']], 'all', { 'aria-label': 'Match all or any of the criteria' });
@@ -570,29 +581,53 @@
       if (opts.count !== false && p.ok) count();
     }
 
+    function showLoading() {
+      clear(legacyBox);
+      legacyBox.hidden = false;
+      body.hidden = true;
+      legacyBox.append(h('p', { class: 'crit-legacy-label', role: 'status', text: 'Loading criteria…' }));
+    }
     function load(q) {
       q = String(q || '').trim();
-      legacy = null; legacyBox.hidden = true; body.hidden = false;
-      if (!q) { rows = []; match = 'all'; matchSel.value = 'all'; drawRows(); if (opts.count !== false) count(); return Promise.resolve(); }
+      loading = true; original = q; legacy = null;
+      var my = ++loadSeq;
+      showLoading();
+      function done() { loading = false; }
+      if (!q) {
+        legacyBox.hidden = true; body.hidden = false;
+        rows = []; match = 'all'; matchSel.value = 'all'; drawRows(); if (opts.count !== false) count();
+        done();
+        return Promise.resolve();
+      }
       return parse(q).then(function (p) {
+        if (my !== loadSeq) return;
+        done();
         var st = p.ok ? fromClauses(p.clauses) : null;
         if (!st) { showLegacy(Object.assign({ query: q }, p)); return; }
+        legacyBox.hidden = true; body.hidden = false;
         rows = st.rows; match = st.match; matchSel.value = match;
         drawRows();
         if (opts.count !== false) count();
-      }, function (e) { showLegacy({ ok: false, error: O.errMsg(e), query: q }); });
+      }, function (e) {
+        if (my !== loadSeq) return;
+        // Could not ask the server: keep the saved criteria as they are.
+        done();
+        showLegacy({ ok: true, query: q, description: 'The criteria could not be loaded (' + O.errMsg(e) + '). They are kept as saved.' });
+      });
     }
 
     var api = {
       el: el,
       // query is the saved form: the rows' query, or the untouched saved
       // query while it is shown read-only.
-      query: function () { return legacy ? legacy.query : toQuery(rows, match); },
-      isEmpty: function () { return !legacy && !rows.some(function (r) { return rowNode(r); }); },
+      query: function () { return loading ? (original || 'e/ Device') : legacy ? legacy.query : toQuery(rows, match); },
+      isEmpty: function () { return loading ? !original : !legacy && !rows.some(function (r) { return rowNode(r); }); },
       isLegacy: function () { return !!legacy; },
+      isReady: function () { return !loading; },
       // validate returns a message for the first incomplete row (and
       // focuses it), or ''.
       validate: function () {
+        if (loading) return 'The criteria are still loading. Try again in a moment.';
         if (legacy) return legacy.ok === false ? 'Replace the criteria that no longer work.' : '';
         for (var i = 0; i < rows.length; i++) {
           if (!rowNode(rows[i])) {
@@ -603,17 +638,18 @@
         }
         return '';
       },
-      text: function () { return legacy ? (legacy.description || 'Custom criteria') : rowsText(rows, match); },
-      setRows: function (rs, mt) { legacy = null; legacyBox.hidden = true; body.hidden = false; rows = rs.map(function (r) { return Object.assign({ value: '', value2: '' }, r); }); match = mt || 'all'; matchSel.value = match; drawRows(); changed(); },
+      text: function () { return loading ? 'Loading…' : legacy ? (legacy.description || 'Custom criteria') : rowsText(rows, match); },
+      setRows: function (rs, mt) { loadSeq++; loading = false; legacy = null; legacyBox.hidden = true; body.hidden = false; rows = rs.map(function (r) { return Object.assign({ value: '', value2: '' }, r); }); match = mt || 'all'; matchSel.value = match; drawRows(); changed(); },
       setQuery: function (q) { return load(q).then(function () { if (opts.onChange) opts.onChange(api.query()); }); },
       ready: null
     };
     drawRows();
+    showLoading();
     api.ready = meta().then(function (mm) {
       m = mm;
       clear(appList);
       mm.apps.forEach(function (n) { appList.append(h('option', { value: n })); });
-    }).then(function () { return load(opts.query); });
+    }).then(function () { if (!loadSeq) return load(opts.query); });
     return api;
   }
 
@@ -653,7 +689,8 @@
   // (several names, any of them), opts.version (offer a version), opts.onChange.
   function appPicker(opts) {
     opts = opts || {};
-    var st = { op: '=', names: [''], version: null }, legacy = null;
+    var st = { op: 'contains', names: [''], version: null }, legacy = null;
+    var loading = true, original = String(opts.clause || '').trim();
     var uid = O.nextId('app');
     var dl = h('datalist', { id: uid + '-l' });
     var box = h('div', { class: 'app-pick' });
@@ -686,31 +723,48 @@
     }
     var api = {
       el: el,
-      value: function () { return legacy ? legacy : appClause(st); },
+      // value is the saved clause unchanged while it loads or when it is
+      // shown read-only.
+      value: function () { return loading ? original : legacy ? legacy : appClause(st); },
       isLegacy: function () { return !!legacy; },
+      isReady: function () { return !loading; },
+      validate: function () { return loading ? 'The application is still loading. Try again in a moment.' : ''; },
       names: function () { return st.names.filter(Boolean); },
-      setNames: function (names) { legacy = null; legacyBox.hidden = true; box.hidden = false; st = { op: '=', names: names.length ? names : [''], version: null }; draw(); changed(); },
+      setNames: function (names) { loading = false; legacy = null; legacyBox.hidden = true; box.hidden = false; st = { op: 'contains', names: names.length ? names : [''], version: null }; draw(); changed(); },
       ready: null
     };
+    function showLegacy(clause, label, describe) {
+      legacy = clause;
+      box.hidden = true;
+      legacyBox.hidden = false;
+      clear(legacyBox);
+      var d = h('p', { class: 'crit-legacy-text' });
+      if (describe) describeInto(d, 'e/ Device r/ ( ' + clause + ' )', ''); else d.textContent = 'Kept as saved.';
+      legacyBox.append(h('p', { class: 'crit-legacy-label', text: label }), d,
+        h('div', null, O.button('Replace', function () { legacy = null; legacyBox.hidden = true; box.hidden = false; st = { op: 'contains', names: [''], version: null }; draw(); changed(); box.querySelector('input').focus(); }, 'btn-small')));
+    }
     function load(clause) {
       clause = String(clause || '').trim();
-      if (!clause) { draw(); return Promise.resolve(); }
+      if (!clause) { loading = false; draw(); return Promise.resolve(); }
+      box.hidden = true;
+      legacyBox.hidden = false;
+      clear(legacyBox);
+      legacyBox.append(h('p', { class: 'crit-legacy-label', role: 'status', text: 'Loading…' }));
       return parse('e/ Device r/ ( ' + clause + ' )').then(function (p) {
+        loading = false;
         var e = p.ok && p.clauses && p.clauses[0] && p.clauses[0].clause.expr;
         var got = e && e.type === 'relation' && !e.negate ? appFromClause(e.clause) : null;
-        if (got && (got.names.length === 1 || opts.multi) && (!got.version || opts.version)) { st = got; draw(); return; }
-        legacy = clause;
-        box.hidden = true;
-        legacyBox.hidden = false;
-        clear(legacyBox);
-        var d = h('p', { class: 'crit-legacy-text' });
-        describeInto(d, 'e/ Device r/ ( ' + clause + ' )', '');
-        legacyBox.append(h('p', { class: 'crit-legacy-label', text: 'Current match (made before this editor; it still works):' }), d,
-          h('div', null, O.button('Replace', function () { legacy = null; legacyBox.hidden = true; box.hidden = false; st = { op: '=', names: [''], version: null }; draw(); changed(); box.querySelector('input').focus(); }, 'btn-small')));
-      }, function () { draw(); });
+        if (got && (got.names.length === 1 || opts.multi) && (!got.version || opts.version)) {
+          st = got; legacyBox.hidden = true; box.hidden = false; draw(); return;
+        }
+        showLegacy(clause, p.ok ? 'Current match (made before this editor; it still works):' : 'This match no longer works:', true);
+      }, function (e) {
+        loading = false;
+        showLegacy(clause, 'The match could not be loaded (' + O.errMsg(e) + ').', false);
+      });
     }
     draw();
-    api.ready = meta().then(function (mm) { mm.apps.forEach(function (n) { dl.append(h('option', { value: n })); }); }).then(function () { return load(opts.clause); });
+    api.ready = meta().then(function (mm) { mm.apps.forEach(function (n) { dl.append(h('option', { value: n })); }); }).then(function () { return load(original); });
     return api;
   }
 
@@ -731,6 +785,19 @@
     return el;
   }
 
+  // whenReady keeps buttons disabled until every builder / picker has
+  // loaded its saved criteria (saving earlier would write them unloaded).
+  function whenReady(buttons, editors) {
+    buttons = buttons.filter(Boolean);
+    buttons.forEach(function (b) { b.disabled = true; b.setAttribute('data-loading', ''); });
+    return Promise.all(editors.map(function (e) { return e.ready; })).then(function () {
+      buttons.forEach(function (b) {
+        b.removeAttribute('data-loading');
+        if (!(b.hasAttribute('data-write') && O.isViewer())) b.disabled = false;
+      });
+    });
+  }
+
   // Device fields people can break a chart down by, in plain words.
   var GROUP_BY = [['Platform', 'Platform'], ['OSRelease', 'OS release'], ['OSVersion', 'OS version'], ['OSStatus', 'OS update status'], ['RiskLevel', 'Risk level'],
     ['Encrypted', 'Disk encrypted'], ['Firewall', 'Firewall on'], ['Model', 'Model'], ['Manufacturer', 'Manufacturer'], ['Architecture', 'Processor'], ['Compliance', 'Intune compliance'],
@@ -739,7 +806,7 @@
 
   window.OrdinodeCriteria = Object.freeze({
     builder: criteriaBuilder, appPicker: appPicker, toQuery: toQuery, fromClauses: fromClauses, rowsText: rowsText,
-    describe: describe, describeInto: describeInto, describeApp: describeApp, appClause: appClause, GROUP_BY: GROUP_BY,
+    describe: describe, describeInto: describeInto, describeApp: describeApp, appClause: appClause, whenReady: whenReady, GROUP_BY: GROUP_BY,
     // criteria lists the criteria (id, label, category) for tests and docs.
     criteria: function () { return CRITERIA.map(function (c) { return { id: c.id, label: c.label, cat: c.cat, ops: c.ops.map(function (o) { return { id: o.id, label: o.label, none: !!o.none }; }), value: c.value, value2: c.value2 || null }; }); }
   });
