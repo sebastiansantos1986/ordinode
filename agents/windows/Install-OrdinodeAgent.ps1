@@ -126,7 +126,7 @@ Initialize-OrdinodeDataDirectory $dataDirectory
 # old version is removed). The server still knows the lock, so the new agent re-applies it at its
 # next check unless it was unlocked meanwhile. A break-glass unlock waiting to be reported is kept.
 try {
-  Use-LockMutex {
+  Use-LockMutex -Force {
     $lockState = Get-OrdinodeLockState
     if (Test-OrdinodeLocked $lockState) {
       Disable-OrdinodeLock -Via 'local' -NoReport

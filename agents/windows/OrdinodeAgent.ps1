@@ -625,6 +625,7 @@ $NativeApiDllPath = Join-Path $AgentProgramDirectory ("OrdinodeNative-{0}.dll" -
 # installer). Creating a Global\ object needs SeCreateGlobalPrivilege, so standard users cannot
 # squat the name.
 $LockMutexName = 'Global\OrdinodeRemoteLock'
+$LockMutexTimeout = [TimeSpan]::FromMinutes(2)
 # SIDs of break-glass accounts that could not be deleted yet (retried at every check).
 $AgentRegistryPath = 'HKLM:\SOFTWARE\Ordinode'
 # DEFAULT (pending Sebastian's decision, docs/remote-lock-windows.md): sessions of these RIDs of THIS
@@ -633,6 +634,12 @@ $LockExemptRids = @(500)
 # The break-glass account may only sign in at the console: network, Remote Desktop, batch and service
 # logons are denied (best effort, removed again with the account).
 $UnlockAccountDeniedRights = @('SeDenyNetworkLogonRight', 'SeDenyRemoteInteractiveLogonRight', 'SeDenyBatchLogonRight', 'SeDenyServiceLogonRight')
+# DEFAULT: a locked PC whose agent has been refused by the server (401: agent revoked, device record
+# deleted after Forget) on every check for this many days releases the lock itself, so a lost-and-
+# forgotten PC does not stay locked forever. The server's TLS certificate is validated (and pinned
+# with -ServerCACertificate), so a 401 cannot simply be forged. 0 = never.
+$LockRelease401Days = 30
+$LockRelease401MinCount = 20
 $script:LockChecked = $false
 
 # ---- lock state (registry) ----
@@ -645,6 +652,7 @@ function Get-OrdinodeLockState {
   $state = [pscustomobject]@{
     LockId = [string]$p.LockId; Status = [string]$p.Status; Message = [string]$p.Message; LockedAt = [string]$p.LockedAt
     UnlockAccountSid = [string]$p.UnlockAccountSid; BreakGlass = [string]$p.BreakGlass; Restore = $null; PendingReport = $null
+    Unauthorized401Since = [string]$p.Unauthorized401Since; Unauthorized401Count = [string]$p.Unauthorized401Count
   }
   if ($p.Restore) { $state.Restore = [string]$p.Restore | ConvertFrom-Json }
   if ($p.PendingReport) { $state.PendingReport = [string]$p.PendingReport | ConvertFrom-Json }
@@ -653,7 +661,7 @@ function Get-OrdinodeLockState {
 
 function Save-OrdinodeLockState($State) {
   if (-not (Test-Path -LiteralPath $LockRegistryPath)) { New-Item -Path $LockRegistryPath -Force | Out-Null }
-  foreach ($name in 'LockId', 'Status', 'Message', 'LockedAt', 'UnlockAccountSid', 'BreakGlass') {
+  foreach ($name in 'LockId', 'Status', 'Message', 'LockedAt', 'UnlockAccountSid', 'BreakGlass', 'Unauthorized401Since', 'Unauthorized401Count') {
     New-ItemProperty -LiteralPath $LockRegistryPath -Name $name -Value ([string]$State.$name) -PropertyType String -Force | Out-Null
   }
   foreach ($name in 'Restore', 'PendingReport') {
@@ -672,15 +680,22 @@ function Test-OrdinodeLocked($State) { return [bool]($State -and $State.Status -
 # Runs $Script holding the machine-wide lock mutex, so that two Ordinode processes never apply,
 # undo or enforce a lock at the same time; everything that reads the lock state does so inside.
 # After 2 minutes without the mutex it runs anyway (enforcing beats waiting forever).
-function Use-LockMutex([scriptblock]$Script) {
+# Without the mutex after 2 minutes the step is skipped (the next check retries), except with -Force
+# (sign-in enforcement: signing out a locked session beats waiting).
+function Use-LockMutex([scriptblock]$Script, [switch]$Force) {
   $mutex = $null
   $owned = $false
   try {
     $mutex = New-Object Threading.Mutex($false, $LockMutexName)
-    try { $owned = $mutex.WaitOne([TimeSpan]::FromMinutes(2)) }
+    try { $owned = $mutex.WaitOne($LockMutexTimeout) }
     catch [Threading.AbandonedMutexException] { $owned = $true }   # the previous owner died: state is re-read anyway
-    if (-not $owned) { Write-AgentLog 'Lock: another Ordinode process kept the lock mutex for 2 minutes; continuing' }
   } catch { Write-AgentLog ("Lock: mutex unavailable: " + $_.Exception.Message) }
+  if (-not $owned -and -not $Force) {
+    Write-AgentLog 'Lock: another Ordinode process kept the lock mutex for 2 minutes; skipped until the next check'
+    if ($mutex) { $mutex.Dispose() }
+    return
+  }
+  if (-not $owned) { Write-AgentLog 'Lock: running without the lock mutex (sign-in enforcement)' }
   try { & $Script }
   finally {
     if ($owned) { try { $mutex.ReleaseMutex() } catch { } }
@@ -838,11 +853,17 @@ function New-UnlockAccount([Security.SecureString]$Password) {
 # account cannot be deleted it is disabled (so the known code cannot sign in) and the error thrown.
 function Remove-UnlockAccount([string]$Sid) {
   if ($Sid) {
-    try { Initialize-NativeApi; [OrdinodeNative]::RemoveAllRights($Sid) } catch { Write-AgentLog ("Break-glass account: removing its logon rights failed: " + $_.Exception.Message) }
     if (Get-LocalUser -SID $Sid -ErrorAction SilentlyContinue) {
       try { Remove-LocalUser -SID $Sid -ErrorAction Stop }
-      catch { Disable-LocalUser -SID $Sid -ErrorAction SilentlyContinue; throw }
+      catch {
+        $problem = $_.Exception.Message
+        # Still there: disable it. Its deny-logon rights stay as long as it may still be enabled.
+        try { Disable-LocalUser -SID $Sid -ErrorAction Stop } catch { throw "not deleted ($problem) and not disabled ($($_.Exception.Message))" }
+        throw "not deleted, disabled: $problem"
+      }
     }
+    # Gone: drop its rights from the LSA policy (no orphaned SID left there).
+    try { Initialize-NativeApi; [OrdinodeNative]::RemoveAllRights($Sid) } catch { Write-AgentLog ("Break-glass account: removing its logon rights failed: " + $_.Exception.Message) }
     try { Get-CimInstance Win32_UserProfile -Filter ("SID = '{0}'" -f ($Sid -replace "'", '')) -ErrorAction Stop | Remove-CimInstance -ErrorAction Stop }
     catch { Write-AgentLog ("Break-glass profile not removed (still loaded?): " + $_.Exception.Message) }
   }
@@ -1205,6 +1226,42 @@ function Send-PendingLockReport($Certificate) {
   }
 }
 
+function Set-LockStateField($State, [string]$Name, $Value) {
+  $State | Add-Member -NotePropertyName $Name -NotePropertyValue $Value -Force
+}
+
+# Counts a 401 from the server while locked; after $LockRelease401Days of nothing but 401 (at least
+# $LockRelease401MinCount of them) the lock is released locally: the agent was revoked or its device
+# deleted, so no console unlock can ever arrive. Callers hold the lock mutex.
+function Register-LockUnauthorized {
+  $state = Get-OrdinodeLockState
+  if (-not (Test-OrdinodeLocked $state) -or $LockRelease401Days -le 0) { return }
+  $now = (Get-Date).ToUniversalTime()
+  $since = $null
+  try { if ($state.Unauthorized401Since) { $since = [DateTime]::Parse($state.Unauthorized401Since, [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::RoundtripKind).ToUniversalTime() } } catch { }
+  $count = 0
+  [void][int]::TryParse([string]$state.Unauthorized401Count, [ref]$count)
+  if (-not $since -or $since -gt $now) { $since = $now; $count = 0 }
+  $count++
+  if (($now - $since).TotalDays -ge $LockRelease401Days -and $count -ge $LockRelease401MinCount) {
+    Write-AgentLog ("Lock {0}: refused by the server (401) for {1:N0} days ({2} checks): releasing the lock on this computer" -f $state.LockId, ($now - $since).TotalDays, $count)
+    Disable-OrdinodeLock -Via 'local' -NoReport
+    return
+  }
+  Set-LockStateField $state 'Unauthorized401Since' $since.ToString('o')
+  Set-LockStateField $state 'Unauthorized401Count' ([string]$count)
+  Save-OrdinodeLockState $state
+}
+
+# Any answer from the server ends a 401 streak. Callers hold the lock mutex.
+function Clear-LockUnauthorized {
+  $state = Get-OrdinodeLockState
+  if (-not $state -or -not $state.PSObject.Properties['Unauthorized401Since'] -or -not $state.Unauthorized401Since) { return }
+  Set-LockStateField $state 'Unauthorized401Since' ''
+  Set-LockStateField $state 'Unauthorized401Count' ''
+  Save-OrdinodeLockState $state
+}
+
 # The unlock code as a SecureString, built character by character: no cmdlet ever receives the code
 # as a parameter (module logging, event 4103, records cmdlet parameters). Removes it from the
 # instruction object. $null when absent or malformed.
@@ -1232,9 +1289,14 @@ function Invoke-OrdinodeLockCheck($Certificate) {
   } catch {
     $code = Get-StatusCode $_
     if ($code -notin @(404, 501)) { Write-AgentLog ("Lock check failed: " + $_.Exception.Message) }
-    Use-LockMutex { Invoke-PendingAccountCleanup; Invoke-LockEnforcement }
+    Use-LockMutex {
+      Invoke-PendingAccountCleanup
+      if ($code -eq 401) { Register-LockUnauthorized }
+      Invoke-LockEnforcement
+    }
     return
   }
+  Use-LockMutex { Clear-LockUnauthorized }
   $secret = ConvertFrom-UnlockCode $instruction
   $now = @(Use-LockMutex { Invoke-PendingAccountCleanup; Invoke-LockInstruction $instruction $secret }) |
     Where-Object { $_ -and $_.PSObject.Properties['status'] } | Select-Object -Last 1
@@ -1326,7 +1388,7 @@ function Invoke-OrdinodePopups {
 
 if ($NoRun) { return }
 if ($EnforceLock) {
-  try { Use-LockMutex { Invoke-LockEnforcement } } catch { Write-AgentLog ("Lock enforcement: " + $_.Exception.Message); exit 1 }
+  try { Use-LockMutex -Force { Invoke-LockEnforcement } } catch { Write-AgentLog ("Lock enforcement: " + $_.Exception.Message); exit 1 }
   return
 }
 if ($Popups) {

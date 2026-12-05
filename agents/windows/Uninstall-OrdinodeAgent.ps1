@@ -13,10 +13,11 @@ if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administra
 $agentPath = Join-Path $env:ProgramFiles 'Ordinode\OrdinodeAgent.ps1'
 $lockKey = 'HKLM:\SOFTWARE\Ordinode\Lock'
 $unlocked = $false
+$left = @()
 if (Test-Path -LiteralPath $agentPath) {
   try {
     . $agentPath -NoRun
-    Use-LockMutex { Disable-OrdinodeLock -Via 'local' -NoReport; Invoke-PendingAccountCleanup }
+    Use-LockMutex -Force { Disable-OrdinodeLock -Via 'local' -NoReport; Invoke-PendingAccountCleanup }
     $unlocked = $true
   }
   catch { Write-Warning ("Remote lock cleanup with the agent failed: " + $_.Exception.Message) }
@@ -34,14 +35,23 @@ if (-not $unlocked) {
           else { Remove-ItemProperty -LiteralPath $system -Name $pair[0] -ErrorAction SilentlyContinue }
         }
       }
-      if ($lock.UnlockAccountSid) { Remove-LocalUser -SID $lock.UnlockAccountSid -ErrorAction SilentlyContinue }
-      $pending = (Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Ordinode' -Name PendingAccountCleanup -ErrorAction SilentlyContinue).PendingAccountCleanup
-      foreach ($sid in @($pending)) { if ($sid) { Remove-LocalUser -SID $sid -ErrorAction SilentlyContinue } }
+      $pending = @((Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Ordinode' -Name PendingAccountCleanup -ErrorAction SilentlyContinue).PendingAccountCleanup)
+      if ($lock.UnlockAccountSid) { $pending += [string]$lock.UnlockAccountSid }
+      $left = @()
+      foreach ($sid in @($pending | Where-Object { $_ } | Select-Object -Unique)) {
+        try { if (Get-LocalUser -SID $sid -ErrorAction SilentlyContinue) { Remove-LocalUser -SID $sid -ErrorAction Stop } }
+        catch {
+          Disable-LocalUser -SID $sid -ErrorAction SilentlyContinue
+          Write-Warning "Break-glass account $sid could not be deleted (disabled instead); delete it manually."
+          $left += $sid
+        }
+      }
     } catch { Write-Warning ("Remote lock cleanup: " + $_.Exception.Message) }
     Remove-Item -LiteralPath $lockKey -Recurse -Force -ErrorAction SilentlyContinue
   }
   Remove-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon\SpecialAccounts\UserList' -Name 'OrdinodeUnlock' -ErrorAction SilentlyContinue
-  Remove-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Ordinode' -Name PendingAccountCleanup -ErrorAction SilentlyContinue
+  # Kept when an account could not be deleted, so the leftover is visible (and listed above).
+  if (-not $left) { Remove-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Ordinode' -Name PendingAccountCleanup -ErrorAction SilentlyContinue }
 }
 $ErrorActionPreference = 'Stop'
 $settingsPath = Join-Path $env:ProgramData 'Ordinode\agent.json'

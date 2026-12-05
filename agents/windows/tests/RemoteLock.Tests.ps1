@@ -18,6 +18,8 @@ Describe 'Ordinode remote lock' {
     $agent = Join-Path (Split-Path -Parent $PSScriptRoot) 'OrdinodeAgent.ps1'
     . $agent -NoRun
     $ErrorActionPreference = 'Stop'
+    # The real function, for the tests of its own logic (it is mocked everywhere else).
+    $global:RealRemoveUnlockAccount = ${function:Remove-UnlockAccount}
     $global:LockTest = @{}
     $global:LockCode = 'ABCD-EFGH-JK23-4567'
     $global:OriginalNotice = [pscustomobject]@{
@@ -389,6 +391,91 @@ Describe 'Ordinode remote lock' {
       Invoke-PendingAccountCleanup
       $global:LockTest.cleanup.Count | Should -Be 0
       $global:LockTest.events | Should -Contain 'remove-account:S-1-5-21-1-2-3-1050'
+    }
+  }
+
+  Context 'lost and forgotten: release after 30 days of 401' {
+    It 'counts 401s while locked, resets on any answer, and releases after the period' {
+      Invoke-TestInstruction ([pscustomobject]@{ action = 'lock'; id = 'L1'; message = 'm'; unlock_code = $global:LockCode }) | Out-Null
+      Mock Get-StatusCode { 401 }
+      Invoke-OrdinodeLockCheck 'cert'
+      $global:LockTest.reg.Status | Should -Be 'locked'
+      $global:LockTest.reg.Unauthorized401Count | Should -Be '1'
+      $first = $global:LockTest.reg.Unauthorized401Since
+      $first | Should -Not -BeNullOrEmpty
+      # Any answer resets the streak.
+      Mock Invoke-Ordinode { if ($Method -eq 'Get') { return [pscustomobject]@{ action = 'lock'; id = 'L1'; message = 'm' } } }
+      Invoke-OrdinodeLockCheck 'cert'
+      $global:LockTest.reg.Unauthorized401Since | Should -BeNullOrEmpty
+      # 31 days of nothing but 401 (and enough checks): released, nothing to report.
+      Mock Invoke-Ordinode { throw '401' }
+      $old = (Get-Date).ToUniversalTime().AddDays(-31).ToString('o')
+      $global:LockTest.reg | Add-Member -NotePropertyName Unauthorized401Since -NotePropertyValue $old -Force
+      $global:LockTest.reg | Add-Member -NotePropertyName Unauthorized401Count -NotePropertyValue '5' -Force
+      Invoke-OrdinodeLockCheck 'cert'
+      $global:LockTest.reg.Status | Should -Be 'locked'   # not enough checks yet
+      $global:LockTest.reg.Unauthorized401Count = '40'
+      Invoke-OrdinodeLockCheck 'cert'
+      $global:LockTest.reg | Should -BeNullOrEmpty
+      $global:LockTest.task | Should -Be $false
+      $global:LockTest.notice.caption.value | Should -Be 'Company notice'
+      ($global:LockTest.log -join "`n") | Should -Match 'releasing the lock'
+    }
+
+    It 'does not count while not locked' {
+      Mock Get-StatusCode { 401 }
+      Invoke-OrdinodeLockCheck 'cert'
+      $global:LockTest.reg | Should -BeNullOrEmpty
+    }
+  }
+
+  Context 'deleting the break-glass account' {
+    BeforeAll {
+      foreach ($n in 'Get-LocalUser', 'Remove-LocalUser', 'Disable-LocalUser', 'Get-CimInstance', 'Remove-CimInstance') {
+        if (-not (Get-Command $n -ErrorAction SilentlyContinue)) { Set-Item -Path "function:global:$n" -Value { param([Parameter(ValueFromRemainingArguments = $true)]$Rest) } }
+      }
+    }
+    BeforeEach {
+      $global:LockTest.native = @()
+      Mock Initialize-NativeApi { }
+      Mock Get-LocalUser { [pscustomobject]@{ SID = 'S-1-5-21-1-2-3-1050' } }
+      Mock Get-CimInstance { }
+      Mock Remove-ItemProperty { }
+    }
+
+    It 'removes the logon rights only after the account is gone' {
+      Mock Remove-LocalUser { }
+      Mock Disable-LocalUser { }
+      & $global:RealRemoveUnlockAccount 'S-1-5-21-1-2-3-1050'
+      Assert-MockCalled Initialize-NativeApi -Times 1 -Exactly -Scope It   # rights removed after the delete
+      Assert-MockCalled Remove-LocalUser -Times 1 -Exactly -Scope It
+      Assert-MockCalled Disable-LocalUser -Times 0 -Exactly -Scope It
+    }
+
+    It 'disables an account it cannot delete, keeps its rights and throws' {
+      Mock Remove-LocalUser { throw 'in use' }
+      Mock Disable-LocalUser { }
+      { & $global:RealRemoveUnlockAccount 'S-1-5-21-1-2-3-1050' } | Should -Throw 'not deleted, disabled: in use'
+      Assert-MockCalled Disable-LocalUser -Times 1 -Exactly -Scope It
+      Assert-MockCalled Initialize-NativeApi -Times 0 -Exactly -Scope It   # rights untouched
+    }
+  }
+
+  Context 'mutex timeout' {
+    It 'skips the step when another process holds the mutex, unless -Force' {
+      $LockMutexTimeout = [TimeSpan]::FromMilliseconds(300)
+      $held = New-Object Threading.ManualResetEventSlim($false)
+      $ps = [powershell]::Create()
+      [void]$ps.AddScript('param($n, $e) $m = New-Object Threading.Mutex($false, $n); [void]$m.WaitOne(); $e.Set(); Start-Sleep -Seconds 3; $m.ReleaseMutex()').AddArgument($LockMutexName).AddArgument($held)
+      $h = $ps.BeginInvoke()
+      $held.Wait([TimeSpan]::FromSeconds(20)) | Should -Be $true
+      try {
+        (Use-LockMutex { 'ran' }) | Should -BeNullOrEmpty
+        ($global:LockTest.log -join "`n") | Should -Match 'skipped until the next check'
+        (Use-LockMutex -Force { 'forced' }) | Should -Be 'forced'
+      } finally {
+        [void]$ps.EndInvoke($h); $ps.Dispose()
+      }
     }
   }
 }
