@@ -166,7 +166,15 @@
     var used = qt.map(function () { return false; }), out = [];
     function groupAlts(gs, own) {
       var alts = [{ toks: own, syn: false }];
-      gs.forEach(function (g) { g.forEach(function (p) { if (p.join(' ') !== own.join(' ')) alts.push({ toks: p, syn: true }); }); });
+      // A shorter form of the query's own phrase ("smart group" for "smart
+      // computer group") counts almost as much as the phrase itself.
+      gs.forEach(function (g) {
+        g.forEach(function (p) {
+          if (p.join(' ') === own.join(' ')) return;
+          var near = p.length > 1 && p.length < own.length && p.every(function (w) { return own.indexOf(w) >= 0; });
+          alts.push({ toks: p, syn: true, near: near });
+        });
+      });
       return alts;
     }
     // Multi-word synonym phrases in the query first ("smart computer group").
@@ -199,7 +207,7 @@
   function matchField(c, toks, cache) {
     var best = { q: 0, pos: [] };
     c.alts.forEach(function (alt) {
-      var n = alt.toks.length, factor = alt.syn ? 0.6 : 1, i, k, q;
+      var n = alt.toks.length, factor = alt.syn ? (alt.near ? 0.9 : 0.6) : 1, i, k, q;
       for (i = 0; i + n <= toks.length; i++) {
         q = 1;
         for (k = 0; k < n && q > 0; k++) q = Math.min(q, cached(cache, alt.toks[k], toks[i + k].w));
@@ -299,31 +307,41 @@
       }
       if ((perArticle[d.slug] || 0) >= 2) return;
       perArticle[d.slug] = (perArticle[d.slug] || 0) + 1;
+      var snip = snippet(d.body, d.bodyToks, s.bpos);
+      if (!snip.text) {
+        // A heading with no text of its own ("Create a smart group"): show
+        // the start of its first step.
+        var next = index.docs.filter(function (x) { return x.slug === d.slug && x.order > d.order && x.body; })[0];
+        if (next) snip = snippet(next.body, next.bodyToks, []);
+      }
       out.push({ slug: d.slug, title: d.title, heading: d.heading, anchor: d.anchor, score: Math.round(s.score * 100) / 100,
-        snippet: snippet(d.body, d.bodyToks, s.bpos), headingMarks: marksFor(d.headingToks, s.hpos, 0, d.heading.length, 0) });
+        snippet: snip, headingMarks: marksFor(d.headingToks, s.hpos, 0, d.heading.length, 0) });
     });
     return out.slice(0, limit || 12);
   }
 
   // suggest offers a corrected query: each word that matches nothing is
-  // replaced by the most common indexed word within two edits.
-  function suggest(index, query) {
+  // replaced by the most common indexed word within one edit (two for
+  // words of 8+ letters), and only when the corrected query finds articles.
+  function suggest(index, query, synonyms) {
     if (!index) return [];
     var changed = false;
     var words = tokens(query).map(function (t) {
       if (STOP[t.w] || index.vocab[t.w]) return t.w;
       if (index.words.some(function (w) { return quality(t.w, w) > 0; })) return t.w;
-      var best = '', bestN = 0, bestD = 3;
+      var max = t.w.length >= 8 ? 2 : 1, best = '', bestN = 0, bestD = max + 1;
       if (t.w.length >= 4) {
         index.words.forEach(function (w) {
-          var d = dist(t.w, w, 2);
+          var d = dist(t.w, w, max);
           if (d < bestD || (d === bestD && index.vocab[w] > bestN)) { best = w; bestN = index.vocab[w]; bestD = d; }
         });
       }
-      if (best && bestD <= 2) { changed = true; return best; }
+      if (best && bestD <= max) { changed = true; return best; }
       return t.w;
     });
-    return changed ? [words.join(' ')] : [];
+    if (!changed) return [];
+    var q = words.join(' ');
+    return search(index, q, synonyms, 1).length ? [q] : [];
   }
 
   window.OrdinodeKBSearch = Object.freeze({

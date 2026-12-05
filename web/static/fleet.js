@@ -1804,10 +1804,14 @@
           var t = p.tally[pl] || {};
           return h('tr', null, h('td', { text: platformLabel(pl) }), h('td', { text: nf(t.installed) }), h('td', { text: nf(t.missing) }), h('td', { text: nf(t.unknown) }));
         }), 'No devices in scope.')));
-        // One line of examples per platform (append() would turn an array
-        // into "[object HTMLParagraphElement],…").
+        // One line of example computers per status (append() would turn an
+        // array into "[object HTMLParagraphElement],…").
+        var STATUS = { installed: 'Installed', missing: 'Missing', unknown: 'Unknown' };
         Object.keys(ex).forEach(function (k) {
-          preview.append(h('p', { class: 'small' }, h('b', { text: platformLabel(k) + ': ' }), ex[k].map(function (d) { return d.hostname + (d.match ? ' (' + d.match.name + (d.match.version ? ' ' + d.match.version : '') + ')' : ''); }).join(', ')));
+          if (!(ex[k] || []).length) return;
+          preview.append(h('p', { class: 'small' }, h('b', { text: 'Examples, ' + (STATUS[k] || k).toLowerCase() + ': ' }), ex[k].map(function (d) {
+            return (d.hostname || d.id) + (d.platform ? ' (' + platformLabel(d.platform) + (d.match ? ', ' + d.match.name + (d.match.version ? ' ' + d.match.version : '') : '') + ')' : '');
+          }).join(', ')));
         });
       }, function (e) { errEl.textContent = errMsg(e); });
     });

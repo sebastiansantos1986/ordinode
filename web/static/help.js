@@ -236,7 +236,7 @@
       results.hidden = false;
       if (!list.length) {
         status.textContent = 'No articles found for “' + q + '”.';
-        var tries = S.suggest(idx, q).concat(SUGGEST.filter(function (s) { return s.toLowerCase() !== q.toLowerCase(); })).slice(0, 4);
+        var tries = S.suggest(idx, q, window.OrdinodeKBSynonyms || []).concat(SUGGEST.filter(function (s) { return s.toLowerCase() !== q.toLowerCase(); })).slice(0, 4);
         var kids = [];
         tries.forEach(function (s, i) { if (i) kids.push(i === tries.length - 1 ? ' or ' : ', '); kids.push(suggestion(s)); });
         results.append(h('section', { class: 'card kb-empty' },

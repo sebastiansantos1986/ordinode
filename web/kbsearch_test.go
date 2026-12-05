@@ -122,7 +122,8 @@ func TestKBSearch(t *testing.T) {
 		{"notification", "send-user-popups", ""},
 		{"notifcation", "send-user-popups", ""},
 		{"alert message", "send-user-popups", ""},
-		{"smart computer group", "smart-and-static-groups", ""},
+		{"smart computer group", "smart-and-static-groups", "create-a-smart-group"},
+		{"smrat computer group", "smart-and-static-groups", "create-a-smart-group"},
 		{"dynamic group", "smart-and-static-groups", ""},
 		{"extension attribute", "track-a-software-rollout", "5-create-one-device-rule-per-version"},
 		{"jamf policy", "install-the-agent", "3-deploy-to-many-macs-with-jamf-optional"},
@@ -209,7 +210,7 @@ var used = {};
 process.stdout.write(JSON.stringify({
   d: [S.dist('agent', 'agnet', 2), S.dist('install', 'instal', 2), S.dist('abc', 'xyz12', 1)],
   a: [S.anchor('### 1. Open **Groups**'.replace(/^#+ /, ''), used), S.anchor('1. Open Groups', used), S.anchor('Integrations & sources', used), S.anchor('Fix first: what to patch first', used)],
-  s: S.suggest(IDX, 'dashbrd'),
+  s: S.suggest(IDX, 'jamg', SYN).concat(S.suggest(IDX, 'printer setup', SYN)),
   q: [S.quality('lock', 'lockout'), S.quality('ab', 'abc'), S.quality('popup', 'popups')]
 }));
 `, nil)
@@ -229,7 +230,8 @@ process.stdout.write(JSON.stringify({
 	if strings.Join(got.A, ",") != strings.Join(want, ",") {
 		t.Errorf("anchors %v, want %v", got.A, want)
 	}
-	if len(got.S) != 1 || !strings.Contains(got.S[0], "dashboard") {
+	// "jamg" -> "jamf"; "printer setup" has no close words that find anything.
+	if len(got.S) != 1 || got.S[0] != "jamf" {
 		t.Errorf("suggest = %v", got.S)
 	}
 	if got.Q[0] <= 0 || got.Q[1] != 0 || got.Q[2] <= 0 {
