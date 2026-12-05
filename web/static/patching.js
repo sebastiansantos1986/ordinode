@@ -63,7 +63,7 @@
   function viewFindings(ctx) {
     var q = ctx.query;
     var f = { platform: q.get('platform') || '', severity: q.get('severity') || '', status: q.get('status') || '' };
-    var limit = 100;
+    var limit = 50;
     return get('/findings', { platform: f.platform, severity: f.severity, status: f.status, limit: limit }).then(function (data) {
       var list = items(data);
       function go(changes) {
@@ -162,14 +162,14 @@
   // Remediation drafts
 
   function viewRemediations(ctx) {
-    return Promise.all([get('/remediations', { limit: 100 }), O.soft(get('/devices', { limit: 500 }))]).then(function (r) {
+    return Promise.all([get('/remediations', { limit: 50 }), O.soft(get('/devices', { limit: 500 }))]).then(function (r) {
       var names = {};
       items(r[1]).forEach(function (d) { names[d.id] = O.deviceName(d); });
       var card = remediationTable('Drafts', items(r[0]), names);
       if (r[0] && r[0].next_offset != null) {
         var foot = h('div', { class: 'table-foot' });
         var tbody = card.querySelector('tbody');
-        loadMore(foot, function (off) { return get('/remediations', { limit: 100, offset: off }); }, function (x) {
+        loadMore(foot, function (off) { return get('/remediations', { limit: 50, offset: off }); }, function (x) {
           tbody.append(remediationTable('', [x], names).querySelector('tbody tr'));
         }, r[0].next_offset);
         card.append(foot);

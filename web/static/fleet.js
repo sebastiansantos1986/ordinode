@@ -29,8 +29,11 @@
     not_configured: ['Not connected', 'gray'], disabled: ['Disabled', 'gray'], no_permission: ['No permission', 'orange'], not_run: ['Not run', 'gray']
   };
 
-  function sevPill(s) { return pill(SEVERITY[s] || s || 'Unknown', O.sevColor(s)); }
-  function riskText(s) { return statusText(SEVERITY[s] || s || 'Unknown', O.sevColor(s)); }
+  // Colour only where action is needed: critical red, high orange, the rest
+  // neutral.
+  function calmColor(s) { return s === 'critical' ? 'red' : s === 'high' ? 'orange' : 'gray'; }
+  function sevPill(s) { return pill(SEVERITY[s] || s || 'Unknown', calmColor(s)); }
+  function riskText(s) { return statusText(SEVERITY[s] || s || 'Unknown', calmColor(s)); }
   function osStatus(s) { var v = OS_STATUS[s] || OS_STATUS.unknown; return statusText(v[0], v[1]); }
   function sourceState(st) { var v = SOURCE_STATE[st] || [st || 'Unknown', 'gray']; return pill(v[0], v[1]); }
   function pct(v) { return v === null || v === undefined ? '—' : (Math.round(v * 10) / 10) + '%'; }
@@ -251,7 +254,7 @@
   function viewPosture(ctx) {
     var q = ctx.query;
     var filt = { q: q.get('q') || '', platform: q.get('platform') || '', risk: q.get('risk') || '', source: q.get('source') || '', issue: q.get('issue') || '', app: q.get('app') || '', appPlatform: q.get('app_platform') || '' };
-    var limit = 100;
+    var limit = 50;
     // The device table is paged and filtered by the server.
     function deviceParams(offset) {
       return { q: filt.q, platform: filt.platform, risk: filt.risk, source: filt.source, issue: filt.issue, app: filt.app, app_platform: filt.appPlatform, offset: offset || '', limit: limit };
@@ -435,14 +438,14 @@
         list.forEach(function (d) {
           var top = (d.issues || [])[0];
           listBody.append(h('tr', null,
-            h('td', { class: 'wrap-sm' }, h('a', { class: 'name', href: fleetDeviceHref(d, 'posture'), text: d.hostname || d.serial_number || d.id }),
-              h('div', { class: 'cell-sub', text: [(d.user || {}).name || (d.user || {}).email, d.serial_number].filter(Boolean).join(' · ') })),
-            h('td', null, osLabel(d.os, d.platform), h('div', { class: 'cell-sub' }, osStatus(d.os_status))),
+            h('td', { class: 'cell-trunc' }, h('a', { class: 'name', href: fleetDeviceHref(d, 'posture'), text: d.hostname || d.serial_number || d.id }),
+              O.trunc([(d.user || {}).name || (d.user || {}).email, d.serial_number].filter(Boolean).join(' · '))),
+            h('td', null, osLabel(d.os, d.platform), h('div', { class: 'cell-sub', text: (OS_STATUS[d.os_status] || OS_STATUS.unknown)[0] })),
             h('td', { text: O.sourceList(d.sources).map(function (k) { return O.SOURCE_SHORT[k]; }).join(' · ') || '—' }),
             h('td', null, timeEl(d.last_check_in, true)),
             h('td', { text: boolText(d.encrypted) }),
             h('td', null, riskText(d.risk_level), h('div', { class: 'cell-sub', text: 'score ' + d.risk_score })),
-            h('td', { class: 'wrap' }, top ? [sevPill(top.severity), ' ', top.title, (d.issues.length > 1 ? h('span', { class: 'muted small', text: ' +' + (d.issues.length - 1) + ' more' }) : null)] : h('span', { class: 'text-green', text: 'No issues' }))));
+            h('td', { class: 'wrap' }, top ? [top.title, h('span', { class: 'muted small', text: ' · ' + (SEVERITY[top.severity] || top.severity || '').toLowerCase() }), (d.issues.length > 1 ? h('span', { class: 'muted small', text: ' +' + (d.issues.length - 1) + ' more' }) : null)] : h('span', { class: 'muted', text: 'No issues' }))));
         });
         if (!pg.count) {
           listBody.append(h('tr', null, h('td', { class: 'empty', colspan: 7, text: pg.error ? pg.error : pg.total ? 'No devices match these filters.' : 'No devices yet. Enroll computers, install the Ordinode Agent or connect a source under Settings › Integrations & sources.' })));
@@ -1004,6 +1007,33 @@
   // ---------------------------------------------------------------------
   // Vulnerabilities
 
+  // feedsLine: one muted line with each feed's age ("Feeds: Apple 5 h ago ·
+  // Microsoft 5 h ago"); a feed that is not live says so in words.
+  var FEED_SHORT = { apple: 'Apple', microsoft: 'Microsoft', nvd: 'NIST NVD', kev: 'CISA KEV', epss: 'FIRST EPSS', crowdstrike: 'CrowdStrike' };
+  function feedsLine(feeds) {
+    if (!feeds.length) return null;
+    var parts = [];
+    feeds.forEach(function (f, i) {
+      var name = FEED_SHORT[f.kind] || FEED_SHORT[f.name] || f.label || f.kind;
+      var when = f.state === 'syncing' ? 'downloading…' : f.state === 'ok' || f.state === 'stale' ? (f.synced_at ? fmtAgo(f.synced_at) : 'not yet') : (SOURCE_STATE[f.state] || [f.state || 'unknown'])[0].toLowerCase();
+      var bad = f.state === 'error' || f.state === 'stale' || f.state === 'no_permission';
+      if (i) parts.push(' · ');
+      parts.push(h('span', { class: bad ? 'text-orange' : null, title: (f.label || name) + (f.count ? ' · ' + nf(f.count) + ' records' : '') + (f.error ? ' · ' + f.error : '') + (f.synced_at ? ' · updated ' + O.fmtTime(f.synced_at) : '') },
+        name + ' ' + when));
+    });
+    return h('p', { class: 'muted small feeds-line' }, 'Feeds: ', parts);
+  }
+
+  // productCell: the first affected product on one line, "+N more" with the
+  // full list in the tooltip.
+  function productCell(products) {
+    var list = products || [];
+    if (!list.length) return h('td', { text: '—' });
+    return h('td', { class: 'one-line', title: list.join('\n') },
+      h('span', { class: 'trunc-inline', text: list[0] }),
+      list.length > 1 ? h('span', { class: 'muted small', text: ' +' + (list.length - 1) + ' more' }) : null);
+  }
+
   function viewVulnerabilities(ctx) {
     return get('/posture/vulnerabilities').then(function (rep) {
       var sum = rep.summary || {};
@@ -1016,9 +1046,7 @@
         O.statTile('Known exploited', nf(kev), 'In the CISA KEV catalog', null),
         O.statTile('Devices reporting', nf(sum.devices_reporting), 'with vulnerability data', null));
       var feeds = (rep.feeds || []).concat(rep.intel || [], rep.source && rep.source.name ? [Object.assign({ kind: 'crowdstrike' }, rep.source)] : []);
-      var feedLine = h('ul', { class: 'source-strip' }, feeds.map(function (f) {
-        return h('li', { class: 'source-chip' }, h('div', null, h('b', { text: f.label || f.kind }), h('div', { class: 'cell-sub', text: f.synced_at ? 'Updated ' + fmtAgo(f.synced_at) + (f.count ? ' · ' + nf(f.count) + ' records' : '') : (f.error || '') })), sourceState(f.state));
-      }));
+      var feedLine = feedsLine(feeds);
 
       var qText = h('input', { type: 'search', placeholder: 'Search CVE, product or KB', 'aria-label': 'Search vulnerabilities' });
       var sev = select([['', 'All severities'], ['critical', 'Critical'], ['high', 'High'], ['medium', 'Medium'], ['low', 'Low']], '', { 'aria-label': 'Severity' });
@@ -1027,7 +1055,7 @@
       var pri = select([['', 'Any priority'], ['fix_now', 'Fix now'], ['this_week', 'This week'], ['this_month', 'This month'], ['watch', 'Watch']], '', { 'aria-label': 'Priority' });
       var tbody = h('tbody');
       var foot = h('div', { class: 'table-foot' });
-      var shown = 100;
+      var PAGE = 50, shown = PAGE;
       function draw() {
         var t = qText.value.trim().toLowerCase();
         var rows = list.filter(function (v) {
@@ -1044,21 +1072,21 @@
           tbody.append(h('tr', null,
             h('td', { class: 'mono' }, h('a', { href: 'https://nvd.nist.gov/vuln/detail/' + enc(v.cve), target: '_blank', rel: 'noopener', text: v.cve })),
             h('td', null, priorityPill(v.priority), h('div', { class: 'cell-sub', text: 'Risk ' + (v.risk || 0) })),
-            h('td', null, sevPill(String(v.severity || '').toLowerCase())),
+            h('td', { text: SEVERITY[String(v.severity || '').toLowerCase()] || v.severity || '—' }),
             h('td', { text: v.score != null ? String(v.score) : '—' }),
             h('td', { text: v.epss != null ? epssText(v.epss) : '—', title: 'Chance of exploitation in the next 30 days (FIRST EPSS)' }),
-            h('td', null, v.kev ? pill('Known exploited', 'red') : (v.exploit || '—')),
-            h('td', { class: 'wrap-sm', text: (v.products || []).join(', ') || '—' }),
+            h('td', null, v.kev ? h('b', { text: 'Known exploited', title: 'In the CISA Known Exploited Vulnerabilities catalog' }) : (v.exploit || '—')),
+            productCell(v.products),
             h('td', null, h('a', { href: exploreHref('e/ Device r/ ( e/ Vulnerability f/ CVE = ' + v.cve + ' )'), text: nf(v.devices) })),
             h('td', { class: 'wrap-sm', text: v.fixed_in || (v.kbs || []).join(', ') || (v.remediation || []).join(', ') || '—' }),
-            h('td', { text: (v.sources || []).join(', ') || '—' })));
+            h('td', { class: 'muted', text: (v.sources || []).map(function (x) { return SOURCE_NAMES[x] || x; }).join(', ') || '—' })));
         });
         if (!rows.length) tbody.append(h('tr', null, h('td', { class: 'empty', colspan: 10, text: list.length ? 'No vulnerabilities match these filters.' : 'No vulnerability data yet. Connect CrowdStrike Spotlight or wait for the Apple / Microsoft feeds to load.' })));
         clear(foot);
         foot.append(h('span', { class: 'muted', text: 'Showing ' + nf(Math.min(shown, rows.length)) + ' of ' + nf(rows.length) }));
-        if (rows.length > shown) foot.append(button('Show more', function () { shown += 100; draw(); }, 'btn-small'));
+        if (rows.length > shown) foot.append(button('Show more', function () { shown += PAGE; draw(); }, 'btn-small'));
       }
-      [qText, sev, pri, expl, src].forEach(function (el) { el.addEventListener(el === qText ? 'input' : 'change', function () { shown = 100; draw(); }); });
+      [qText, sev, pri, expl, src].forEach(function (el) { el.addEventListener(el === qText ? 'input' : 'change', function () { shown = PAGE; draw(); }); });
       draw();
       ctx.mount(crumbs([['Security posture'], ['Vulnerabilities']]),
         pageHead('Vulnerabilities', 'Open CVEs ranked by risk: apps (NIST NVD), macOS and Windows (Apple / Microsoft), CrowdStrike Spotlight, with CISA KEV and EPSS', [
@@ -1076,7 +1104,7 @@
   // ---------------------------------------------------------------------
   // Fix first: ranked recommendations (what to patch first and why)
 
-  var PRIORITY = { fix_now: ['Fix now', 'red'], this_week: ['This week', 'orange'], this_month: ['This month', 'blue'], watch: ['Watch', 'gray'] };
+  var PRIORITY = { fix_now: ['Fix now', 'red'], this_week: ['This week', 'orange'], this_month: ['This month', 'gray'], watch: ['Watch', 'gray'] };
   function priorityPill(p) { var v = PRIORITY[p] || PRIORITY.watch; return pill(v[0], v[1]); }
   function epssText(x) { var p = x * 100; return (p >= 10 ? p.toFixed(0) : p >= 1 ? p.toFixed(1) : p.toFixed(2)) + '%'; }
   var SOURCE_NAMES = { nvd: 'NIST NVD', crowdstrike: 'CrowdStrike', apple: 'Apple', microsoft: 'Microsoft' };
@@ -1102,30 +1130,38 @@
       ['Devices', nf(r.devices)], ['CVEs', nf(r.cves)],
       ['Actively exploited', nf(r.exploited)], ['Critical', nf(r.critical)],
       ['Exploit chance (30 days)', r.max_epss != null ? epssText(r.max_epss) : '—'], ['Risk', String(r.risk) + ' / 100']];
+    var acts = recActions(r);
+    // The first action is the card's primary button; the rest go in Details.
+    var primary = acts[0] || null;
+    if (primary && primary.classList.contains('btn-primary') === false) primary.classList.add('btn-primary');
+    var nums = [plural(r.devices || 0, 'device'), plural(r.exploited || 0, 'exploited CVE'), 'risk ' + r.risk + ' / 100'];
     return h('article', { class: 'card rec-card rec-' + (r.priority || 'watch'), 'aria-label': r.title },
-      h('div', { class: 'rec-head' },
+      h('div', { class: 'rec-row' },
         h('span', { class: 'rec-rank', text: '#' + rank }),
-        priorityPill(r.priority),
-        h('span', { class: 'muted small', text: (r.kind === 'os' ? 'Operating system' : 'App') + ' · ' + platformLabel(r.platform) })),
-      h('h3', { class: 'rec-title', text: r.title }),
-      h('p', { class: 'rec-why', text: r.why }),
-      h('dl', { class: 'rec-facts' }, facts.map(function (f) { return h('div', null, h('dt', { text: f[0] }), h('dd', { text: f[1] })); })),
-      r.remediation && !r.target ? h('p', { class: 'small', text: 'How to fix: ' + r.remediation }) : null,
-      r.outdated ? h('p', { class: 'rec-warn small' }, h('b', { text: plural(r.outdated, 'device') + ' very outdated' }),
-        ' (3 or more major versions behind ' + r.target + '). They carry most of these CVEs: update them first or check whether the app is still needed.') : null,
-      (r.worst_devices || []).length ? h('details', { class: 'rec-devices' }, h('summary', { text: 'Devices with the most vulnerabilities' }),
-        h('div', { class: 'inner-table' }, h('table', { class: 'tbl' }, h('thead', null, h('tr', null, ['Device', 'User', 'Installed', 'CVEs'].map(function (t) { return h('th', { scope: 'col', text: t }); }))),
-          h('tbody', null, r.worst_devices.map(function (d) {
-            return h('tr', null, h('td', null, h('a', { href: '#/posture/devices/' + enc(d.id), text: d.hostname })),
-              h('td', { text: d.user || '—' }),
-              h('td', null, h('span', { class: 'mono', text: d.version || '—' }), d.outdated ? [' ', pill('Very outdated', 'red')] : null),
-              h('td', { text: nf(d.cves) }));
-          }))))) : null,
-      h('div', { class: 'rec-cves' }, h('span', { class: 'muted small', text: 'Top CVEs: ' }),
-        (r.top_cves || []).map(function (c) { return h('a', { class: 'chip mono', href: 'https://nvd.nist.gov/vuln/detail/' + enc(c), target: '_blank', rel: 'noopener', text: c }); })),
-      h('div', { class: 'rec-foot' },
-        h('span', { class: 'muted small', text: 'Source: ' + (r.sources || []).map(function (s) { return SOURCE_NAMES[s] || s; }).join(', ') }),
-        h('div', { class: 'form-actions' }, recActions(r))));
+        h('div', { class: 'rec-main' },
+          h('h3', { class: 'rec-title', text: r.title }),
+          h('p', { class: 'rec-nums' }, priorityPill(r.priority), ' ',
+            h('span', { class: 'muted small', text: nums.join(' · ') + ' · ' + (r.kind === 'os' ? 'Operating system' : 'App') + ' · ' + platformLabel(r.platform) }))),
+        h('div', { class: 'rec-act' }, primary)),
+      h('details', { class: 'rec-devices' }, h('summary', { text: 'Details' + ((r.worst_devices || []).length ? ' and devices' : '') }),
+        h('div', { class: 'rec-detail' },
+          r.why ? h('p', { class: 'rec-why', text: r.why }) : null,
+          h('dl', { class: 'rec-facts' }, facts.map(function (f) { return h('div', null, h('dt', { text: f[0] }), h('dd', { text: f[1] })); })),
+          r.remediation && !r.target ? h('p', { class: 'small', text: 'How to fix: ' + r.remediation }) : null,
+          r.outdated ? h('p', { class: 'small' }, h('b', { text: plural(r.outdated, 'device') + ' very outdated' }),
+            ' (3 or more major versions behind ' + r.target + '). They carry most of these CVEs: update them first or check whether the app is still needed.') : null,
+          (r.worst_devices || []).length ? h('div', { class: 'inner-table' }, h('table', { class: 'tbl' }, h('caption', { class: 'sr-only', text: 'Devices with the most vulnerabilities' }),
+            h('thead', null, h('tr', null, ['Device', 'User', 'Installed', 'CVEs'].map(function (t) { return h('th', { scope: 'col', text: t }); }))),
+            h('tbody', null, r.worst_devices.map(function (d) {
+              return h('tr', null, h('td', null, h('a', { href: '#/posture/devices/' + enc(d.id), text: d.hostname })),
+                h('td', null, O.trunc(d.user || '—', 'trunc-cell')),
+                h('td', null, h('span', { class: 'mono', text: d.version || '—' }), d.outdated ? [' ', pill('Very outdated', 'red')] : null),
+                h('td', { text: nf(d.cves) }));
+            })))) : null,
+          (r.top_cves || []).length ? h('p', { class: 'small' }, h('span', { class: 'muted', text: 'Top CVEs: ' }),
+            r.top_cves.map(function (c, i) { return [i ? ', ' : '', h('a', { class: 'mono', href: 'https://nvd.nist.gov/vuln/detail/' + enc(c), target: '_blank', rel: 'noopener', text: c })]; })) : null,
+          h('p', { class: 'muted small', text: 'Source: ' + (r.sources || []).map(function (x) { return SOURCE_NAMES[x] || x; }).join(', ') }),
+          acts.length > 1 ? h('div', { class: 'form-actions' }, acts.slice(1)) : null)));
   }
 
   function viewFixFirst(ctx) {
@@ -1136,6 +1172,8 @@
       var pri = select([['', 'Any priority'], ['fix_now', 'Fix now'], ['this_week', 'This week'], ['this_month', 'This month'], ['watch', 'Watch']], q.get('priority') || '', { 'aria-label': 'Priority' });
       var kind = select([['', 'Apps and OS'], ['app', 'Apps'], ['os', 'Operating system']], q.get('kind') || '', { 'aria-label': 'Kind' });
       var listEl = h('div', { class: 'rec-list' });
+      var moreEl = h('div', { class: 'table-foot' });
+      var PAGE = 20, shown = PAGE;
       var count = function (p) { return recs.filter(function (r) { return r.priority === p; }).length; };
       var exploited = recs.reduce(function (n, r) { return n + (r.exploited || 0); }, 0);
       var tiles = h('div', { class: 'stats' },
@@ -1145,6 +1183,7 @@
         O.statTile('Fixes suggested', nf(recs.length), 'ranked by risk and reach', null));
       function draw() {
         clear(listEl);
+        clear(moreEl);
         var rows = recs.filter(function (r) {
           return (!plat.value || r.platform === plat.value) && (!pri.value || r.priority === pri.value) && (!kind.value || r.kind === kind.value);
         });
@@ -1154,9 +1193,20 @@
               'No open vulnerabilities found. Nothing to fix right now.') }));
           return;
         }
-        rows.forEach(function (r, i) { listEl.append(recCard(r, i + 1)); });
+        rows.slice(0, shown).forEach(function (r, i) { listEl.append(recCard(r, i + 1)); });
+        O.applyRole(listEl);
+        moreEl.append(h('span', { class: 'muted', text: 'Showing ' + nf(Math.min(shown, rows.length)) + ' of ' + nf(rows.length) }));
+        if (rows.length > shown) {
+          moreEl.append(button('Show ' + Math.min(PAGE, rows.length - shown) + ' more', function () {
+            var first = shown;
+            shown += PAGE;
+            draw();
+            var next = listEl.children[first] && listEl.children[first].querySelector('.rec-title');
+            if (next) { next.setAttribute('tabindex', '-1'); next.focus({ preventScroll: true }); }
+          }, 'btn-small'));
+        }
       }
-      [plat, pri, kind].forEach(function (el) { el.addEventListener('change', draw); });
+      [plat, pri, kind].forEach(function (el) { el.addEventListener('change', function () { shown = PAGE; draw(); }); });
       draw();
       var intel = (rep.intel || []).concat(rep.feeds || []);
       var strip = h('ul', { class: 'source-strip' }, intel.map(function (f) {
@@ -1169,7 +1219,7 @@
         rep.intel_loading ? h('p', { class: 'notice', role: 'status', text: (rep.intel_progress || 'Downloading vulnerability data') + '. The first download takes a few minutes; suggestions update as it arrives.' }) : null,
         tiles,
         h('div', { class: 'toolbar' }, plat, pri, kind),
-        listEl,
+        listEl, moreEl,
         h('details', { class: 'card' }, h('summary', { text: 'How Ordinode ranks fixes' }),
           h('p', { class: 'small', text: 'Each CVE gets a risk score from 0 to 100: its severity (CVSS × 7), plus its chance of being exploited in the next 30 days (FIRST EPSS), plus 10 when a public exploit exists. CVEs in the CISA Known Exploited Vulnerabilities catalog score at least 85.' }),
           h('p', { class: 'small', text: 'Fix now = the update clears at least one actively exploited CVE (CISA KEV). This week = critical or likely to be exploited. This month = high. Within each, fixes are ordered by how many exploited CVEs they clear, the highest exploit chance, critical CVEs and how many devices they reach.' }),
@@ -1182,7 +1232,9 @@
   // Compliance: macOS benchmarks (macOS Security Compliance Project)
 
   var ENFORCE = { profile: ['Profile', 'blue'], script: ['Check script', 'gray'], manual: ['Manual', 'gray'], inherent: ['Built in', 'green'] };
-  function enforcePill(e) { var v = ENFORCE[e] || [e, 'gray']; return pill(v[0], v[1]); }
+  // enforceText: how a rule is enforced, as plain text (the result column
+  // carries the row's one colour).
+  function enforceText(e) { var v = ENFORCE[e] || [e, 'gray']; return h('span', { text: v[0] }); }
 
   function resultBar(r) {
     if (!r.scored) return h('span', { class: 'muted small', text: 'Not scored' });
@@ -1190,7 +1242,7 @@
     if (!total) return h('span', { class: 'muted small', text: '—' });
     if (!r.pass && !r.fail) return h('span', { class: 'muted small', text: 'No result yet' });
     return h('div', null,
-      r.fail ? statusText(nf(r.fail) + ' failing', 'red') : statusText('Passing', 'green'),
+      r.fail ? statusText(nf(r.fail) + ' failing', 'red') : h('span', { text: 'Passing' }),
       h('div', { class: 'cell-sub', text: nf(r.pass) + ' pass' + (r.unknown ? ' · ' + nf(r.unknown) + ' no result' : '') + (r.source === 'inventory' ? ' · from Jamf inventory' : '') }));
   }
 
@@ -1384,7 +1436,8 @@
         return b;
       }
       var selected = {};
-      var selBtn = button('Download profiles for selected rules', null, 'btn-small');
+      var selecting = false;
+      var selBtn = button('Download profiles for selected rules', null, 'btn-small btn-primary');
       selBtn.disabled = true;
       selBtn.addEventListener('click', O.busy(selBtn, function () {
         var ids = Object.keys(selected).filter(function (k) { return selected[k]; });
@@ -1394,6 +1447,17 @@
         var n = Object.keys(selected).filter(function (k) { return selected[k]; }).length;
         selBtn.disabled = !n;
         selBtn.textContent = n ? 'Download profiles for ' + plural(n, 'selected rule') : 'Download profiles for selected rules';
+      }
+      // Profile checkboxes only show after "Select profiles to download".
+      var selCtl = h('span', { class: 'sel-ctl' });
+      function drawSelCtl() {
+        clear(selCtl);
+        if (!selecting) {
+          selCtl.append(button('Select profiles to download', function () { selecting = true; drawSelCtl(); drawRules(); var b = listEl.querySelector('input[type=checkbox]'); if (b) b.focus(); }, 'btn-small'));
+          return;
+        }
+        updateSel();
+        selCtl.append(selBtn, button('Cancel', function () { selecting = false; selected = {}; drawSelCtl(); drawRules(); }, 'btn-small'));
       }
 
       var rules = rep.rules || [];
@@ -1405,7 +1469,7 @@
         O.statTile('Profiles to deploy', nf(rep.profiles), 'enforce ' + nf(rules.filter(function (r) { return r.enforcement === 'profile'; }).length) + ' rules', null));
 
       var jamfSlot = h('div');
-      var setup = h('section', { class: 'card setup-card', 'aria-labelledby': 'cmp-setup' },
+      var setupCard = h('div', { class: 'setup-card' },
         rep.jamf_setup ? h('div', { class: 'card-head' }, h('h2', { id: 'cmp-setup', text: rep.script_macs ? 'Keep Jamf up to date' : 'Get full results' }),
           button('Set up in Jamf', function () { jamfSetupPanel(jamfSlot, rep, baseline, macos, title, selected); }, 'btn-primary', { 'data-write': true })) : null,
         rep.jamf_setup ? h('p', { class: 'small', text: 'Ordinode creates the check script, the "' + (rep.ea_name || 'Ordinode Compliance') + '" extension attribute, a daily policy and (if you choose) the profiles in Jamf for you. Or do it by hand:' }) : null,
@@ -1413,17 +1477,25 @@
         h(rep.jamf_setup ? 'h3' : 'h2', { id: rep.jamf_setup ? null : 'cmp-setup', text: rep.jamf_setup ? 'By hand' : (rep.script_macs ? 'Deploy and keep checking' : 'Get full results in 3 steps') }),
         h('ol', { class: 'steps' },
           h('li', null, h('b', { text: 'Enforce the settings. ' }), 'Download the configuration profiles and upload them to Jamf Pro (Computers › Configuration Profiles › Upload). Scope them to a test group first.',
-            h('div', { class: 'form-actions' }, dl('Download ' + plural(rep.profiles, 'profile') + ' (.zip)', '/compliance/profiles.zip', base, 'profiles.zip', 'btn-small btn-primary'), selBtn)),
+            h('div', { class: 'form-actions' }, dl('Download ' + plural(rep.profiles, 'profile') + ' (.zip)', '/compliance/profiles.zip', base, 'profiles.zip', 'btn-small btn-primary'),
+              h('span', { class: 'muted small', text: 'Or pick rules: Select profiles to download, above the rules.' }))),
           h('li', null, h('b', { text: 'Check every Mac. ' }), 'Add the check script to Jamf (Settings › Scripts) and run it from a policy: trigger Recurring check-in, once a day, scoped to your macOS ' + macos + ' Macs. It only reads settings; it changes nothing.',
             h('div', { class: 'form-actions' }, dl('Download check script', '/compliance/script', Object.assign({ kind: 'check' }, base), 'check.sh'))),
           h('li', null, h('b', { text: 'Report the results. ' }), 'Create a computer extension attribute named "' + (rep.ea_name || 'Ordinode Compliance') + '" (data type String, input type Script) with this script. Ordinode reads it at the next Jamf sync and scores every rule on every Mac.',
             h('div', { class: 'form-actions' }, dl('Download extension attribute', '/compliance/script', Object.assign({ kind: 'ea' }, base), 'ea.sh')))),
         !rep.script_macs ? h('p', { class: 'card-note', text: 'Until then, Ordinode scores the rules it can see in Jamf inventory (FileVault, Gatekeeper, System Integrity Protection, firewall).' }) : null);
+      var partial = rep.partial || !rep.script_macs;
+      var setup = h('details', { class: 'card setup-banner' + (partial ? ' is-partial' : '') },
+        h('summary', null, partial ? [h('b', { text: 'Partial results.' }), ' Finish setup →'] : 'Setup and downloads'),
+        setupCard);
 
       var qText = h('input', { type: 'search', placeholder: 'Search rules, CIS or NIST IDs', 'aria-label': 'Search rules' });
       var stSel = select([['', 'Any result'], ['fail', 'Failing'], ['pass', 'Passing'], ['unknown', 'No result yet']], '', { 'aria-label': 'Result' });
       var enSel = select([['', 'Any enforcement'], ['profile', 'Profile'], ['script', 'Check script'], ['manual', 'Manual'], ['inherent', 'Built in']], '', { 'aria-label': 'Enforcement' });
       var listEl = h('div');
+      var failFirst = function (a, b) { return (b.fail ? 1 : 0) - (a.fail ? 1 : 0); };
+      // A group with failing rules opens on just those; the rest are a click away.
+      var showAll = {};
       function drawRules() {
         clear(listEl);
         var t = qText.value.trim().toLowerCase();
@@ -1437,17 +1509,27 @@
         });
         var sections = [];
         rows.forEach(function (r) { if (sections.indexOf(r.section) < 0) sections.push(r.section); });
+        var failCount = function (sec) { return rows.filter(function (r) { return r.section === sec && r.fail; }).length; };
+        // Groups with failing rules first (stable otherwise); only they open.
+        sections = sections.map(function (sec, i) { return [sec, i, failCount(sec)]; })
+          .sort(function (a, b) { return (b[2] ? 1 : 0) - (a[2] ? 1 : 0) || a[1] - b[1]; }).map(function (x) { return x[0]; });
+        var narrowed = !!(t || stSel.value || enSel.value);
         if (!rows.length) listEl.append(h('p', { class: 'empty card', text: 'No rules match these filters.' }));
         sections.forEach(function (sec) {
-          var rs = rows.filter(function (r) { return r.section === sec; });
+          var rs = rows.filter(function (r) { return r.section === sec; }).sort(failFirst);
           var failing = rs.filter(function (r) { return r.fail; }).length;
-          listEl.append(h('details', { class: 'card', open: failing > 0 || sections.length === 1 ? true : null },
-            h('summary', null, h('b', { text: sec }), ' · ' + plural(rs.length, 'rule') + (failing ? ' · ' : ''), failing ? statusText(failing + ' failing', 'red') : null),
+          var open = failing > 0 || sections.length === 1 || (narrowed && rows.length <= 25);
+          var total = rs.length;
+          var hiddenN = failing && !narrowed && !selecting && !showAll[sec] ? total - failing : 0;
+          if (hiddenN) rs = rs.filter(function (r) { return r.fail; });
+          var moreBtn = hiddenN ? h('div', { class: 'group-more' }, button('Show the ' + plural(hiddenN, 'other rule') + ' in ' + sec, function () { showAll[sec] = true; drawRules(); }, 'btn-small')) : null;
+          listEl.append(h('details', { class: 'card rule-group', open: open ? true : null },
+            h('summary', null, h('b', { text: sec }), ' · ' + plural(total, 'rule') + (failing ? ' · ' : ''), failing ? statusText(failing + ' failing', 'red') : null),
             h('div', { class: 'inner-table' }, h('table', { class: 'tbl tbl-min-960' },
-              h('thead', null, h('tr', null, ['', 'Rule', 'How it is enforced', 'Value', 'Result'].map(function (x) { return h('th', { scope: 'col', text: x }); }))),
+              h('thead', null, h('tr', null, (selecting ? [srOnly('Select')] : []).concat(['Rule', 'How it is enforced', 'Value', 'Result']).map(function (x) { return x instanceof Node ? h('th', { scope: 'col', class: 'check' }, x) : h('th', { scope: 'col', text: x }); }))),
               h('tbody', null, rs.map(function (r) {
                 var box = null;
-                if (r.enforcement === 'profile') {
+                if (selecting && r.enforcement === 'profile') {
                   box = h('input', { type: 'checkbox', 'aria-label': 'Select ' + r.title });
                   box.checked = !!selected[r.id];
                   box.addEventListener('change', function () { selected[r.id] = box.checked; updateSel(); });
@@ -1459,23 +1541,24 @@
                   r.check ? h('div', null, h('div', { class: 'cell-sub', text: 'Check (expected: ' + r.expected + ')' }), h('pre', { class: 'code-block', text: r.check })) : null,
                   (r.nist || []).length ? h('p', { class: 'cell-sub', text: 'NIST 800-53: ' + r.nist.join(', ') }) : null);
                 return h('tr', null,
-                  h('td', null, box),
+                  selecting ? h('td', { class: 'check' }, box) : null,
                   h('td', { class: 'wrap' }, h('b', { text: r.title }), h('div', { class: 'cell-sub mono', text: r.id + ((r.cis || []).length ? ' · CIS ' + r.cis.join(', ') : '') }), more),
-                  h('td', null, enforcePill(r.enforcement), r.severity ? h('div', { class: 'cell-sub', text: 'STIG severity: ' + r.severity }) : null),
+                  h('td', null, enforceText(r.enforcement), r.severity ? h('div', { class: 'cell-sub', text: 'STIG severity: ' + r.severity }) : null),
                   h('td', { class: 'mono', text: r.value || '—' }),
                   h('td', null, resultBar(r)));
-              }))))));
+              })))), moreBtn));
         });
       }
       [qText].forEach(function (el) { el.addEventListener('input', drawRules); });
       [stSel, enSel].forEach(function (el) { el.addEventListener('change', drawRules); });
+      drawSelCtl();
       drawRules();
 
       var devs = rep.devices || [];
       var devTable = h('details', { class: 'card' }, h('summary', null, h('b', { text: 'Macs' }), ' · ' + plural(devs.length, 'Mac') + ' on macOS ' + macos + ' (lowest score first)'),
         h('div', { class: 'inner-table' }, table('tbl-min-720', 'Mac compliance', ['Mac', 'User', 'macOS', 'Score', 'Failing rules', 'Results from'], devs.slice(0, 500).map(function (d) {
           return h('tr', null, h('td', null, h('a', { href: '#/posture/devices/' + enc(d.id), text: d.hostname })),
-            h('td', { text: d.user || '—' }), h('td', { text: d.os || '—' }),
+            h('td', null, O.trunc(d.user || '—', 'trunc-cell')), h('td', { text: d.os || '—' }),
             h('td', { text: d.score != null ? d.score + '%' : '—' }),
             h('td', { class: 'wrap-sm', title: (d.failed || []).join(', '), text: d.fail ? nf(d.fail) : (d.score != null ? '0' : '—') }),
             h('td', null, d.source === 'script' ? h('span', null, 'Check script', d.checked_at ? h('div', { class: 'cell-sub' }, timeEl(d.checked_at, true)) : null) : d.source === 'inventory' ? 'Jamf inventory' : '—'));
@@ -1485,7 +1568,7 @@
         pageHead('Compliance', 'macOS security benchmarks: ' + title + ' on macOS ' + macos + '. Rules from the macOS Security Compliance Project (NIST, Apple, CIS, DISA).', []),
         h('div', { class: 'toolbar' }, platformTabs('macos'), bSel, vSel),
         tiles, setup,
-        h('div', { class: 'toolbar' }, h('label', { class: 'filter-box' }, qText), stSel, enSel),
+        h('div', { class: 'toolbar' }, h('label', { class: 'filter-box' }, qText), stSel, enSel, h('span', { class: 'grow' }), selCtl),
         listEl, devTable,
         h('p', { class: 'muted small', text: 'Rules: ' + (rep.source || 'macOS Security Compliance Project') + '. CIS Benchmark references are mapping IDs only.' }));
     });
@@ -1767,7 +1850,7 @@
   function viewAppInventory(ctx) {
     var q = ctx.query;
     var filt = { names: q.getAll('name'), app: q.get('app') || '', version: q.get('version') || '', platform: q.get('platform') || '', sort: q.get('sort') || 'computer', show: q.get('show') === 'missing' ? 'missing' : '' };
-    var pageSize = 100;
+    var pageSize = 50;
     var shown = pageSize;
     var appIn = h('input', { type: 'search', 'aria-label': 'Find applications', placeholder: 'Find apps to add, e.g. Forcepoint', value: filt.names.length ? '' : filt.app, name: 'app', autocomplete: 'off' });
     var verIn = h('input', { type: 'search', 'aria-label': 'Version', placeholder: 'Versions: 30.9, 30.8.136 or <30.9', value: filt.version, name: 'version', class: 'input-narrow' });
@@ -1911,15 +1994,15 @@
         clear(body);
         (r.rows || []).forEach(function (x) {
           body.append(h('tr', null,
-            h('td', { class: 'wrap-sm' }, h('a', { class: 'name', href: '#/posture/devices/' + enc(x.device_id), text: x.computer || x.serial || x.device_id }),
-              h('div', { class: 'cell-sub', text: [x.user, x.serial].filter(Boolean).join(' · ') })),
+            h('td', { class: 'cell-trunc' }, h('a', { class: 'name', href: '#/posture/devices/' + enc(x.device_id), text: x.computer || x.serial || x.device_id }),
+              O.trunc([x.user, x.serial].filter(Boolean).join(' · '))),
             h('td', { text: platformLabel(x.platform) }),
             h('td', { class: 'wrap-sm' },
               x.status === 'missing' ? h('span', { class: 'text-red', text: 'Not installed' })
                 : x.status === 'no_inventory' ? h('span', { class: 'muted', text: 'No app inventory' })
                 : [h('b', { text: x.app }), x.status === 'other_version' ? h('div', { class: 'cell-sub text-orange', text: 'Other version installed' }) : (x.publisher ? h('div', { class: 'cell-sub', text: x.publisher }) : null)]),
             h('td', { class: 'mono', text: x.version || '—' }),
-            h('td', { class: 'wrap mono small', text: x.path || '—' }),
+            h('td', { class: 'mono small' }, x.path ? O.trunc(x.path, 'trunc-path') : '—'),
             h('td', null, ts(x.jamf_last_check_in)),
             h('td', null, ts(x.intune_last_check_in)),
             h('td', null, ts(x.crowdstrike_last_seen))));
@@ -2002,9 +2085,12 @@
 
   function viewEncryption(ctx) {
     var q = ctx.query;
-    var filt = { status: q.get('status') || '', platform: q.get('platform') || '', source: q.get('source') || '', q: q.get('q') || '' };
-    var shown = 100;
-    var statusSel = select([['', 'All statuses'], ['not_encrypted', 'Not encrypted'], ['in_progress', 'In progress'], ['unknown', 'Unknown'], ['encrypted', 'Encrypted'], ['disagree', 'Sources disagree']], filt.status, { 'aria-label': 'Status' });
+    // The table opens on the computers that need action (Not encrypted);
+    // status=all in the URL shows every computer.
+    var defaulted = !q.get('status');
+    var filt = { status: q.get('status') || 'not_encrypted', platform: q.get('platform') || '', source: q.get('source') || '', q: q.get('q') || '' };
+    var PAGE = 50, shown = PAGE;
+    var statusSel = select([['all', 'All statuses'], ['not_encrypted', 'Not encrypted'], ['in_progress', 'In progress'], ['unknown', 'Unknown'], ['encrypted', 'Encrypted'], ['disagree', 'Sources disagree']], filt.status, { 'aria-label': 'Status' });
     var platSel = select([['', 'Windows and macOS'], ['macos', 'macOS (FileVault)'], ['windows', 'Windows (BitLocker)']], filt.platform, { 'aria-label': 'Platform' });
     var srcSel = select([['', 'Any source'], ['jamf', 'Reported by Jamf'], ['intune', 'Reported by Intune']], filt.source, { 'aria-label': 'Source' });
     var searchIn = h('input', { type: 'search', placeholder: 'Computer, user or serial', 'aria-label': 'Search', value: filt.q });
@@ -2026,40 +2112,22 @@
 
     function params(extra) {
       var p = {};
-      Object.keys(filt).forEach(function (k) { if (filt[k]) p[k] = filt[k]; });
+      Object.keys(filt).forEach(function (k) { if (filt[k] && !(k === 'status' && filt[k] === 'all')) p[k] = filt[k]; });
       Object.keys(extra || {}).forEach(function (k) { p[k] = extra[k]; });
       return p;
     }
     function setFilter(ch) {
+      defaulted = false;
       Object.keys(ch).forEach(function (k) { filt[k] = ch[k]; });
       statusSel.value = filt.status; platSel.value = filt.platform; srcSel.value = filt.source;
-      O.setQuery(function (sq) { ['status', 'platform', 'source', 'q'].forEach(function (k) { if (filt[k]) sq.set(k, filt[k]); else sq.delete(k); }); });
-      shown = 100; load();
+      O.setQuery(function (sq) { ['status', 'platform', 'source', 'q'].forEach(function (k) { if (filt[k] && !(k === 'status' && filt[k] === 'not_encrypted')) sq.set(k, filt[k]); else sq.delete(k); }); });
+      shown = PAGE; load();
     }
     function pct(c) { return c && c.pct != null ? c.pct.toFixed(c.pct % 1 ? 1 : 0) + '%' : '—'; }
     function stat(label, value, sub, onClick, tone) {
       var el = h(onClick ? 'button' : 'div', { type: onClick ? 'button' : null, class: 'stat' + (onClick ? ' stat-link' : '') + (tone ? ' stat-' + tone : ''), onClick: onClick || null },
         h('div', { class: 'stat-label', text: label }), h('div', { class: 'stat-value', text: value }), sub ? h('div', { class: 'stat-sub', text: sub }) : null);
       return el;
-    }
-    function encSeries(c) {
-      c = c || { encrypted: 0, not_encrypted: 0, in_progress: 0, unknown: 0 };
-      return [{ key: 'encrypted', label: 'Encrypted', count: c.encrypted, tone: 'good' }, { key: 'not_encrypted', label: 'Not encrypted', count: c.not_encrypted, tone: 'bad' },
-        { key: 'in_progress', label: 'In progress', count: c.in_progress, tone: 'warn' }, { key: 'unknown', label: 'Unknown', count: c.unknown, tone: 'unknown' }].filter(function (x) { return x.count || x.key !== 'in_progress'; });
-    }
-    function encRing(c) {
-      if (!c || c.pct == null) return {};
-      var word = c.pct >= 95 ? ['Secure', 'good'] : c.pct >= 80 ? ['Watch', 'warn'] : ['At risk', 'bad'];
-      return { center: pct(c), word: word[0], wordTone: word[1] };
-    }
-    function pieCard(title, c, plat) {
-      var ser = encSeries(c);
-      return h('section', { class: 'card', 'aria-label': title },
-        h('div', { class: 'card-head' }, h('h2', { text: title }), h('span', { class: 'enc-pct', text: pct(c) + ' encrypted' })),
-        h('div', { class: 'chart-row' }, donut(ser, title, encRing(c)), legend(ser, function (x) {
-          var sq = new URLSearchParams({ status: x.key }); if (plat) sq.set('platform', plat);
-          return '#/encryption?' + sq.toString();
-        })));
     }
     function sourceCard(r) {
       var bs = r.by_source || {};
@@ -2069,20 +2137,42 @@
         return h('tr', null, h('td', null, h('button', { type: 'button', class: 'btn-link', onClick: function () { setFilter({ source: k }); }, text: names[k] || k })),
           h('td', { class: 'right', text: nf(c.encrypted) }), h('td', { class: 'right', text: nf(c.not_encrypted) }), h('td', { class: 'right', text: nf(c.in_progress) }), h('td', { class: 'right', text: pct(c) }));
       });
-      return h('section', { class: 'card', 'aria-labelledby': 'enc-src' },
-        h('div', { class: 'card-head' }, h('h2', { id: 'enc-src', text: 'What each source says' }),
-          (r.all.disagree ? button(nf(r.all.disagree) + ' disagree', function () { setFilter({ status: 'disagree' }); }, 'btn-small chip chip-on') : h('span', { class: 'muted small', text: 'Sources agree' }))),
-        h('table', { class: 'tbl' }, h('thead', null, h('tr', null, ['Source', 'Encrypted', 'Not encrypted', 'In progress', '%'].map(function (t, i) { return h('th', { scope: 'col', class: i ? 'right' : null, text: t }); }))),
+      var det = h('details', { class: 'card enc-sources' },
+        h('summary', null, 'Sources', h('span', { class: 'muted small', text: ' · What each source says · ' + (r.all.disagree ? plural(r.all.disagree, 'computer') + ' where they disagree' : 'sources agree') })),
+        r.all.disagree ? h('p', { class: 'small' }, button('Show the ' + plural(r.all.disagree, 'computer') + ' where sources disagree', function () { setFilter({ status: 'disagree' }); }, 'btn-small')) : null,
+        h('table', { class: 'tbl' }, h('caption', { class: 'sr-only', text: 'What each source says' }), h('thead', null, h('tr', null, ['Source', 'Encrypted', 'Not encrypted', 'In progress', '%'].map(function (t, i) { return h('th', { scope: 'col', class: i ? 'right' : null, text: t }); }))),
           h('tbody', null, rows.length ? rows : [h('tr', null, h('td', { colspan: 5, class: 'empty', text: 'No source reports encryption yet.' }))])));
+      det.open = srcOpen;
+      det.addEventListener('toggle', function () { srcOpen = det.open; });
+      return det;
     }
-    function stateCell(sv) { return sv && sv.state ? pill(ENC_LABEL[sv.state] || sv.state, ENC_TONE[sv.state] || 'gray') : dash(); }
+    var srcOpen = false;
+    // encStatus: red / orange only when action is needed; encrypted and
+    // unknown are plain text.
+    function encStatus(st) {
+      var label = ENC_LABEL[st] || st || 'Unknown';
+      var tone = ENC_TONE[st];
+      // Filtered to one status: every row says the same, so no colour.
+      var single = ENC_LABEL[filt.status] && filt.status !== 'all';
+      if (!single && (tone === 'red' || tone === 'orange')) return pill(label, tone);
+      return h('span', { class: tone === 'gray' ? 'muted' : null, text: label });
+    }
+    function disagreeNote(src) {
+      var names = { jamf: 'Jamf', intune: 'Intune', agent: 'Agent', mdm: 'MDM' };
+      var parts = Object.keys(src).filter(function (k) { return src[k] && src[k].state; }).map(function (k) { return (names[k] || k) + ': ' + (ENC_LABEL[src[k].state] || src[k].state).toLowerCase(); });
+      return h('div', { class: 'cell-sub', title: 'The sources report different states' }, 'Sources disagree (' + parts.join(', ') + ')');
+    }
 
     function load() {
       var my = ++seq;
       err.textContent = '';
       return get('/posture/encryption', params({ limit: shown })).then(function (r) {
         if (my !== seq || !ctx.alive()) return;
-        var a = r.all, bp = r.by_platform || {};
+        var a = r.all;
+        // Nothing to fix: open on every computer instead of an empty table.
+        if (defaulted && filt.status === 'not_encrypted' && !a.not_encrypted) {
+          defaulted = false; filt.status = 'all'; statusSel.value = 'all'; load(); return;
+        }
         clear(top);
         top.append(
           h('div', { class: 'stats' },
@@ -2090,7 +2180,7 @@
             stat('Not encrypted', nf(a.not_encrypted), 'Need FileVault or BitLocker', function () { setFilter({ status: 'not_encrypted' }); }, a.not_encrypted ? 'bad' : null),
             stat('In progress', nf(a.in_progress), 'FileVault encrypting or decrypting', function () { setFilter({ status: 'in_progress' }); }),
             stat('Unknown', nf(a.unknown), 'No source reports encryption', function () { setFilter({ status: 'unknown' }); })),
-          h('div', { class: 'dash-grid enc-grid' }, pieCard('All computers', a, ''), pieCard('macOS · FileVault', bp.macos, 'macos'), pieCard('Windows · BitLocker', bp.windows, 'windows'), sourceCard(r)));
+          sourceCard(r));
         clear(refreshed);
         refreshed.append(O.svg([['circle', { cx: '12', cy: '12', r: '9' }], ['path', { d: 'M12 7v5l3 2' }]], 14), ' Data refreshed ',
           h('b', { text: fmtStamp(r.generated_at) }), r.generated_at ? h('span', { class: 'muted', text: ' (' + fmtAgo(r.generated_at) + ')' }) : null);
@@ -2099,19 +2189,17 @@
         (r.rows || []).forEach(function (x) {
           var src = x.sources || {};
           body.append(h('tr', null,
-            h('td', { class: 'wrap-sm' }, h('a', { class: 'name', href: '#/posture/devices/' + enc(x.device_id), text: x.computer || x.serial || x.device_id }),
-              h('div', { class: 'cell-sub', text: [x.user, x.serial].filter(Boolean).join(' · ') })),
+            h('td', { class: 'cell-trunc' }, h('a', { class: 'name', href: '#/posture/devices/' + enc(x.device_id), text: x.computer || x.serial || x.device_id }),
+              O.trunc([x.user, x.serial].filter(Boolean).join(' · '))),
             h('td', null, platformLabel(x.platform), h('div', { class: 'cell-sub', text: x.method })),
-            h('td', null, pill(ENC_LABEL[x.status] || x.status, ENC_TONE[x.status] || 'gray'), x.disagree ? h('div', { class: 'cell-sub text-orange', text: 'Sources disagree' }) : null),
-            h('td', null, stateCell(src.jamf)),
-            h('td', null, stateCell(src.intune)),
+            h('td', null, encStatus(x.status), x.disagree ? disagreeNote(src) : null),
             h('td', null, x.last_seen ? timeEl(x.last_seen, true) : dash())));
         });
-        if (!(r.rows || []).length) body.append(h('tr', null, h('td', { class: 'empty', colspan: 6, text: 'No computers match.' })));
+        if (!(r.rows || []).length) body.append(h('tr', null, h('td', { class: 'empty', colspan: 4, text: 'No computers match.' })));
         clear(countEl); countEl.append(h('b', { text: nf(r.total) }), ' computers');
         clear(foot);
         foot.append(h('span', { class: 'muted', text: 'Showing ' + nf(Math.min(r.rows.length, r.total)) + ' of ' + nf(r.total) }));
-        if (r.total > r.rows.length) foot.append(button('Show more', function () { shown += 100; load(); }, 'btn-small'));
+        if (r.total > r.rows.length) foot.append(button('Show more', function () { shown += PAGE; load(); }, 'btn-small'));
       }, function (e) { if (my === seq) err.textContent = errMsg(e); });
     }
 
@@ -2125,7 +2213,7 @@
       var p = params(); try { p.tz = Intl.DateTimeFormat().resolvedOptions().timeZone; } catch (e) { /* no tz */ }
       return O.download('/posture/encryption.csv?' + new URLSearchParams(p).toString(), 'encryption.csv').catch(function (e) { toast(errMsg(e), true); });
     }));
-    var clearBtn = button('Clear filters', function () { searchIn.value = ''; setFilter({ status: '', platform: '', source: '', q: '' }); }, 'btn-small');
+    var clearBtn = button('Clear filters', function () { searchIn.value = ''; setFilter({ status: 'all', platform: '', source: '', q: '' }); }, 'btn-small');
 
     ctx.mount(crumbs([['Security posture'], ['Encryption']]),
       pageHead('Encryption', 'FileVault on Macs and BitLocker on Windows, from Jamf and Intune. Click any number to see the computers.', [csvBtn]),
@@ -2135,7 +2223,7 @@
         h('div', { class: 'toolbar' }, h('label', { class: 'filter-box' }, O.svg([['circle', { cx: '11', cy: '11', r: '7' }], ['path', { d: 'm20 20-3.5-3.5' }]], 14), searchIn), statusSel, platSel, srcSel, clearBtn, countEl),
         err,
         h('div', { class: 'scroll-x' }, h('table', { class: 'tbl tbl-min-720' }, h('caption', { class: 'sr-only', text: 'Encryption by computer' }),
-          h('thead', null, h('tr', null, ['Computer', 'Platform', 'Status', 'Jamf says', 'Intune says', 'Last seen'].map(function (x) { return h('th', { scope: 'col', text: x }); }))), body)),
+          h('thead', null, h('tr', null, ['Computer', 'Platform', 'Status', 'Last seen'].map(function (x) { return h('th', { scope: 'col', text: x }); }))), body)),
         foot));
     return load();
   }

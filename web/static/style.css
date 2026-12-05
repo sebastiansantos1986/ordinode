@@ -775,3 +775,39 @@ td.right .btn-link + .btn-link { margin-left: 14px; }
 .pv-popup.mac.pv-toast { width: 54%; }
 .pv-actions { flex-wrap: wrap; justify-content: flex-end; row-gap: 6px; }
 .pv-btn { max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+
+/* ---------- calmer pages (issue #2) ---------- */
+/* Long secondary text (emails, serials): one line, ellipsis, full value in title. */
+.trunc { display: block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tbl td.cell-trunc { max-width: 280px; }
+.tbl .trunc { max-width: 260px; }
+.tbl td.td-trunc { max-width: 200px; overflow: hidden; text-overflow: ellipsis; }
+.trunc-cell { display: block; max-width: 220px; font-size: inherit; color: inherit; }
+.tbl td.one-line { max-width: 260px; overflow: hidden; text-overflow: ellipsis; }
+.feeds-line { margin: 0; }
+.feeds-line .text-orange { font-weight: 500; }
+/* Fix first: one compact row per suggestion; the rest in Details. */
+.rec-list:has(> .rec-card) { gap: 8px; }
+.rec-card { gap: 2px; padding-top: 10px; padding-bottom: 8px; }
+.rec-row { display: flex; align-items: center; gap: 12px; }
+.rec-row .rec-rank { min-width: 32px; }
+.rec-card > .rec-devices { margin-left: 44px; }
+.rec-main { flex: 1; min-width: 0; }
+.rec-main .rec-title { font-size: 15px; }
+.rec-nums { margin: 2px 0 0; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.rec-act { flex: none; }
+.rec-detail { display: grid; gap: 8px; margin-top: 8px; }
+.rec-detail p { margin: 0; }
+/* Compliance: setup as a one-line banner that expands the guide. */
+.setup-banner > summary { font-size: 13px; font-weight: 500; }
+.setup-banner.is-partial { border-color: var(--orange-dot); }
+.setup-banner[open] > summary { margin-bottom: 10px; }
+.sel-ctl { display: inline-flex; gap: 6px; align-items: center; }
+.rule-group > summary { font-size: 13px; }
+.setup-banner, .rule-group, .enc-sources { display: block; }
+.setup-banner { padding: 12px 16px; }
+.rule-group > .inner-table, .enc-sources > .tbl, .enc-sources > p { margin-top: 10px; }
+.group-more { margin-top: 8px; }
+details.card:not([open]) { display: block; }
+.tbl .trunc.trunc-path { max-width: 320px; }
+.stats + .enc-sources { margin-top: 12px; }
