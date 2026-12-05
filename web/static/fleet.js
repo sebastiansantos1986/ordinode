@@ -92,16 +92,25 @@
     kids.push(numEl);
     var wordEl = null;
     if (opts.word) { wordEl = s('text', { x: 21, y: 27.5, class: 'ring-word ' + (opts.wordTone || ''), 'text-anchor': 'middle' }); kids.push(wordEl); }
-    var svgEl = s('svg', { viewBox: '0 0 42 42', class: 'donut', role: 'img', 'aria-label': (label || 'Chart') + ': ' + series.map(function (x) { return x.label + ' ' + x.count; }).join(', ') }, kids);
+    var svgEl = s('svg', { viewBox: '0 0 42 42', class: 'donut', role: 'img', 'aria-label': (label || 'Chart') + ': ' + series.map(function (x) { return shown(x.label) + ' ' + x.count; }).join(', ') }, kids);
     numEl.textContent = centerText;
     if (wordEl) wordEl.textContent = opts.word;
     return svgEl;
   }
 
+  // shown is how a stored value is displayed in breakdowns and legends:
+  // platform keys ("windows", "macos") get their product names; everything
+  // else is shown as is. Stored values and queries are unchanged.
+  var SHOWN = { macos: 'macOS', windows: 'Windows', ios: 'iOS', ipados: 'iPadOS' };
+  function shown(label) {
+    var t = String(label == null ? '' : label);
+    return Object.prototype.hasOwnProperty.call(SHOWN, t) ? SHOWN[t] : t;
+  }
+
   function legend(series, hrefFn) {
     var total = series.reduce(function (a, x) { return a + (x.count || 0); }, 0) || 1;
     return h('ul', { class: 'legend' }, series.map(function (x) {
-      var kids = [h('i', { class: 'swatch tone-' + (x.tone || 'neutral'), 'aria-hidden': 'true' }), h('span', { class: 'legend-label', text: x.label, title: x.label }),
+      var kids = [h('i', { class: 'swatch tone-' + (x.tone || 'neutral'), 'aria-hidden': 'true' }), h('span', { class: 'legend-label', text: shown(x.label), title: shown(x.label) }),
         h('b', { text: nf(x.count) }), h('span', { class: 'muted small', text: ' ' + Math.round((x.count / total) * 1000) / 10 + '%' })];
       var href = hrefFn ? hrefFn(x) : null;
       return h('li', null, href ? h('a', { href: href }, kids) : kids);
@@ -117,10 +126,10 @@
       var hgt = Math.max(2, Math.round(((x.count || 0) / max) * (H - 4)));
       kids.push(s('rect', { x: (gap + i * (bw + gap)).toFixed(1), y: H - hgt, width: bw.toFixed(1), height: hgt, rx: 3, class: 'col tone-' + (x.tone || 'neutral') }));
     });
-    var svgEl = s('svg', { viewBox: '0 0 ' + W + ' ' + H, class: 'columns', preserveAspectRatio: 'none', role: 'img', 'aria-label': (label || 'Chart') + ': ' + series.map(function (x) { return x.label + ' ' + x.count; }).join(', ') }, kids);
+    var svgEl = s('svg', { viewBox: '0 0 ' + W + ' ' + H, class: 'columns', preserveAspectRatio: 'none', role: 'img', 'aria-label': (label || 'Chart') + ': ' + series.map(function (x) { return shown(x.label) + ' ' + x.count; }).join(', ') }, kids);
     return h('div', { class: 'columns-wrap' }, svgEl, h('div', { class: 'columns-legend cols-' + Math.min(n, 8) }, series.map(function (x) {
       var href = hrefFn ? hrefFn(x) : null;
-      var inner = [h('b', { text: nf(x.count) }), h('span', { text: x.label, title: x.label })];
+      var inner = [h('b', { text: nf(x.count) }), h('span', { text: shown(x.label), title: shown(x.label) })];
       return href ? h('a', { href: href }, inner) : h('div', null, inner);
     })));
   }
@@ -131,7 +140,7 @@
     return h('ul', { class: 'meters' }, series.map(function (x) {
       var pctv = Math.round(((x.count || 0) / total) * 1000) / 10;
       var href = hrefFn ? hrefFn(x) : null;
-      var name = [h('i', { class: 'swatch tone-' + (x.tone || 'neutral'), 'aria-hidden': 'true' }), x.label];
+      var name = [h('i', { class: 'swatch tone-' + (x.tone || 'neutral'), 'aria-hidden': 'true' }), shown(x.label)];
       return h('li', { class: 'meter-row' }, href ? h('a', { href: href }, name) : h('span', null, name),
         h('span', null, h('b', { text: nf(x.count) }), h('span', { class: 'muted', text: ' · ' + pctv + '%' })),
         h('span', { class: 'meter', 'aria-hidden': 'true' }, h('span', { class: 'tone-' + (x.tone || 'neutral') + ' ' + w5((x.count || 0) / total) })));
@@ -176,7 +185,7 @@
     var max = total || Math.max.apply(null, rows.map(function (r) { return r.count; }).concat([1]));
     return h('ul', { class: 'bars' }, rows.map(function (r) {
       return h('li', { class: 'bar-row' },
-        r.href ? h('a', { href: r.href, text: r.label }) : h('span', { text: r.label }),
+        r.href ? h('a', { href: r.href, text: shown(r.label) }) : h('span', { text: shown(r.label) }),
         h('span', { class: 'bar bar-' + (r.tone || 'blue'), 'aria-hidden': 'true' }, h('span', { class: w5(r.count / max) })),
         h('span', { class: 'bar-num', text: nf(r.count) }));
     }));
@@ -652,6 +661,8 @@
           results.append(h('section', { class: 'card', 'aria-label': 'Result' },
             h('div', { class: 'card-head' }, h('h2', null, nf(r.count) + ' of ' + nf(r.total) + ' computers match'), button('Export CSV', function () { exportDevices(r.devices || []); }, 'btn-small')),
             r.warning ? h('p', { class: 'warn', text: r.warning }) : null,
+            // Search reads the posture snapshot, refreshed every 2 minutes.
+            !r.total || !r.count ? h('p', { class: 'muted small search-new-hint', text: 'New computers can take up to 2 minutes to appear.' }) : null,
             (r.groups || []).length ? barList(r.groups.map(function (g) { return { label: g.label, count: g.count, tone: 'blue' }; }), Math.max(1, r.count)) : null));
           results.append(tableCard(null, table('tbl-min-720', 'Matching computers', ['Computer', 'Platform', 'OS', 'User', 'Last check-in', 'Risk'], devRows, 'No computers match.'),
             r.count > devRows.length ? h('p', { class: 'card-note', text: 'Showing the first ' + devRows.length + '. Export CSV has them all.' }) : null));
@@ -1161,7 +1172,7 @@
       h('p', { class: 'small' }, 'Findings (device + CVE): ', h('b', { text: nf(c.both) }), ' found by both, ', h('b', { text: nf(c.ordinode_only) }),
         ' only by Ordinode, ', h('b', { text: nf(c.crowdstrike_only) }), ' only by CrowdStrike for products Ordinode scans; ',
         nf(c.not_covered) + ' CrowdStrike findings are for products Ordinode does not scan yet.'),
-      h('p', { class: 'muted small', text: 'Differences per product show where to check the matching (docs/vuln-scanner.md). CrowdStrike may also list CVEs it has not re-checked since an update.' }),
+      h('p', { class: 'muted small' }, 'Differences per product show where to check the matching; see ', h('a', { href: '#/help/fix-first-and-vulnerabilities?s=6-compare-ordinode-with-crowdstrike', text: 'Compare Ordinode with CrowdStrike' }), ' in the Knowledge Base. CrowdStrike may also list CVEs it has not re-checked since an update.'),
       rows.length ? h('div', { class: 'inner-table' }, h('table', { class: 'tbl' }, h('caption', { class: 'sr-only', text: 'Comparison per product' }),
         h('thead', null, h('tr', null, ['Product', 'Both', 'Only Ordinode', 'Only CrowdStrike'].map(function (t) { return h('th', { scope: 'col', text: t }); }))),
         h('tbody', null, rows))) : null);
@@ -1658,7 +1669,7 @@
       var patchSlot = h('div');
 
       function saveRules(list, msg) {
-        return api('PUT', '/posture/software-rules', { items: list.map(stripRule) }).then(function () { toast(msg); ctx.reload(); });
+        return api('PUT', '/posture/software-rules', { items: list.map(stripRule) }).then(function () { C.invalidate(); toast(msg); ctx.reload(); });
       }
       function savePatches(list, msg) {
         return api('PUT', '/posture/tracked-patches', { items: list.map(stripPatch) }).then(function () { toast(msg); ctx.reload(); });
@@ -1792,10 +1803,16 @@
         preview.append(h('div', { class: 'inner-table' }, table('', 'Preview', ['Platform', 'Installed', 'Missing', 'Unknown'], Object.keys(p.tally || {}).map(function (pl) {
           var t = p.tally[pl] || {};
           return h('tr', null, h('td', { text: platformLabel(pl) }), h('td', { text: nf(t.installed) }), h('td', { text: nf(t.missing) }), h('td', { text: nf(t.unknown) }));
-        }), 'No devices in scope.')),
-        Object.keys(ex).map(function (k) {
-          return h('p', { class: 'small' }, h('b', { text: k + ': ' }), ex[k].map(function (d) { return d.hostname + (d.match ? ' (' + d.match.name + ' ' + (d.match.version || '') + ')' : ''); }).join(', '));
-        }));
+        }), 'No devices in scope.')));
+        // One line of example computers per status (append() would turn an
+        // array into "[object HTMLParagraphElement],…").
+        var STATUS = { installed: 'Installed', missing: 'Missing', unknown: 'Unknown' };
+        Object.keys(ex).forEach(function (k) {
+          if (!(ex[k] || []).length) return;
+          preview.append(h('p', { class: 'small' }, h('b', { text: 'Examples, ' + (STATUS[k] || k).toLowerCase() + ': ' }), ex[k].map(function (d) {
+            return (d.hostname || d.id) + (d.platform ? ' (' + platformLabel(d.platform) + (d.match ? ', ' + d.match.name + (d.match.version ? ' ' + d.match.version : '') : '') + ')' : '');
+          }).join(', ')));
+        });
       }, function (e) { errEl.textContent = errMsg(e); });
     });
     var save = actionButton(r.id ? 'Save rule' : 'Add rule', 'btn-primary', function () {
@@ -1843,9 +1860,9 @@
   // Settings › Integrations & sources
 
   var SOURCE_HELP = {
-    intune: ['Microsoft Intune', 'intune_tenant_id, intune_client_id, intune_client_secret (MDM_INTUNE_*)', 'Read-only Microsoft Graph application permissions: DeviceManagementManagedDevices.Read.All (and Group.Read.All for group queries).'],
+    intune: ['Microsoft Intune', 'intune_tenant_id, intune_client_id, intune_client_secret (MDM_INTUNE_*)', 'Read-only Microsoft Graph application permissions: DeviceManagementManagedDevices.Read.All; GroupMember.Read.All and User.Read.All for Entra ID group criteria; optionally DeviceManagementConfiguration.Read.All for exact installed-update lists.'],
     jamf: ['Jamf Pro', 'jamf_url, jamf_client_id, jamf_client_secret (MDM_JAMF_*)', 'A Jamf Pro API client with read-only computer inventory privileges.'],
-    crowdstrike: ['CrowdStrike Falcon', 'crowdstrike_client_id, crowdstrike_client_secret, crowdstrike_cloud (MDM_CROWDSTRIKE_*)', 'An API client with Hosts: Read, and optionally Falcon Discover / Spotlight read scopes.']
+    crowdstrike: ['CrowdStrike Falcon', 'crowdstrike_client_id, crowdstrike_client_secret, crowdstrike_cloud (MDM_CROWDSTRIKE_*)', 'An API client with Hosts: Read, plus Assets: Read (installed applications) and Vulnerabilities: Read (Spotlight).']
   };
 
   function syncButtons(src, after) {

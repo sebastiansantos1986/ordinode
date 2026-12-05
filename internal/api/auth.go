@@ -151,9 +151,10 @@ func safeMethod(m string) bool {
 }
 
 // viewerMayWrite lists the state-changing endpoints a viewer may call: the
-// ones about their own account.
+// ones about their own account, and reporting a knowledge-base search that
+// found no article.
 func viewerMayWrite(path string) bool {
-	return path == pathAuthPassword || path == pathAuthLogout
+	return path == pathAuthPassword || path == pathAuthLogout || path == pathKBUnmatched
 }
 
 // ---------------------------------------------------------------------------

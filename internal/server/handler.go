@@ -152,7 +152,12 @@ func buildHandler(a app) (http.Handler, error) {
 		}
 		return info
 	}
+	var settings api.SettingStore
+	if st, ok := a.store.(api.SettingStore); ok {
+		settings = st
+	}
 	apiSrv, err := api.New(api.Config{
+		Settings:     settings,
 		AgentInstall: installInfo,
 		AgentLinks:   links,
 		Services:     a.svcs, BootstrapToken: cfg.AdminToken, ServerURL: cfg.ServerURL,

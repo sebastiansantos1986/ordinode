@@ -56,8 +56,12 @@ API="/agent/v1"
 OSASCRIPT="${ORDINODE_OSASCRIPT:-/usr/bin/osascript}"
 OPEN="${ORDINODE_OPEN:-/usr/bin/open}"
 POPUP_WAIT="${ORDINODE_POPUP_WAIT:-3600}"     # seconds a popup stays up
-# Regina Pro (SwiftUI notifications: alerts and corner toasts) when installed.
-REGINA="${ORDINODE_REGINA:-/Applications/Utilities/Regina Pro.app/Contents/MacOS/Regina Pro}"
+# Ordinode Notifier (SwiftUI notifications: alerts and corner toasts) when
+# installed. It was called "Regina Pro": that app is used when the new one
+# is not there, so existing installs keep working. ORDINODE_NOTIFIER (or the
+# older ORDINODE_REGINA) names one executable instead (tests).
+NOTIFIER_APP="/Applications/Utilities/Ordinode Notifier.app/Contents/MacOS/Ordinode Notifier"
+NOTIFIER_LEGACY="/Applications/Utilities/Regina Pro.app/Contents/MacOS/Regina Pro"
 ICONDIR="$ROOT/Library/Application Support/Ordinode Icons"   # root-owned, readable by users
 
 log() {
@@ -452,10 +456,25 @@ popup_icon() {
   esac
 }
 
-# regina_popup <style> <position> <title> <body> <primary> <later> <icon> <subtitle>
-# Shows the popup with Regina Pro; prints nothing, exits 10/11/12 like
-# POPUP_SHOW_JS (Regina: 0 first button, 2 second, 11 dismissed, 20 timeout).
-regina_popup() {
+# notifier_path prints the Ordinode Notifier executable to use: the
+# override, else "Ordinode Notifier.app", else the legacy "Regina Pro.app";
+# nothing (exit 1) when none is installed.
+notifier_path() {
+  local p
+  for p in "${ORDINODE_NOTIFIER:-${ORDINODE_REGINA:-}}" "$NOTIFIER_APP" "$NOTIFIER_LEGACY"; do
+    [[ -n "$p" && -x "$p" ]] && { print -r -- "$p"; return 0; }
+    # An explicit override that is not there means "no notifier app".
+    [[ -n "$p" && ( -n "${ORDINODE_NOTIFIER:-}" || -n "${ORDINODE_REGINA:-}" ) ]] && return 1
+  done
+  return 1
+}
+
+# notifier_popup <app> <style> <position> <title> <body> <primary> <later> <icon> <subtitle>
+# Shows the popup with Ordinode Notifier (or the legacy Regina Pro, same
+# flags); prints nothing, exits 10/11/12 like POPUP_SHOW_JS (the app: 0
+# first button, 2 second, 11 dismissed, 20 timeout).
+notifier_popup() {
+  local app="$1"; shift
   local style="$1" pos="${2//_/-}" title="$3" body="$4" primary="${5//,/ }" later="${6//,/ }" icon="$7" sub="$8" rc
   local -a args
   if [[ "$style" == toast ]]; then
@@ -468,7 +487,7 @@ regina_popup() {
           --position "${pos:-center}")
     [[ -n "$icon" ]] && args+=(--icon "$icon")
   fi
-  as_user "$REGINA" "${args[@]}" >/dev/null 2>&1
+  as_user "$app" "${args[@]}" >/dev/null 2>&1
   rc=$?
   case $rc in
     0) return $POPUP_EXIT_PRIMARY ;;
@@ -488,10 +507,15 @@ show_popup() {
   [[ "$button" == "$later" ]] && later="Later"
   icon="$(popup_icon "$9")"
   [[ "$org" == "Your Organization" ]] && org=""
-  local rc
-  if [[ -x "$REGINA" ]]; then
-    shown="regina $style"
-    regina_popup "$style" "$position" "$title" "$body" "$button" "$later" "$icon" "$org"
+  local rc notifier
+  if notifier="$(notifier_path)"; then
+    shown="notifier $style"
+    case "$notifier" in
+      "$NOTIFIER_APP") log "popup $id: shown with Ordinode Notifier ($notifier)" ;;
+      "$NOTIFIER_LEGACY") log "popup $id: shown with Regina Pro, the former name of Ordinode Notifier ($notifier)" ;;
+      *) log "popup $id: shown with $notifier (ORDINODE_NOTIFIER)" ;;
+    esac
+    notifier_popup "$notifier" "$style" "$position" "$title" "$body" "$button" "$later" "$icon" "$org"
     rc=$?
   else
     as_user "$OSASCRIPT" -l JavaScript -e "$POPUP_SHOW_JS" "$title" "$body" "$button" "$later" "$POPUP_WAIT" "$icon" >/dev/null 2>>"$LOG"

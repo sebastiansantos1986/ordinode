@@ -740,6 +740,10 @@ td.right .btn-link + .btn-link { margin-left: 14px; }
 .pv-body.pre { white-space: pre-wrap; }
 .pv-body a { color: #2563EB; }
 .pv-body code { background: #ECEEF3; color: #11151F; }
+/* The popup is always light (like macOS / Windows), so its headings must not
+   take the console's theme colour (--text is near-white in the dark theme). */
+.pv-body .md-h { color: #11151F; font-size: 12.5px; font-weight: 700; margin-top: 4px; }
+.pv-body strong { color: #11151F; }
 .pv-popup .popup-mock-icon { width: 34px; height: 34px; flex: none; }
 .pv-popup .popup-mock-icon.glyph { background: #ECEEF3; font-size: 20px; border-radius: 8px; }
 .pv-popup.pv-toast .popup-mock-icon { width: 26px; height: 26px; }
@@ -878,3 +882,32 @@ details.card:not([open]) { display: block; }
 .kb-table { margin: 0 0 14px; border: 1px solid var(--border); border-radius: 10px; }
 .kb-table .tbl td { white-space: normal; vertical-align: top; }
 @media (max-width: 960px) { .kb-layout { grid-template-columns: 1fr; } .kb-nav { position: static; } }
+
+/* Knowledge Base search (help.js, kbsearch.js) and the "?" page help link */
+.title-line { display: flex; align-items: center; gap: 8px; }
+.help-q { display: inline-flex; align-items: center; justify-content: center; width: 22px; height: 22px; border-radius: 50%; border: 1px solid var(--input); color: var(--text-3); font-size: 12.5px; font-weight: 600; line-height: 1; flex: none; }
+.help-q:hover { background: var(--primary-soft); border-color: var(--primary); color: var(--primary); text-decoration: none; }
+.kb-search { display: flex; margin: 0; }
+.kb-search .kb-search-input { flex: 1 1 auto; max-width: 720px; height: 40px; font-size: 14px; padding: 0 14px; }
+.kb-status { margin: 0; min-height: 1em; }
+.kb-status:empty { display: none; }
+.kb-content { display: flex; flex-direction: column; gap: 20px; }
+.kb-results { max-width: 920px; }
+.kb-hits { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 10px; }
+.kb-hit { gap: 4px; padding: 14px 18px; color: var(--text-2); }
+.kb-hit:hover { border-color: var(--primary); text-decoration: none; }
+.kb-hit-title { font-size: 12px; color: var(--muted); font-weight: 500; }
+.kb-hit-heading { font-size: 15px; font-weight: 600; color: var(--primary); }
+.kb-hit-snippet { font-size: 13px; line-height: 1.5; color: var(--text-2); }
+.kb-hit mark, .kb-hit-snippet mark { background: rgba(247, 144, 9, .22); color: inherit; border-radius: 3px; padding: 0 1px; }
+.kb-empty h2 { margin: 0; font-size: 16px; }
+.kb-empty p { margin: 0; }
+.kb-suggest { font-size: 13px; }
+.kb-misses h2 { margin: 0; font-size: 16px; }
+.kb-misses q { font-style: normal; }
+.kb-body .kb-h { scroll-margin-top: 72px; }
+.kb-body .kb-h:focus { outline: none; }
+.kb-body .kb-h.kb-target { background: var(--primary-soft); border-radius: var(--radius-sm); box-shadow: -6px 0 0 var(--primary-soft), 6px 0 0 var(--primary-soft); }
+.kb-body .kb-h.kb-target:focus-visible { outline: 2px solid var(--primary); outline-offset: 4px; }
+html:not([data-theme="light"]) .kb-hit mark, html:not([data-theme="light"]) .kb-hit-snippet mark { background: rgba(253, 176, 34, .28); color: #FFFFFF; }
+html:not([data-theme="light"]) .help-q { color: var(--text-2); }

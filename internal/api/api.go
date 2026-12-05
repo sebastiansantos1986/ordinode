@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/sebastiansantos1986/ordinode/internal/core"
@@ -50,6 +51,10 @@ type Config struct {
 	// AgentInstall, if set, describes how to install the Ordinode Agent
 	// from this server (GET agents/install-info).
 	AgentInstall func() AgentInstallInfo
+
+	// Settings, if set, stores the knowledge-base searches that found no
+	// article (kb/unmatched-searches, handlers_kb.go); 501 without it.
+	Settings SettingStore
 }
 
 // AgentInstallInfo is what the console needs to build agent install
@@ -164,6 +169,8 @@ type API struct {
 	hasBootstrap  bool
 	serverOrigin  string // normalized origin of cfg.ServerURL ("" if none)
 	loginLimiter  *rateLimiter
+	kbLimiter     *rateLimiter // kb/unmatched-searches POSTs per console user
+	kbMu          sync.Mutex   // read-modify-write of the unmatched-searches list
 }
 
 // New validates cfg and returns the API.
@@ -192,6 +199,7 @@ func New(cfg Config) (*API, error) {
 		a.serverOrigin = normOrigin(u)
 	}
 	a.loginLimiter = newRateLimiter(cfg.LoginRateLimit)
+	a.kbLimiter = newRateLimiter(KBMissPerMinute)
 	a.mux = http.NewServeMux()
 	a.routes()
 	return a, nil
@@ -349,7 +357,8 @@ func (a *API) routes() {
 
 	a.handle(p+"audit", route{get: a.listAudit})
 
-	a.fleetRoutes() // handlers_fleet.go
+	a.fleetRoutes()      // handlers_fleet.go
+	a.registerKBRoutes() // handlers_kb.go
 
 	// Everything else below the prefix.
 	a.mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
