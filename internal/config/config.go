@@ -58,6 +58,7 @@
 //	MDM_INTUNE_WRITE               intune_write                   false          admins may create Intune security baselines
 //	MDM_SECRETS_KEYS[_FILE]        secrets_keys[_file]            ""             "id:base64key,..." AES-256-GCM keys sealing remote lock unlock codes (first = current)
 //	MDM_SECRETS_REQUIRED           secrets_required               false          refuse remote locks while no secrets key is configured
+//	MDM_REMOTE_LOCK_KEEP_CODE_DAYS remote_lock_keep_code_days     365            days the unlock code of a forgotten lock is kept (1..3650)
 //	MDM_INTEL_FEEDS                intel_feeds                    true           download NIST NVD app CVEs and FIRST EPSS
 //	MDM_NVD_API_KEY[_FILE]         nvd_api_key[_file]             ""             optional NVD API key (faster sync)
 //	MDM_INTUNE_TENANT_ID           intune_tenant_id               ""             Entra tenant (Intune connector on when tenant, client ID and secret are set)
@@ -210,6 +211,9 @@ type Config struct {
 	// SecretsRequired refuses new remote locks while SecretsKeys is empty
 	// (default: allowed, codes stored in clear text with a warning).
 	SecretsRequired bool `json:"secrets_required"`
+	// RemoteLockKeepCodeDays: how long the unlock code of a forgotten
+	// remote lock is kept (admins can delete it earlier).
+	RemoteLockKeepCodeDays int `json:"remote_lock_keep_code_days"`
 
 	// CrowdStrike Falcon connector (read-only).
 	CrowdStrikeClientID         string `json:"crowdstrike_client_id"`
@@ -241,6 +245,7 @@ func Defaults() Config {
 
 		AgentAPI:                   true,
 		PostureStaleDays:           14,
+		RemoteLockKeepCodeDays:     365,
 		PostureSyncMinutes:         30,
 		PostureMinWindowsBuild:     22000,
 		CVEFeeds:                   true,
@@ -396,6 +401,7 @@ var envVars = []envVar{
 	{"MDM_SECRETS_KEYS", str(func(c *Config) *string { return &c.SecretsKeys })},
 	{"MDM_SECRETS_KEYS_FILE", str(func(c *Config) *string { return &c.SecretsKeysFile })},
 	{"MDM_SECRETS_REQUIRED", boolean("MDM_SECRETS_REQUIRED", func(c *Config) *bool { return &c.SecretsRequired })},
+	{"MDM_REMOTE_LOCK_KEEP_CODE_DAYS", integer("MDM_REMOTE_LOCK_KEEP_CODE_DAYS", func(c *Config) *int { return &c.RemoteLockKeepCodeDays })},
 	{"MDM_CROWDSTRIKE_CLIENT_ID", str(func(c *Config) *string { return &c.CrowdStrikeClientID })},
 	{"MDM_CROWDSTRIKE_CLIENT_SECRET", str(func(c *Config) *string { return &c.CrowdStrikeClientSecret })},
 	{"MDM_CROWDSTRIKE_CLIENT_SECRET_FILE", str(func(c *Config) *string { return &c.CrowdStrikeClientSecretFile })},

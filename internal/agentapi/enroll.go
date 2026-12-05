@@ -415,6 +415,7 @@ func (s *Service) Renew(ctx context.Context, agentID string, req core.AgentRenew
 	}
 	now := s.now()
 	oldSerial := a.CertSerial
+	oldFingerprint := a.CertFingerprint
 	notAfter := cert.NotAfter.UTC()
 	a.CertFingerprint = core.CertFingerprint(cert.Raw)
 	a.CertSerial = core.SerialString(cert.SerialNumber)
@@ -429,7 +430,13 @@ func (s *Service) Renew(ctx context.Context, agentID string, req core.AgentRenew
 			s.cfg.Log.Warn("agentapi: revoke previous agent certificate", "agent", a.ID, "err", err)
 		}
 	}
-	s.audit(core.WithActor(ctx, agentActor(a.ID)), "agent.renewed", "agent", a.ID, map[string]string{"cert_serial": a.CertSerial})
+	viaPrevious := renewedViaPrevious(ctx)
+	s.recordRenewal(ctx, a.ID, oldFingerprint, a.CertFingerprint, viaPrevious)
+	details := map[string]string{"cert_serial": a.CertSerial}
+	if viaPrevious {
+		details["via_previous_certificate"] = "true"
+	}
+	s.audit(core.WithActor(ctx, agentActor(a.ID)), "agent.renewed", "agent", a.ID, details)
 	pol, err := s.Policy(ctx)
 	if err != nil {
 		return nil, err
@@ -457,6 +464,7 @@ func (s *Service) Identify(ctx context.Context, fingerprint string) (*core.Agent
 	if err := s.cfg.Store.TouchAgent(ctx, a.ID, now); err == nil {
 		a.LastSeenAt = &now
 	}
+	s.noteCertUsed(ctx, a)
 	return a, nil
 }
 

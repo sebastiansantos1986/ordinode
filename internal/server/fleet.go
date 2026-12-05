@@ -351,6 +351,7 @@ func newFleet(ctx context.Context, d fleetDeps) (*fleet, error) {
 			Store: fs, CA: d.ca, Commands: d.svcs.Commands, Audit: d.svcs.Audit,
 			ServerURL: cfg.ServerURL, Organization: cfg.OrgName, Log: log.With("component", "agent"),
 			Secrets: sealer, RequireSealedCodes: cfg.SecretsRequired,
+			TombstoneRetention: time.Duration(cfg.RemoteLockKeepCodeDays) * 24 * time.Hour,
 		})
 		switch {
 		case err == nil:
@@ -473,10 +474,15 @@ func (f *fleet) start() {
 	}
 	if f.agents != nil {
 		// Remote lock tombstones (forgotten locks) are purged after their
-		// retention: at start and daily.
+		// retention (MDM_REMOTE_LOCK_KEEP_CODE_DAYS): at start and daily.
 		f.wg.Add(1)
 		go func() {
 			defer f.wg.Done()
+			if n, err := f.agents.RepairTombstoneIndex(ctx); err != nil {
+				f.log.Warn("remote lock tombstone index repair failed", "err", err)
+			} else if n > 0 {
+				f.log.Info("re-indexed forgotten remote lock records", "count", n)
+			}
 			purge := func() {
 				pctx := core.WithActor(ctx, "system:remote-lock")
 				if n, err := f.agents.PurgeForgottenLocks(pctx); err != nil && ctx.Err() == nil {

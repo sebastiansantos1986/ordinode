@@ -99,6 +99,7 @@ func (c *Config) validateFleet(bad func(key, format string, args ...any)) {
 		}
 	}
 	between("posture_stale_days", c.PostureStaleDays, 1, 365)
+	between("remote_lock_keep_code_days", c.RemoteLockKeepCodeDays, 1, 3650)
 	between("posture_sync_minutes", c.PostureSyncMinutes, 5, 1440)
 	between("posture_min_windows_build", c.PostureMinWindowsBuild, 0, 100000)
 	between("posture_latest_windows_build", c.PostureLatestWindowsBuild, 0, 100000)

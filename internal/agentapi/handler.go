@@ -37,6 +37,9 @@ type HandlerConfig struct {
 	// host of RemoteAddr). The server passes the API's ClientIP function.
 	ClientIP func(*http.Request) string
 	Log      *slog.Logger
+	// Clock is the time source for certificate expiry decisions (nil ->
+	// the system clock; tests pass the CA's clock).
+	Clock core.Clock
 	// ComplianceScript returns the check script of a baseline for a macOS
 	// major version (nil -> compliance-script answers 204).
 	ComplianceScript func(baseline, macos string) (string, error)
@@ -54,18 +57,44 @@ type relaxedVerifier interface {
 	VerifyIssued(ctx context.Context, cert *x509.Certificate, tmpl core.CertTemplate) error
 }
 
-// agentStatusLookup is implemented by *Service: why a genuine agent
-// certificate is refused.
-type agentStatusLookup interface {
+// certLifecycle is implemented by *Service: why a genuine agent
+// certificate is refused, recovery from a lost renewal response, and the
+// remote lock gate of expired-certificate renewals.
+type certLifecycle interface {
 	AgentStatusByCertFingerprint(ctx context.Context, fingerprint string) (status core.AgentStatus, found bool, err error)
+	// AgentByCommonName returns the active agent named by an agent
+	// certificate CN (nil when none).
+	AgentByCommonName(ctx context.Context, cn string) (*core.Agent, error)
+	// PreviousCertAgent returns the agent when fingerprint is its
+	// immediately previous certificate and the current one was never used
+	// (a lost renewal response); nil otherwise.
+	PreviousCertAgent(ctx context.Context, fingerprint, cn string) (*core.Agent, error)
+	// RemoteLockEngagedOn reports whether the device has an active or
+	// unconfirmed remote lock.
+	RemoteLockEngagedOn(ctx context.Context, deviceID string) (bool, error)
 }
 
-// 401 reason codes of the remote lock routes (the agent releases a lock
-// itself only after a long run of these, docs/remote-lock-windows.md).
+// 401 reason codes on the remote lock routes and renew, for a certificate
+// this CA really issued to an agent. Informational (logged by the agent):
+// nothing on the computer acts on them.
 const (
-	ReasonAgentRevoked = "agent_revoked"
-	ReasonAgentUnknown = "agent_unknown"
+	ReasonAgentRevoked   = "agent_revoked"
+	ReasonAgentUnknown   = "agent_unknown"
+	ReasonCertSuperseded = "cert_superseded" // the agent renewed; this is its old certificate
 )
+
+// MaxExpiredCertAge bounds how long after expiry an agent certificate is
+// still accepted on the allowExpired routes.
+const MaxExpiredCertAge = 365 * 24 * time.Hour
+
+type renewViaPreviousKey struct{}
+
+// renewedViaPrevious reports whether the request was authenticated with the
+// agent's previous certificate (lost renewal response).
+func renewedViaPrevious(ctx context.Context) bool {
+	v, _ := ctx.Value(renewViaPreviousKey{}).(bool)
+	return v
+}
 
 // Enroll rate limits (doc.go: 10/min per client IP and per token).
 const (
@@ -117,9 +146,13 @@ func NewHandler(cfg HandlerConfig) (*Handler, error) {
 		cfg.Log = slog.Default()
 	}
 	rv, _ := cfg.CA.(relaxedVerifier)
+	now := time.Now
+	if cfg.Clock != nil {
+		now = cfg.Clock.Now
+	}
 	return &Handler{cfg: cfg, verifier: tv, relaxed: rv, ipLimit: newLimiter(EnrollPerIPPerMinute, time.Minute),
 		tokLimit: newLimiter(EnrollPerTokenPerMinute, time.Minute), callLimit: newLimiter(AgentCallsPerMinute, time.Minute),
-		invLimit: newBucket(InventoryBurst, time.Minute/InventoryPerMinute), now: time.Now}, nil
+		invLimit: newBucket(InventoryBurst, time.Minute/InventoryPerMinute), now: now}, nil
 }
 
 // Register mounts the handler on core.PathAgentPrefix (method-less
@@ -174,12 +207,16 @@ type route struct {
 	// its lock and renew; every other route stays strict.
 	allowExpired bool
 	// reasons: a 401 for a genuine agent certificate says why
-	// (ReasonAgentRevoked / ReasonAgentUnknown).
+	// (ReasonAgentRevoked / ReasonAgentUnknown / ReasonCertSuperseded).
 	reasons bool
+	// renew: the renew route. An expired certificate is accepted only while
+	// the agent's device has an engaged remote lock, and the immediately
+	// previous certificate may renew while the current one was never used.
+	renew bool
 }
 
 var (
-	routeRenew         = route{http.MethodPost, (*Handler).renew, true, false}
+	routeRenew         = route{method: http.MethodPost, serve: (*Handler).renew, allowExpired: true, reasons: true, renew: true}
 	routeHeartbeat     = route{method: http.MethodPost, serve: (*Handler).heartbeat}
 	routeInventory     = route{method: http.MethodPost, serve: (*Handler).inventory}
 	routePolicy        = route{method: http.MethodGet, serve: (*Handler).policy}
@@ -258,8 +295,22 @@ func (h *Handler) authenticate(w http.ResponseWriter, r *http.Request, rt route)
 		cert = nil
 		return deny("no certificate", err)
 	}
+	lc, _ := h.cfg.Agents.(certLifecycle)
 	if rt.allowExpired && h.relaxed != nil {
 		if err := h.relaxed.VerifyTemplateAllowExpired(r.Context(), cert, core.CertTemplateAgentIdentity); err != nil {
+			// A lost renewal response: the agent still has its previous
+			// certificate (revoked by the renewal) and may renew with it while
+			// the new one was never used.
+			if rt.renew && lc != nil && h.relaxed.VerifyIssued(r.Context(), cert, core.CertTemplateAgentIdentity) == nil {
+				if a, perr := lc.PreviousCertAgent(r.Context(), core.CertFingerprint(cert.Raw), cert.Subject.CommonName); perr == nil && a != nil {
+					if h.expiredTooLong(cert) {
+						return deny("previous certificate expired too long ago", nil)
+					}
+					*r = *r.WithContext(context.WithValue(r.Context(), renewViaPreviousKey{}, true))
+					h.cfg.Log.Info("agentapi: renewal with the previous certificate (lost renewal response)", "agent", a.ID)
+					return a, true
+				}
+			}
 			return deny("verify (expired allowed)", err)
 		}
 	} else {
@@ -283,7 +334,31 @@ func (h *Handler) authenticate(w http.ResponseWriter, r *http.Request, rt route)
 	if a.CertFingerprint != core.CertFingerprint(cert.Raw) || cert.Subject.CommonName != core.AgentCertCommonName(a.ID) {
 		return deny("binding", nil)
 	}
+	if h.now().After(cert.NotAfter) { // expired: only on allowExpired routes (checked above)
+		if h.expiredTooLong(cert) {
+			return deny("certificate expired more than a year ago", nil)
+		}
+		if rt.renew {
+			// An expired certificate renews only to keep a locked PC
+			// manageable; any other agent re-enrolls with a token.
+			engaged := false
+			if lc != nil {
+				var lerr error
+				if engaged, lerr = lc.RemoteLockEngagedOn(r.Context(), a.DeviceID); lerr != nil {
+					h.cfg.Log.Error("agentapi: remote lock check", "err", lerr)
+					engaged = false
+				}
+			}
+			if !engaged {
+				return deny("expired certificate, device not locked", nil)
+			}
+		}
+	}
 	return a, true
+}
+
+func (h *Handler) expiredTooLong(cert *x509.Certificate) bool {
+	return h.now().Sub(cert.NotAfter) > MaxExpiredCertAge
 }
 
 func (h *Handler) clientIP(r *http.Request) string {
@@ -491,7 +566,7 @@ func (h *Handler) denyCode(ctx context.Context, rt route, cert *x509.Certificate
 	if !rt.reasons || cert == nil || h.relaxed == nil {
 		return "unauthorized"
 	}
-	lookup, ok := h.cfg.Agents.(agentStatusLookup)
+	lookup, ok := h.cfg.Agents.(certLifecycle)
 	if !ok || h.relaxed.VerifyIssued(ctx, cert, core.CertTemplateAgentIdentity) != nil {
 		return "unauthorized"
 	}
@@ -500,6 +575,11 @@ func (h *Handler) denyCode(ctx context.Context, rt route, cert *x509.Certificate
 	case err != nil:
 		return "unauthorized"
 	case !found:
+		// No agent has this certificate any more. If the agent its CN names
+		// is active, the certificate was superseded by a renewal: not final.
+		if a, err := lookup.AgentByCommonName(ctx, cert.Subject.CommonName); err == nil && a != nil {
+			return ReasonCertSuperseded
+		}
 		return ReasonAgentUnknown
 	case status == core.AgentStatusRevoked:
 		return ReasonAgentRevoked

@@ -379,7 +379,15 @@ func (s *Service) RemoteLock(ctx context.Context, deviceID string) (*core.Remote
 		return nil, err
 	}
 	if l == nil {
-		return &core.RemoteLock{DeviceID: d.ID, Platform: d.Platform, Status: core.RemoteLockNone, CodesEncrypted: s.cfg.Secrets != nil}, nil
+		out := &core.RemoteLock{DeviceID: d.ID, Platform: d.Platform, Status: core.RemoteLockNone, CodesEncrypted: s.cfg.Secrets != nil}
+		if t, err := s.loadRecord(ctx, d.ID); err == nil && t != nil && t.Forgotten {
+			out.KeptCode = true
+			if t.ForgottenAt != nil {
+				until := t.ForgottenAt.Add(s.tombstoneRetention())
+				out.KeptUntil = &until
+			}
+		}
+		return out, nil
 	}
 	return s.view(l), nil
 }
@@ -541,14 +549,16 @@ func (s *Service) Forget(ctx context.Context, deviceID string, req core.RemoteLo
 		return nil, errConflict("request an unlock of %s first", lockConfirmName(d))
 	}
 	now := s.now()
+	// Index first: a tombstone that the purge cannot find would keep its
+	// code forever. If this fails, nothing changed and Forget can be retried.
+	if err := s.indexTombstone(ctx, d.ID, now); err != nil {
+		return nil, err
+	}
 	l.Forgotten, l.ForgottenAt = true, &now
 	codes := s.codesOf(l)
 	l.event(now, "forgotten", core.ActorFromContext(ctx), reason)
 	if err := s.saveLock(ctx, l); err != nil {
 		return nil, err
-	}
-	if err := s.indexTombstone(ctx, d.ID, now); err != nil {
-		s.cfg.Log.Warn("agentapi: tombstone index", "device", d.ID, "err", err)
 	}
 	s.audit(ctx, "remote_lock.forgotten", "device", d.ID, map[string]string{"lock_id": l.ID, "reason": reason, "status": string(l.Status)})
 	if codes != nil {
@@ -877,16 +887,109 @@ func (s *Service) sealRecord(ctx context.Context, deviceID string) (bool, error)
 }
 
 // Tombstones of forgotten locks keep the unlock code for a PC that may come
-// back still locked. The agent releases such a lock itself after 30 days of
-// 401 (OrdinodeAgent.ps1 $LockRelease401Days), so a tombstone is purged
-// ForgottenLockRetention after Forget (that window plus a margin): the code
-// is then of no further use. The store cannot list settings, so the
+// back still locked (a locked PC never unlocks itself). They are kept until
+// an admin deletes them (DeleteKeptCode) or for TombstoneRetention (default
+// one year), then purged (audited). The store cannot list settings, so the
 // tombstones are indexed in settingRemoteLockTombstones (device ID ->
-// forgotten at).
+// forgotten at); the index is written before the tombstone, and repaired at
+// start from the existing devices (RepairTombstoneIndex).
 const (
-	ForgottenLockRetention      = 60 * 24 * time.Hour
+	DefaultTombstoneRetention   = 365 * 24 * time.Hour
 	settingRemoteLockTombstones = "agent.remote_lock_tombstones"
 )
+
+func (s *Service) tombstoneRetention() time.Duration {
+	if s.cfg.TombstoneRetention > 0 {
+		return s.cfg.TombstoneRetention
+	}
+	return DefaultTombstoneRetention
+}
+
+// DeleteKeptCode implements core.RemoteLockService.
+func (s *Service) DeleteKeptCode(ctx context.Context, deviceID string, req core.RemoteUnlockRequest) error {
+	reason, err := lockText("reason", req.Reason, core.MaxRemoteLockReason, false)
+	if err != nil {
+		return err
+	}
+	if reason == "" {
+		return invalidf("a reason is required")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	defer core.LockRemoteLocks()()
+	l, err := s.loadRecord(ctx, deviceID)
+	if err != nil {
+		return err
+	}
+	if l == nil || !l.Forgotten {
+		return core.ErrNotFound
+	}
+	if err := s.cfg.Store.PutSetting(ctx, remoteLockSettingPrefix+deviceID, []byte("null"), s.now()); err != nil {
+		return err
+	}
+	s.unindexTombstone(ctx, deviceID)
+	s.audit(ctx, "remote_lock.tombstone_deleted", "device", deviceID, map[string]string{"lock_id": l.ID, "reason": reason})
+	return nil
+}
+
+// unindexTombstone drops deviceID from the index (best effort: a stale
+// entry is dropped by the next purge). Caller holds both mutexes.
+func (s *Service) unindexTombstone(ctx context.Context, deviceID string) {
+	idx := map[string]time.Time{}
+	if _, err := s.getSetting(ctx, settingRemoteLockTombstones, &idx); err != nil {
+		return
+	}
+	if _, ok := idx[deviceID]; ok {
+		delete(idx, deviceID)
+		_ = s.putSetting(ctx, settingRemoteLockTombstones, idx)
+	}
+}
+
+// RepairTombstoneIndex adds tombstones of existing devices that are missing
+// from the index (run at start, before the purge). Returns how many.
+func (s *Service) RepairTombstoneIndex(ctx context.Context) (int, error) {
+	added := 0
+	for off := 0; ; off += core.MaxPageLimit {
+		devs, err := s.cfg.Store.ListDevices(ctx, core.DeviceFilter{Platform: core.PlatformWindows, Page: core.Page{Limit: core.MaxPageLimit, Offset: off}})
+		if err != nil {
+			return added, err
+		}
+		for i := range devs {
+			ok, err := s.repairTombstone(ctx, devs[i].ID)
+			if err != nil {
+				return added, err
+			}
+			if ok {
+				added++
+			}
+		}
+		if len(devs) < core.MaxPageLimit {
+			return added, nil
+		}
+	}
+}
+
+func (s *Service) repairTombstone(ctx context.Context, deviceID string) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	defer core.LockRemoteLocks()()
+	l, err := s.loadRecord(ctx, deviceID)
+	if err != nil || l == nil || !l.Forgotten {
+		return false, err
+	}
+	idx := map[string]time.Time{}
+	if _, err := s.getSetting(ctx, settingRemoteLockTombstones, &idx); err != nil {
+		return false, err
+	}
+	if _, ok := idx[deviceID]; ok {
+		return false, nil
+	}
+	at := s.now()
+	if l.ForgottenAt != nil {
+		at = *l.ForgottenAt
+	}
+	return true, s.indexTombstone(ctx, deviceID, at)
+}
 
 // indexTombstone records a tombstone. Caller holds s.mu and LockRemoteLocks.
 func (s *Service) indexTombstone(ctx context.Context, deviceID string, at time.Time) error {
@@ -898,7 +1001,7 @@ func (s *Service) indexTombstone(ctx context.Context, deviceID string, at time.T
 	return s.putSetting(ctx, settingRemoteLockTombstones, idx)
 }
 
-// PurgeForgottenLocks deletes tombstones older than ForgottenLockRetention
+// PurgeForgottenLocks deletes tombstones older than the retention
 // (audited remote_lock.tombstone_purged). The server runs it at start and
 // daily. Returns how many it purged.
 func (s *Service) PurgeForgottenLocks(ctx context.Context) (int, error) {
@@ -912,7 +1015,7 @@ func (s *Service) PurgeForgottenLocks(ctx context.Context) (int, error) {
 	now := s.now()
 	purged, changed := 0, false
 	for deviceID, at := range idx {
-		if now.Sub(at) < ForgottenLockRetention {
+		if now.Sub(at) < s.tombstoneRetention() {
 			continue
 		}
 		l, err := s.loadRecord(ctx, deviceID)

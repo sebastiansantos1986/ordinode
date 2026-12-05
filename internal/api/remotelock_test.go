@@ -57,6 +57,11 @@ func (f *fakeRemoteLocks) Forget(_ context.Context, id string, req core.RemoteLo
 	return nil, nil
 }
 
+func (f *fakeRemoteLocks) DeleteKeptCode(_ context.Context, id string, req core.RemoteUnlockRequest) error {
+	f.rec("delete-kept " + id + " " + req.Reason)
+	return f.err
+}
+
 func (f *fakeRemoteLocks) RevealUnlockCode(_ context.Context, id string) (*core.RemoteLockCode, error) {
 	f.rec("code " + id)
 	if f.err != nil {
@@ -91,6 +96,7 @@ func TestRemoteLockRoutes(t *testing.T) {
 	wantStatus(t, h.do("POST", "/api/v1/devices/d1/remote-lock", `{"reason":"again","confirm_name":"PC-1"}`), http.StatusOK)
 	wantStatus(t, h.do("POST", "/api/v1/devices/d1/remote-lock/unlock", `{"reason":"found"}`), http.StatusOK)
 	wantStatus(t, h.do("POST", "/api/v1/devices/d1/remote-lock/forget", `{"reason":"lost for good","confirm_name":"PC-1"}`), http.StatusNoContent)
+	wantStatus(t, h.do("POST", "/api/v1/devices/d1/remote-lock/delete-kept-code", `{"reason":"returned"}`), http.StatusNoContent)
 	if w := h.do("POST", "/api/v1/devices/d1/remote-lock/forget", `{"reason":"lost","confirm_name":"with-code"}`); w.Code != 200 ||
 		!strings.Contains(w.Body.String(), "ABCD-EFGH") || w.Header().Get("Cache-Control") != "no-store" {
 		t.Fatalf("forget with code: %d %s", w.Code, w.Body.String())
@@ -121,7 +127,8 @@ func TestRemoteLockRoles(t *testing.T) {
 	at := h.login("admin1", userPassword)
 	lockBody := `{"reason":"r","confirm_name":"PC-1"}`
 	writes := [][2]string{{"/api/v1/devices/d1/remote-lock", lockBody}, {"/api/v1/devices/d1/remote-lock/unlock", `{"reason":"r"}`},
-		{"/api/v1/devices/d1/remote-lock/unlock-code", "{}"}, {"/api/v1/devices/d1/remote-lock/forget", `{"reason":"r"}`}}
+		{"/api/v1/devices/d1/remote-lock/unlock-code", "{}"}, {"/api/v1/devices/d1/remote-lock/forget", `{"reason":"r"}`},
+		{"/api/v1/devices/d1/remote-lock/delete-kept-code", `{"reason":"r"}`}}
 
 	wantStatus(t, h.do("GET", "/api/v1/devices/d1/remote-lock", nil, noAuth(), browser(vt)), 200)
 	for _, wr := range writes {
@@ -132,8 +139,8 @@ func TestRemoteLockRoles(t *testing.T) {
 		}
 		wantStatus(t, h.do("POST", wr[0], wr[1], noAuth()), 401)
 	}
-	// Only the viewer's GET and the admin's four POSTs reached the service.
-	if len(f.calls) != 5 {
+	// Only the viewer's GET and the admin's five POSTs reached the service.
+	if len(f.calls) != 6 {
 		t.Fatalf("service calls = %q", f.calls)
 	}
 }

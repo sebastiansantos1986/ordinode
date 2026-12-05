@@ -7466,6 +7466,54 @@
           }
         }
       }
+    },
+    "/devices/{id}/remote-lock/delete-kept-code": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/id"
+        }
+      ],
+      "post": {
+        "operationId": "deleteRemoteLockKeptCode",
+        "summary": "Delete the kept unlock code of a forgotten lock",
+        "tags": [
+          "agents"
+        ],
+        "description": "Admin users and the bootstrap token only. A forgotten lock keeps its (encrypted) unlock code for MDM_REMOTE_LOCK_KEEP_CODE_DAYS (default 365) in case the computer comes back still locked; this deletes it earlier. Works after the device record was deleted. 404 when there is none. Audited remote_lock.tombstone_deleted.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RemoteUnlockRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": {
+            "description": "Deleted"
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "501": {
+            "$ref": "#/components/responses/NotImplemented"
+          }
+        }
+      }
     }
   },
   "components": {
@@ -8851,7 +8899,7 @@
       },
       "RemoteLock": {
         "type": "object",
-        "description": "core.RemoteLock: id, device_id, platform, action (lock|unlock), status (none|sent|locked|unlocked|failed), message, locked_by, lock_reason, requested_at, delivered_at, locked_at, unlock_requested_by, unlock_reason, unlock_requested_at, unlocked_at, unlocked_via (console|break_glass|local), break_glass (ready|unavailable|used), code_available, codes_encrypted (false: unlock codes stored unencrypted on the server, MDM_SECRETS_KEYS unset), error, updated_at, history[{at, event, actor, detail}]"
+        "description": "core.RemoteLock: id, device_id, platform, action (lock|unlock), status (none|sent|locked|unlocked|failed), message, locked_by, lock_reason, requested_at, delivered_at, locked_at, unlock_requested_by, unlock_reason, unlock_requested_at, unlocked_at, unlocked_via (console|break_glass|local), break_glass (ready|unavailable|used), code_available, kept_code, kept_until (a forgotten lock's unlock code is kept until then), codes_encrypted (false: unlock codes stored unencrypted on the server, MDM_SECRETS_KEYS unset), error, updated_at, history[{at, event, actor, detail}]"
       },
       "RemoteLockRequest": {
         "type": "object",

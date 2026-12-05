@@ -115,6 +115,7 @@ func (a *API) fleetRoutes() {
 	a.handle(p+"devices/{id}/remote-lock/unlock", route{post: a.adminOnly(a.remoteUnlock)})
 	a.handle(p+"devices/{id}/remote-lock/unlock-code", route{post: a.adminOnly(a.remoteLockCode)})
 	a.handle(p+"devices/{id}/remote-lock/forget", route{post: a.adminOnly(a.remoteLockForget)})
+	a.handle(p+"devices/{id}/remote-lock/delete-kept-code", route{post: a.adminOnly(a.remoteLockDeleteKept)})
 
 	// End-user notifications (simulation)
 	a.handle(p+"notifications", route{get: a.listNotifications, post: a.createNotification})
@@ -1817,6 +1818,24 @@ func (a *API) remoteLockForget(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	a.writeJSON(w, http.StatusOK, codes)
+}
+
+// remoteLockDeleteKept deletes the kept code of a forgotten lock.
+func (a *API) remoteLockDeleteKept(w http.ResponseWriter, r *http.Request) {
+	s := a.cfg.Services.RemoteLocks
+	if !a.available(w, r, s) {
+		return
+	}
+	var req core.RemoteUnlockRequest
+	if err := decodeJSON(w, r, &req, false); err != nil {
+		a.fail(w, r, err)
+		return
+	}
+	if err := s.DeleteKeptCode(r.Context(), r.PathValue("id"), req); err != nil {
+		a.fail(w, r, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }
 
 // remoteLockCode reveals the break-glass unlock code (POST: never cached,

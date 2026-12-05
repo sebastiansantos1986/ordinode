@@ -81,7 +81,7 @@ func routeBody(r FleetRoute) any {
 		return `{"reason":"test","confirm_name":"x1"}`
 	case "devices/{id}/remote-lock/forget":
 		return `{"reason":"test","confirm_name":"x1"}`
-	case "devices/{id}/remote-lock/unlock":
+	case "devices/{id}/remote-lock/unlock", "devices/{id}/remote-lock/delete-kept-code":
 		return `{"reason":"test"}`
 	case "compliance/windows/baselines":
 		return `{"template_id":"66df8dce-0166-4b82-92f7-1f74e3ca17a3_4"}`

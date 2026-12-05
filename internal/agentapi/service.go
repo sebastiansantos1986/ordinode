@@ -28,6 +28,9 @@ type ServiceConfig struct {
 	// locks without Secrets (MDM_SECRETS_REQUIRED).
 	Secrets            *core.SecretSealer
 	RequireSealedCodes bool
+	// TombstoneRetention: how long the code of a forgotten lock is kept
+	// (0 -> DefaultTombstoneRetention). MDM_REMOTE_LOCK_KEEP_CODE_DAYS.
+	TombstoneRetention time.Duration
 	Clock              core.Clock
 	IDs                core.IDGenerator
 	Log                *slog.Logger
@@ -41,6 +44,10 @@ type ServiceConfig struct {
 type Service struct {
 	cfg ServiceConfig
 	mu  sync.Mutex
+	// certUsed caches agent ID -> certificate fingerprint already marked
+	// used (renewal.go).
+	usedMu   sync.Mutex
+	certUsed map[string]string
 }
 
 var (

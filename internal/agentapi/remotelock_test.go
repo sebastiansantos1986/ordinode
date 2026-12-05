@@ -30,7 +30,7 @@ type lockEnv struct {
 func newLockEnv(t *testing.T, platform core.Platform) *lockEnv {
 	t.Helper()
 	e := newEnv(t)
-	h, err := NewHandler(HandlerConfig{Agents: e.svc, Notifications: e.svc, Locks: e.svc, CA: e.ca, ClientCerts: identity.Extractor{}})
+	h, err := NewHandler(HandlerConfig{Agents: e.svc, Notifications: e.svc, Locks: e.svc, CA: e.ca, ClientCerts: identity.Extractor{}, Clock: e.clock})
 	if err != nil {
 		t.Fatal(err)
 	}

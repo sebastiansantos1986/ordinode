@@ -107,7 +107,8 @@ func TestReviewLock401Reasons(t *testing.T) {
 	}
 }
 
-// Shield third pass (LOW): tombstones are purged after the retention, audited.
+// Tombstones are kept for the retention (default one year; a locked PC never
+// unlocks itself), purged after it (audited), or deleted earlier by an admin.
 func TestReviewPurgeForgottenLocks(t *testing.T) {
 	l, _, code := lockedEnv(t)
 	ctx := adminCtx()
@@ -117,7 +118,10 @@ func TestReviewPurgeForgottenLocks(t *testing.T) {
 	if _, err := l.svc.Forget(ctx, l.deviceID, core.RemoteLockForgetRequest{Reason: "lost", ConfirmName: l.host}); err != nil {
 		t.Fatal(err)
 	}
-	l.clock.Advance(ForgottenLockRetention - time.Hour)
+	if st, _ := l.svc.RemoteLock(ctx, l.deviceID); !st.KeptCode || st.KeptUntil == nil {
+		t.Fatalf("kept code not shown: %+v", st)
+	}
+	l.clock.Advance(DefaultTombstoneRetention - time.Hour)
 	if n, err := l.svc.PurgeForgottenLocks(ctx); n != 0 || err != nil {
 		t.Fatalf("early purge: %d %v", n, err)
 	}
@@ -139,5 +143,167 @@ func TestReviewPurgeForgottenLocks(t *testing.T) {
 	}
 	if n, _ := l.svc.PurgeForgottenLocks(ctx); n != 0 {
 		t.Fatalf("second purge = %d", n)
+	}
+}
+
+// Shield, fourth pass: a lost renewal response leaves the agent with its
+// superseded certificate. It is reported as superseded (not final) and may
+// renew again while the new certificate was never used.
+func TestReviewLostRenewalResponse(t *testing.T) {
+	l, id, _ := lockedEnv(t)
+	lockURL := l.server.URL + core.PathAgentLock + "?applied=" + url.QueryEscape(id)
+	renew := func(c *http.Client) (int, *core.AgentEnrollResult, agentKey) {
+		k := newAgentKey(t)
+		var res core.AgentEnrollResult
+		code := do(t, c, http.MethodPost, l.server.URL+core.PathAgentRenew, core.AgentRenewRequest{CSR: k.csr}, &res)
+		return code, &res, k
+	}
+	// Renew; the response is "lost": the agent keeps l.agent (old cert).
+	if code, _, _ := renew(l.agent); code != http.StatusOK {
+		t.Fatalf("renew = %d", code)
+	}
+	if code, reason := status401(t, l.agent, http.MethodGet, lockURL, nil); code != 401 || reason != ReasonCertSuperseded {
+		t.Fatalf("old cert on the lock route = %d %s", code, reason)
+	}
+	// The old certificate renews again (up to MaxPreviousCertRenewals times).
+	var last *core.AgentEnrollResult
+	var lastKey agentKey
+	for i := 0; i < MaxPreviousCertRenewals; i++ {
+		code, res, k := renew(l.agent)
+		if code != http.StatusOK {
+			t.Fatalf("renewal %d with the previous cert = %d", i+1, code)
+		}
+		last, lastKey = res, k
+	}
+	if code, _, _ := renew(l.agent); code != 401 {
+		t.Fatalf("renewal beyond the limit = %d", code)
+	}
+	if n := len(l.audit.find("agent.renewed")); n != 1+MaxPreviousCertRenewals {
+		t.Fatalf("renewals audited = %d", n)
+	}
+	// The newest certificate works; once used, the previous one is done.
+	current := l.client(lastKey.tlsCert(last.Certificate))
+	if in := (&lockEnv{env: l.env, agent: current}).instruction(id); in.Action != "lock" {
+		t.Fatalf("new cert = %+v", in)
+	}
+	// Now that the newest certificate was used, the old one is done.
+	if code, reason := status401(t, l.agent, http.MethodGet, lockURL, nil); code != 401 || reason != ReasonCertSuperseded {
+		t.Fatalf("old cert = %d %s", code, reason)
+	}
+	if code, _, _ := renew(l.agent); code != 401 {
+		t.Fatalf("old cert renew after the new one was used = %d", code)
+	}
+}
+
+func TestReviewUsedSuccessorEndsPreviousGrace(t *testing.T) {
+	l, id, _ := lockedEnv(t)
+	k := newAgentKey(t)
+	var res core.AgentEnrollResult
+	if code := do(t, l.agent, http.MethodPost, l.server.URL+core.PathAgentRenew, core.AgentRenewRequest{CSR: k.csr}, &res); code != 200 {
+		t.Fatalf("renew = %d", code)
+	}
+	nc := &lockEnv{env: l.env, agent: l.client(k.tlsCert(res.Certificate))}
+	nc.instruction(id) // the new certificate is used
+	k2 := newAgentKey(t)
+	if code, reason := status401(t, l.agent, http.MethodPost, l.server.URL+core.PathAgentRenew, core.AgentRenewRequest{CSR: k2.csr}); code != 401 || reason != ReasonCertSuperseded {
+		t.Fatalf("previous cert after the new one was used = %d %s", code, reason)
+	}
+}
+
+// Shield, fourth pass: renewing with an expired certificate only while the
+// device's lock is engaged, and only up to a year after expiry.
+func TestReviewExpiredRenewLimits(t *testing.T) {
+	renewWith := func(l *lockEnv) (int, string) {
+		k := newAgentKey(t)
+		return status401(t, l.agent, http.MethodPost, l.server.URL+core.PathAgentRenew, core.AgentRenewRequest{CSR: k.csr})
+	}
+	// Not locked: an expired certificate cannot renew.
+	u := newLockEnv(t, core.PlatformWindows)
+	u.clock.Advance(core.AgentCertValidity + time.Hour)
+	if code, reason := renewWith(u); code != 401 || reason != "unauthorized" {
+		t.Fatalf("expired, not locked = %d %s", code, reason)
+	}
+	// Shield4 RenewAgeLimit: 5 years expired, not locked.
+	u.clock.Advance(5 * 365 * 24 * time.Hour)
+	if code, _ := renewWith(u); code != 401 {
+		t.Fatalf("5 years expired = %d", code)
+	}
+	// Locked but expired more than a year ago: 401 on renew and on the lock route.
+	l, id, _ := lockedEnv(t)
+	l.clock.Advance(core.AgentCertValidity + MaxExpiredCertAge + time.Hour)
+	if code, _ := renewWith(l); code != 401 {
+		t.Fatalf("locked, expired > 1 year = %d", code)
+	}
+	if code, _ := status401(t, l.agent, http.MethodGet, l.server.URL+core.PathAgentLock+"?applied="+url.QueryEscape(id), nil); code != 401 {
+		t.Fatalf("lock route, expired > 1 year = %d", code)
+	}
+	// Shield4 RevokedExpiredRenew: revoked (after its unlock) and expired.
+	r, rid, _ := lockedEnv(t)
+	if _, err := r.svc.Unlock(adminCtx(), r.deviceID, core.RemoteUnlockRequest{Reason: "x"}); err != nil {
+		t.Fatal(err)
+	}
+	r.instruction(rid)
+	r.report(rid, core.AgentLockReport{Status: core.RemoteLockUnlocked})
+	if err := r.svc.Revoke(adminCtx(), r.agentID); err != nil {
+		t.Fatal(err)
+	}
+	r.clock.Advance(core.AgentCertValidity + time.Hour)
+	if code, _ := renewWith(r); code != 401 {
+		t.Fatalf("revoked + expired renew = %d", code)
+	}
+	if code, reason := status401(t, r.agent, http.MethodGet, r.server.URL+core.PathAgentLock, nil); code != 401 || reason != ReasonAgentRevoked {
+		t.Fatalf("revoked + expired lock = %d %s", code, reason)
+	}
+}
+
+func TestReviewDeleteKeptCodeAndIndex(t *testing.T) {
+	l, _, _ := lockedEnv(t)
+	ctx := adminCtx()
+	if _, err := l.svc.Unlock(ctx, l.deviceID, core.RemoteUnlockRequest{Reason: "lost"}); err != nil {
+		t.Fatal(err)
+	}
+	// The index is written first: if it cannot be, Forget fails and changes nothing.
+	l.store.failGetSetting = map[string]error{settingRemoteLockTombstones: errors.New("db down")}
+	if _, err := l.svc.Forget(ctx, l.deviceID, core.RemoteLockForgetRequest{Reason: "lost", ConfirmName: l.host}); err == nil {
+		t.Fatal("forget succeeded without its index entry")
+	}
+	if rec, _ := l.svc.loadRecord(context.Background(), l.deviceID); rec == nil || rec.Forgotten {
+		t.Fatalf("record changed by a failed forget: %+v", rec)
+	}
+	l.store.failGetSetting = nil
+	if _, err := l.svc.Forget(ctx, l.deviceID, core.RemoteLockForgetRequest{Reason: "lost", ConfirmName: l.host}); err != nil {
+		t.Fatal(err)
+	}
+	// A tombstone missing from the index (older build, lost write) is re-indexed at start.
+	delete(l.store.settings, settingRemoteLockTombstones)
+	if n, err := l.svc.RepairTombstoneIndex(context.Background()); n != 1 || err != nil {
+		t.Fatalf("repair: %d %v", n, err)
+	}
+	if n, _ := l.svc.RepairTombstoneIndex(context.Background()); n != 0 {
+		t.Fatalf("second repair = %d", n)
+	}
+	// Admin deletes the kept code (also after the device record is gone).
+	if err := l.store.DeleteDevice(context.Background(), l.deviceID); err != nil {
+		t.Fatal(err)
+	}
+	if err := l.svc.DeleteKeptCode(ctx, l.deviceID, core.RemoteUnlockRequest{}); !errors.Is(err, core.ErrInvalid) {
+		t.Fatalf("no reason: %v", err)
+	}
+	if err := l.svc.DeleteKeptCode(ctx, l.deviceID, core.RemoteUnlockRequest{Reason: "PC returned and was reset"}); err != nil {
+		t.Fatal(err)
+	}
+	if len(l.audit.find("remote_lock.tombstone_deleted")) != 1 {
+		t.Fatal("not audited")
+	}
+	if _, err := l.svc.RevealUnlockCode(ctx, l.deviceID); err == nil {
+		t.Fatal("code still revealable")
+	}
+	if err := l.svc.DeleteKeptCode(ctx, l.deviceID, core.RemoteUnlockRequest{Reason: "again"}); !errors.Is(err, core.ErrNotFound) {
+		t.Fatalf("second delete: %v", err)
+	}
+	// Retention is configurable.
+	l.svc.cfg.TombstoneRetention = 10 * 24 * time.Hour
+	if l.svc.tombstoneRetention() != 10*24*time.Hour {
+		t.Fatal("retention not configurable")
 	}
 }

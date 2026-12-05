@@ -110,9 +110,14 @@ type RemoteLock struct {
 	CodeAvailable bool `json:"code_available"`
 	// CodesEncrypted: unlock codes are stored encrypted on the server
 	// (MDM_SECRETS_KEYS). Set on every response, never stored.
-	CodesEncrypted bool      `json:"codes_encrypted"`
-	Error          string    `json:"error,omitempty"`
-	UpdatedAt      time.Time `json:"updated_at"`
+	CodesEncrypted bool `json:"codes_encrypted"`
+	// KeptCode: the lock was forgotten and its unlock code is kept (until
+	// KeptUntil, or until an admin deletes it) for a PC that may come back
+	// still locked. Status is "none" then.
+	KeptCode  bool       `json:"kept_code,omitempty"`
+	KeptUntil *time.Time `json:"kept_until,omitempty"`
+	Error     string     `json:"error,omitempty"`
+	UpdatedAt time.Time  `json:"updated_at"`
 	// History of this lock, oldest first (at most MaxRemoteLockHistory).
 	History []RemoteLockEvent `json:"history,omitempty"`
 }
@@ -236,6 +241,10 @@ type RemoteLockService interface {
 	// The response carries the unlock code(s) (audited as revealed): the
 	// admin keeps them for a PC that comes back still locked.
 	Forget(ctx context.Context, deviceID string, req RemoteLockForgetRequest) (*RemoteLockCode, error)
+	// DeleteKeptCode deletes the kept code of a forgotten lock (tombstone)
+	// before its retention ends. Audited remote_lock.tombstone_deleted;
+	// ErrNotFound when there is none. Works for a deleted device too.
+	DeleteKeptCode(ctx context.Context, deviceID string, req RemoteUnlockRequest) error
 	// RevealUnlockCode returns the break-glass code (audited).
 	// ErrConflict when there is no usable code.
 	RevealUnlockCode(ctx context.Context, deviceID string) (*RemoteLockCode, error)
