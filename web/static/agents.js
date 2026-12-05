@@ -292,7 +292,8 @@
     return button('Revoke', function () {
       O.openConfirm(slot, {
         title: 'Revoke the agent on ' + (a.hostname || a.serial_number || a.id) + '?',
-        body: 'Its certificate is revoked and every further request is refused. The computer record and its history stay. To manage it again, enroll the agent with a new token.',
+        body: 'Its certificate is revoked and every further request is refused. The computer record and its history stay. To manage it again, enroll the agent with a new token. ' +
+          'A remote-locked Windows PC cannot be revoked until it reports unlocked: it would never receive the unlock.',
         confirmLabel: 'Revoke agent', danger: true,
         onConfirm: function () { return api('POST', '/agents/' + enc(a.id) + '/revoke').then(function () { toast('Agent revoked'); ctx.reload(); }); }
       });

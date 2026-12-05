@@ -1735,7 +1735,9 @@
           }
         });
       }, '', { disabled: d.status === 'unenrolled' || d.status === 'unmanaged', 'data-write': true }),
-      button('Delete computer record', function () {
+      remoteLockEngaged(data.lock) ? button('Delete computer record', null, 'btn-danger-outline', {
+        disabled: true, title: 'Unlock this computer first (Remote lock), and wait until it reports unlocked.', 'aria-describedby': 'rlock-delete-note'
+      }) : button('Delete computer record', function () {
         openConfirm(confirmSlot, {
           title: 'Delete the record of ' + name + '?',
           body: 'Removes the record and its history immediately without contacting the computer. It can enroll again later as a new computer.',
@@ -1769,6 +1771,9 @@
         h('p', { class: 'cmd-note', text: 'A computer that is still enrolled cannot enroll again (for example after reinstalling macOS or resetting Windows) ' +
           'until you allow re-enrollment, so a leaked enrollment secret cannot take over an existing computer.' }),
         d.reenroll_allowed_until ? h('p', { class: 'notice', text: 'Re-enrollment allowed until ' + fmtTime(d.reenroll_allowed_until) + '.' }) : null,
+        remoteLockEngaged(data.lock) ? h('p', { class: 'cmd-note', id: 'rlock-delete-note', text: 'This computer is remote-locked (or its unlock is not confirmed yet). ' +
+          'Its record and its agent cannot be deleted or revoked until it reports unlocked, otherwise it would never receive the unlock. ' +
+          'For a computer that will never come back: Unlock, then Forget lock in the Remote lock card.' }) : null,
         confirmSlot),
       tableCard('Pending commands', table('tbl-min-720', 'Pending commands', ['Command', 'Issued by', 'Date issued', 'Status', srOnly('Cancel')], pendingRows, 'No pending commands.')));
 
@@ -1854,6 +1859,11 @@
 
   // remoteLockActive: locked, or a lock waiting for the agent.
   function remoteLockActive(l) { return !!(l && l.action === 'lock' && (l.status === 'sent' || l.status === 'locked')); }
+  // remoteLockEngaged: the PC is (or may still be) locked; the server refuses to delete the computer or
+  // revoke its agent then (409).
+  function remoteLockEngaged(l) {
+    return !!(l && ((l.action === 'lock' && (l.status === 'sent' || l.status === 'locked')) || (l.action === 'unlock' && (l.status === 'sent' || l.status === 'failed'))));
+  }
 
   function remoteLockStatus(l) {
     if (!l || l.status === 'none') return statusText('Not locked', 'gray');
@@ -1900,18 +1910,22 @@
     if (l && l.status === 'failed') {
       buttons.push(button('Unlock computer', function () { openUnlockDialog(slot, d, name, ctx); }, '', { 'data-write': true }));
     }
-    if (active && l.code_available) {
+    if (l && l.code_available) {
       buttons.push(actionButton('Show unlock code', 'btn-danger-outline', function () {
         return api('POST', '/devices/' + enc(d.id) + '/remote-lock/unlock-code', {}).then(function (c) { showUnlockCode(codeSlot, c); });
       }, { 'aria-describedby': 'unlock-code-note' }));
     }
+    if (l && ((l.action === 'unlock' && l.status === 'sent') || l.status === 'failed')) {
+      buttons.push(button('Forget lock', function () { openForgetDialog(slot, d, name, ctx); }, 'btn-danger-outline', { 'data-write': true }));
+    }
     return h('section', { class: 'card', 'aria-labelledby': 'rlock-title' },
       h('h2', { id: 'rlock-title', text: 'Remote lock' }),
+      l && l.codes_encrypted === false ? h('p', { class: 'warn', text: 'Unlock codes are stored unencrypted on the Ordinode server (no MDM_SECRETS_KEYS configured). Anyone who can read the database can read them.' }) : null,
       h('p', { class: 'cmd-note', text: 'Locking signs every user out of ' + name + ' and blocks sign-in until you unlock it here, at the agent’s next check (about 2 minutes). ' +
         'It does not protect the data on the disk: Safe Mode, the recovery environment or booting from USB get around it. BitLocker is the real protection.' }),
       kvGrid(rows),
       buttons.length ? h('div', { class: 'actions' }, buttons) : null,
-      active && l.code_available ? h('p', { class: 'cmd-note', id: 'unlock-code-note', text: 'The unlock code lets the user unlock the PC once, even offline. Only read it to a user you have verified. Showing it is recorded in the audit log.' }) : null,
+      l && l.code_available ? h('p', { class: 'cmd-note', id: 'unlock-code-note', text: 'The unlock code lets the user unlock the PC once, even offline. Only read it to a user you have verified. Showing it is recorded in the audit log.' }) : null,
       codeSlot, slot);
   }
 
@@ -1955,6 +1969,35 @@
     panel.addEventListener('keydown', function (ev) { if (ev.key === 'Escape') { ev.preventDefault(); close(); } });
     slot.append(panel);
     msg.focus();
+    panel.scrollIntoView({ block: 'nearest' });
+  }
+
+  // Forget: a computer that will never come back keeps "Unlock queued" forever; forgetting the lock lets
+  // its record be deleted. If it ever checks in again it is told to unlock.
+  function openForgetDialog(slot, d, name, ctx) {
+    clear(slot);
+    var titleId = nextId('dlg');
+    var errEl = h('p', { class: 'form-error', role: 'alert' });
+    var reason = h('input', { type: 'text', maxlength: '500', required: true, autocomplete: 'off' });
+    var prev = document.activeElement;
+    function close() { clear(slot); if (prev && prev.focus && document.contains(prev)) prev.focus(); }
+    var ok = button('Forget lock', null, 'btn-danger');
+    ok.addEventListener('click', busy(ok, function () {
+      errEl.textContent = '';
+      if (!reason.value.trim()) { errEl.textContent = 'Enter a reason (it goes to the audit log).'; reason.focus(); return null; }
+      return api('POST', '/devices/' + enc(d.id) + '/remote-lock/forget', { reason: reason.value.trim() })
+        .then(function () { clear(slot); toast('Lock forgotten'); ctx.reload(); }, function (e) { errEl.textContent = errMsg(e); });
+    }));
+    var panel = h('div', { class: 'confirm confirm-danger', role: 'dialog', 'aria-modal': 'false', 'aria-labelledby': titleId },
+      h('h3', { id: titleId, text: 'Forget the lock of ' + name + '?' }),
+      h('p', { text: 'Only for a computer that will not come back. Ordinode stops waiting for ' + name + ' to confirm the unlock and deletes the lock record, including the unlock code. ' +
+        'The computer record and its agent can then be deleted. If the computer ever checks in again, it is told to unlock.' }),
+      field('Reason (audit log)', reason),
+      errEl,
+      h('div', { class: 'form-actions' }, ok, button('Cancel', close)));
+    panel.addEventListener('keydown', function (ev) { if (ev.key === 'Escape') { ev.preventDefault(); close(); } });
+    slot.append(panel);
+    reason.focus();
     panel.scrollIntoView({ block: 'nearest' });
   }
 
