@@ -16,6 +16,7 @@
   var timeEl = O.timeEl, plural = O.plural, toast = O.toast, errMsg = O.errMsg, dash = O.dash, fmtAgo = O.fmtAgo;
   var platformLabel = O.platformLabel, srOnly = O.srOnly, kvGrid = O.kvGrid, present = O.present;
   var sevPill = F.sevPill, nf = F.nf;
+  var CR = window.OrdinodeCriteria;
 
   var SIM_NOTE = 'Simulation only: Ordinode records the draft for review and evidence. It never downloads, installs, elevates or restarts anything.';
   var SEVERITIES = [['critical', 'Critical'], ['high', 'High'], ['medium', 'Medium'], ['low', 'Low']];
@@ -306,7 +307,7 @@
           p.platform === 'windows' || (dep && dep.tool === 'intune')
             ? button(dep ? 'Manage' : 'Deploy to Intune', function () { winDeployPanel(deploySlot, p, i, ctx); }, dep ? 'btn-small' : 'btn-small btn-primary', { 'data-write': true })
             : button(dep ? 'Manage' : 'Deploy to Jamf', function () { deployPanel(deploySlot, p, i, ctx); }, dep ? 'btn-small' : 'btn-small btn-primary', { 'data-write': true }));
-        return h('tr', null, h('td', null, h('b', { text: (i + 1) + '. ' + r.name }), r.devices ? h('div', { class: 'cell-sub mono', text: r.devices }) : h('div', { class: 'cell-sub', text: 'Everyone not in an earlier ring' })),
+        return h('tr', null, h('td', null, h('b', { text: (i + 1) + '. ' + r.name }), r.devices ? CR.describeInto(h('div', { class: 'cell-sub' }), r.devices) : h('div', { class: 'cell-sub', text: 'Everyone not in an earlier ring' })),
           h('td', { text: r.start || '—' }), h('td', { text: r.deadline || '—' }),
           h('td', null, progressBar(Object.assign({ total: r.total, pct: r.pct }, r.counts))),
           h('td', null, ringState(r.state), r.days_left != null ? h('div', { class: 'cell-sub', text: r.days_left >= 0 ? r.days_left + ' days left' : -r.days_left + ' days past deadline' }) : null),
@@ -344,7 +345,7 @@
             F.lineChart([{ label: 'Updated', tone: 'good', points: hist.map(function (x) { return { date: x.date, value: x.updated }; }) },
               { label: 'Pending', tone: 'warn', points: hist.map(function (x) { return { date: x.date, value: x.pending }; }) }], 'Plan history', { height: 100, min: 0 })),
           h('section', { class: 'card', 'aria-labelledby': 'pl-det' }, h('h2', { id: 'pl-det', text: 'Details' }),
-            kvGrid(present([['Software', h('span', { class: 'mono', text: p.app })], ['Owner', p.owner || undefined], ['Notes', p.notes || undefined], ['Updated', timeEl(p.updated_at, false)]]), 'kv-1'))),
+            kvGrid(present([['Software', CR.describeApp(h('span'), p.app)], ['Owner', p.owner || undefined], ['Notes', p.notes || undefined], ['Updated', timeEl(p.updated_at, false)]]), 'kv-1'))),
         tableCard('Rings', table('tbl-min-960', 'Rings', ['Ring', 'Start', 'Deadline', 'Progress', 'State', 'Deployment'], ringRows, 'No rings.')),
         deploySlot,
         members);
@@ -455,7 +456,8 @@
     var dep = ring.deployment;
     var base = '/update-plans/' + enc(p.id) + '/rings/' + (ringIdx + 1);
     var err = h('p', { class: 'form-error', role: 'alert' });
-    var appName = (String(p.app || '').match(/"([^"]+)"/) || [])[1] || '';
+    var am = String(p.app || '').match(/f\/ Name \S+ (?:"([^"]+)"|'([^']+)'|([^\s)]+))/);
+    var appName = am ? am[1] || am[2] || am[3] : '';
     var titleIn = h('input', { type: 'search', value: appName, placeholder: 'Google Chrome', 'aria-label': 'Jamf App Catalog search' });
     var titles = h('div', { class: 'chip-list' });
     var picked = dep && dep.state === 'deployed' ? { id: dep.app_title_id, name: dep.app_title, version: dep.app_version } : null;
@@ -565,7 +567,7 @@
   function renderPlanForm(ctx, p, isNew) {
     var errEl = h('p', { class: 'form-error', role: 'alert' });
     var name = h('input', { type: 'text', maxlength: '80', value: p.name || '', required: true });
-    var app = h('input', { type: 'text', class: 'mono', spellcheck: 'false', value: p.app || '', placeholder: 'e/ Software f/ Name = "Google Chrome"' });
+    var app = CR.appPicker({ clause: p.app || '', label: 'Software' });
     var plat = select([['', 'Any platform'], ['macos', 'macOS'], ['windows', 'Windows']], p.platform || '');
     var target = h('input', { type: 'text', maxlength: '80', value: p.target_version || '', placeholder: 'e.g. 131.0.6778.86' });
     var owner = h('input', { type: 'text', maxlength: '120', value: p.owner || '' });
@@ -579,28 +581,33 @@
       r = r || { name: 'Ring ' + (rings.length + 1) };
       var x = {
         name: h('input', { type: 'text', maxlength: '60', value: r.name || '' }),
-        devices: h('input', { type: 'text', class: 'mono', spellcheck: 'false', value: r.devices || '', placeholder: 'e.g. name:MBA-0* or group:"IT Pilot" · empty = everyone not in an earlier ring' }),
+        devices: CR.builder({ query: r.devices || '', compact: true, title: 'Computers in this ring', empty: 'No criteria: everyone not in an earlier ring.' }),
         start: h('input', { type: 'date', value: r.start || '' }),
         deadline: h('input', { type: 'date', value: r.deadline || '' })
       };
       x.el = h('div', { class: 'item-row ring-row', role: 'group', 'aria-label': 'Ring' },
         h('label', { class: 'field' }, 'Ring name', x.name),
-        h('label', { class: 'field field-locuri' }, 'Devices (Device query)', x.devices),
         h('label', { class: 'field' }, 'Start', x.start),
         h('label', { class: 'field' }, 'Deadline', x.deadline),
-        button('Remove', function () { if (rings.length <= 1) { toast('A plan needs at least one ring', true); return; } rings.splice(rings.indexOf(x), 1); x.el.remove(); }, 'btn-small'));
+        button('Remove', function () { if (rings.length <= 1) { toast('A plan needs at least one ring', true); return; } rings.splice(rings.indexOf(x), 1); x.el.remove(); }, 'btn-small'),
+        h('div', { class: 'field ring-computers' }, h('span', { text: 'Computers' }), x.devices.el));
       rings.push(x);
       ringsBox.append(x.el);
       return x;
     }
     (p.rings && p.rings.length ? p.rings : [null]).forEach(function (r) { addRing(r); });
     function collect() {
-      var b = { id: p.id, name: name.value.trim(), app: app.value.trim(), platform: plat.value || undefined, target_version: target.value.trim(), owner: owner.value.trim() || undefined,
+      var b = { id: p.id, name: name.value.trim(), app: app.value(), platform: plat.value || undefined, target_version: target.value.trim(), owner: owner.value.trim() || undefined,
         notes: notes.value.trim() || undefined, status: status.value,
-        rings: rings.map(function (x) { return { name: x.name.value.trim(), devices: x.devices.value.trim() || undefined, start: x.start.value || undefined, deadline: x.deadline.value || undefined }; }) };
+        rings: rings.map(function (x) {
+          var m = x.devices.validate();
+          if (m) throw new Error('Ring “' + (x.name.value.trim() || '?') + '”: ' + m);
+          return { name: x.name.value.trim(), devices: x.devices.isEmpty() ? undefined : x.devices.query(), start: x.start.value || undefined, deadline: x.deadline.value || undefined };
+        }) };
       if (!b.name) throw new Error('Enter a name.');
-      if (!b.app) throw new Error('Choose the software (an App clause).');
-      if (!/^e\//i.test(b.app)) b.app = appClause(b.app);
+      var am = app.validate();
+      if (am) throw new Error(am);
+      if (!b.app) throw new Error('Name the software.');
       if (!b.target_version) throw new Error('Enter the target version.');
       if (b.rings.some(function (r) { return !r.name; })) throw new Error('Every ring needs a name.');
       return b;
@@ -622,14 +629,15 @@
     var form = h('form', { class: 'form card', novalidate: true, 'aria-label': 'Update plan' },
       h('h2', { text: 'Which software?' }),
       h('div', { class: 'form-row' }, field('Plan name', name), field('Platform', plat), field('Target version', target)),
-      field('Software (App clause)', app, 'Typing a plain name turns into e/ Software f/ Name = "…". Test clauses in Explore.'),
+      h('div', { class: 'field' }, h('span', { text: 'Software' }), app.el),
       h('div', { class: 'form-row' }, field('Owner', owner), field('Status', status)),
       field('Notes', notes),
       h('fieldset', { class: 'items' }, h('legend', { class: 'section-title', text: 'Rings (1–6)' }),
-        h('p', { class: 'muted small', text: 'Each ring is a Device query, e.g. e/ Device f/ Email in (a@example.com,b@example.com). Leave the last ring empty for everyone else.' }),
+        h('p', { class: 'muted small', text: 'Each ring is the computers that match its criteria, e.g. User’s Entra ID group is IT Pilot. Leave the last ring without criteria for everyone else.' }),
         ringsBox, h('div', null, button('+ Add ring', function () { var x = addRing(); if (x) x.name.focus(); }, 'btn-small'))),
       errEl, preview,
       h('div', { class: 'form-actions' }, submit, prevBtn, h('a', { class: 'btn', href: isNew ? '#/update-plans' : '#/update-plans/' + enc(p.id) }, 'Cancel')));
+    CR.whenReady([submit, prevBtn], [app].concat(rings.map(function (x) { return x.devices; })));
     form.addEventListener('submit', function (ev) {
       ev.preventDefault();
       if (submit.disabled) return;
@@ -874,8 +882,9 @@
 
       var listSlot = h('div');
       var titleIn = h('input', { type: 'text', maxlength: '80', 'aria-label': 'Search name', value: cur.title });
-      var sb = O.searchBox({ value: cur.query, label: 'Search', rows: 2, onRun: function () { run(); } });
-      var text = { get value() { return sb.value(); }, set value(v) { sb.setValue(v); } };
+      var runTimer = null;
+      var crit = CR.builder({ query: cur.query, count: false, title: 'Patch Tuesday criteria', onChange: function () { clearTimeout(runTimer); runTimer = setTimeout(run, 450); } });
+      var text = { get value() { return crit.query(); } };
       var status = h('p', { class: 'card-note', 'aria-live': 'polite' });
       var results = h('div', { 'aria-live': 'polite' });
       var biSlot = h('div');
@@ -885,7 +894,7 @@
         clear(listSlot);
         listSlot.append(h('section', { class: 'card', 'aria-labelledby': 'pt-saved' },
           h('div', { class: 'card-head' }, h('h2', { id: 'pt-saved', text: 'Saved searches' }),
-            button('New search', function () { cur = { id: null, title: 'New search', query: 'os:windows seen:<7d' }; load(); }, 'btn-small', { 'data-write': true })),
+            button('New search', function () { cur = { id: null, title: 'New search', query: CR.toQuery([{ crit: 'platform', op: 'is', value: 'windows' }, { crit: 'seen', op: 'within', value: '7' }], 'all') }; load(); }, 'btn-small', { 'data-write': true })),
           searches.length ? h('ul', { class: 'ver-list' }, searches.map(function (x) {
             return h('li', null, h('button', { type: 'button', class: 'ver-row' + (x.id === cur.id ? ' is-on' : ''), onClick: function () { cur = { id: x.id, title: x.title, query: x.query }; load(); } },
               h('span', { class: 'ver-name' }, x.title), h('span'), h('span', { class: 'ver-count', text: x.count == null ? '' : nfmt(x.count) })));
@@ -905,9 +914,10 @@
       }
 
       function load() {
-        titleIn.value = cur.title; text.value = cur.query;
+        titleIn.value = cur.title;
         O.setQuery(function (sq) { if (cur.id) sq.set('s', cur.id); else sq.delete('s'); });
-        drawList(); clear(biSlot); return run();
+        drawList(); clear(biSlot);
+        return crit.setQuery(cur.query).then(function () { clearTimeout(runTimer); return run(); });
       }
 
       function run() {
@@ -917,8 +927,7 @@
         clear(results);
         return get('/posture/query', { q: q, limit: 500 }).then(function (r) {
           if (my !== seq || !ctx.alive()) return;
-          status.textContent = r.description || '';
-          if (r.warning) status.textContent += ' ' + r.warning;
+          status.textContent = r.warning || '';
           var rows = (r.devices || []).map(function (d) {
             var src = d.sources || {};
             function sv(k) { return (src[k] && src[k].os_version) || '—'; }
@@ -957,7 +966,8 @@
       saveBtn.addEventListener('click', O.busy(saveBtn, function () {
         var t = titleIn.value.trim() || 'Untitled search';
         var q = text.value.trim();
-        if (!q) { toast('Enter a query first', true); return null; }
+        var cm = crit.validate();
+        if (cm) { toast(cm, true); return null; }
         var list = searches.map(function (x) { return { id: x.id, title: x.title, query: x.query }; });
         var i = -1;
         list.forEach(function (x, k) { if (cur.id && x.id === cur.id) i = k; });
@@ -977,6 +987,7 @@
           toast('Search deleted'); load();
         }, function (e) { toast(errMsg(e), true); });
       }));
+      CR.whenReady([saveBtn], [crit]);
       var csvBtn = button('Download CSV', null);
       csvBtn.addEventListener('click', O.busy(csvBtn, function () {
         var sq = new URLSearchParams({ q: text.value.trim(), tz: userTZ(), name: titleIn.value.trim() });
@@ -989,9 +1000,9 @@
       });
 
       var editor = h('section', { class: 'card', 'aria-labelledby': 'pt-q' },
-        h('div', { class: 'card-head' }, h('h2', { id: 'pt-q', text: 'Search' }), h('span', { class: 'muted small', text: 'Enter runs it · Tab completes' })),
+        h('div', { class: 'card-head' }, h('h2', { id: 'pt-q', text: 'Search' })),
         field('Name', titleIn),
-        sb.el,
+        crit.el,
         h('div', { class: 'form-actions' }, runBtn, saveBtn, csvBtn, biBtn, delBtn), status);
 
       ctx.mount(crumbs([['Patch management'], ['Patch Tuesday']]),
@@ -999,7 +1010,7 @@
         h('div', { class: 'pt-grid' }, listSlot, editor),
         results, biSlot);
       drawList();
-      return run();
+      return crit.ready.then(run);
     });
   }
 

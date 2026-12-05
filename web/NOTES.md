@@ -8,6 +8,7 @@ with `defer`:
 | File | Contents |
 |---|---|
 | `app.js` | The shell, sign-in, router, helpers, the existing MDM screens, and the `window.Ordinode` helper namespace (frozen). `O.route(re, view, section, title)` registers a hash route. `O.deviceTab({id, label, render})` adds a computer-record tab that loads the first time it is opened. |
+| `criteria.js` | The criteria builder (`window.OrdinodeCriteria`, frozen; `window.Ordinode` is frozen too, so it cannot be added there): Jamf-style rows that write the query, read saved queries back, a live count, the app picker, plain-words descriptions. See "Criteria builder" below. |
 | `fleet.js` | Security posture: Posture, Explore, Dashboards, Vulnerabilities, Device rules, the posture-only device page, Settings › Integrations & sources, and the record's **Posture** tab. Exposes `window.OrdinodeFleet` (charts and formatters) to `patching.js`. |
 | `patching.js` | Findings (+ detail), Patch catalog, Remediation drafts, Update plans (list/new/edit/detail), End-user notifications, Reports › Evidence reports, and the record's **Patching** tab. |
 | `agents.js` | Computers › Agents (enrollment tokens, install commands, link review, agent list), Settings › Agent settings (policy, notification appearance, MDM deployment), and the record's **Agent** tab. |
@@ -65,11 +66,57 @@ deferred feature scripts can register their routes first.
   `O.download()`. It uses `fetch` with the same auth and CSRF headers as `api()`,
   because a plain link would not carry the bearer token in token mode. Evidence JSON
   is saved from the response already loaded.
-* **Explore builder.** It supports Device filters ANDed together plus
-  "has / does not have software" (`r/ ( e/ App f/ Name … )`). Parsing goes through
-  `GET posture/query/parse` (`clauses` = `query.Joined[]`). A query with OR, groups or
-  other relations is shown as text only, with a note. The serializer is tested under
-  node (`TestQueryBuilderQuoting`).
+* **Criteria builder (issue #16).** Nobody types a query. Every screen that
+  used to take query text (Dashboard › Add widget / Edit criteria, Search (the
+  old Explore, route kept), Computers › Groups smart groups, User popups
+  "Computers that match criteria", Device rules scope and OS detection, Patch
+  Tuesday, update-plan rings) shows `OrdinodeCriteria.builder()`: rows of
+  [Criteria ▾] [Operator ▾] [Value], "+ Add criteria", ✕ per row, and one
+  "Computers that match **all / any** of these criteria" choice. We chose one
+  all/any switch over Jamf's per-row And/Or with parentheses: it covers the
+  smart groups people build without "a or b and c" precedence puzzles; a
+  hand-written mixed query still works and is shown read-only.
+  * The rows write the e/ f/ r/ language (internal/posture/query stays the
+    stored format). Composite rows (User = User or Email) are parenthesised so
+    they parse back as one row.
+  * Saved queries are read back through `GET /posture/query/parse`: each
+    `clauses` node is unified with each criterion's template (`build(S1, S2)`
+    with sentinel values). "is" and "contains" are separate operators
+    (Application, Application version, Entra ID group, CVE), each read back
+    only into itself, so re-saving never changes what a query matches; `also`
+    templates are kept only where the meaning is identical (`risk:high` =
+    RiskLevel contains high). `Compliance contains …` is ambiguous and stays
+    read-only. New Application rows default to "name contains". Anything else
+    (mixed AND/OR, fields not offered) is shown in plain words (the parse
+    description), read-only, with **Replace with new criteria**; saving keeps
+    the saved query untouched until it is replaced.
+  * Loading: until a builder / app picker has loaded its saved query
+    (`/posture/config` + parse), `query()` / `value()` / `isEmpty()` answer
+    with the saved query unchanged and `validate()` says it is loading;
+    `OrdinodeCriteria.whenReady(buttons, editors)` keeps Save / Preview
+    disabled until every editor on the form is ready. An app clause that
+    cannot be parsed or loaded is shown read-only (kept as saved). An unticked
+    platform of a device rule keeps its saved detection.
+  * Live count: `GET /posture/query?q=&limit=1` (debounced 400 ms) → "N of T
+    computers match" (`role=status`). Search, Patch Tuesday and popups show
+    their own results instead.
+  * Software-rule detection and update-plan software use
+    `OrdinodeCriteria.appPicker()` (App clause: name is / contains / starts
+    with any of a few names, optional version).
+  * Lists show criteria in words (`describeInto`): group list and page, popup
+    "When", plan rings and software.
+  * Tests: `web/criteria_test.go` runs criteria.js under node: every
+    criterion × operator × value (quotes, commas, parentheses, "or") is
+    written, parsed by `query.Parse`, and read back to the same query, alone
+    and with all/any; saved Ordinode searches and the default dashboards'
+    queries open as rows.
+  * `group:"X"` in Ordinode search pointed at a relation Device does not have
+    (parse error); it now means the user's Entra ID group
+    (`r/ ( e/ User r/ ( e/ Group … ) )`), like the builder.
+* **Starter dashboards.** With no dashboards (or from All dashboards when one
+  is missing) "Add starter dashboards" creates Vulnerability scanners,
+  Security agents (one donut per required software rule, CrowdStrike sensor,
+  Ordinode Agent coverage) and Patch status, all written by the builder.
 * **Charts** are SVG built with `createElementNS`. Colours come from CSS classes
   (`tone-*`), and widths use the existing `w0…w100` classes, so there are no inline
   styles and the CSP stays `style-src 'self'`. Dashboards print with browser print
@@ -124,7 +171,8 @@ New calls in **app.js**:
 * `GET /posture/devices/{id}` (id = Device.ID or FleetDevice.ID)
 * `GET /posture/config`
 * `GET /posture/query` `?q=&group_by=&limit=500`
-* `GET /posture/query/parse` `?q=`
+* `GET /posture/query/parse` `?q=` (criteria.js: saved query → rows; plain-words descriptions)
+* `POST /groups` body `{"name","kind":"smart","query"}` (Search › Save as smart group)
 * `GET /posture/vulnerabilities`
 * `PUT /posture/software-rules` body `{"items":[SoftwareRule]}`
 * `POST /posture/software-rules/preview` body `SoftwareRule`
@@ -222,14 +270,13 @@ For the e2e placeholder resolver, these collection names need IDs: `agents`,
 
 Expected sidebar strings (index.html), for the e2e assertion: group headings
 "Security posture" and "Patch management". Entries: "Agents", "Posture",
-"Dashboards", "Explore", "Vulnerabilities", "Device rules", "Findings",
+"Dashboards", "Search" (a Posture tab; it was "Explore"), "Vulnerabilities", "Device rules", "Findings",
 "Patch catalog", "Remediation drafts", "Update plans", "End-user notifications",
 "Evidence reports", "Integrations &amp; sources", "Agent settings". Script tags:
-`fleet.js`, `patching.js`, `agents.js`.
+`criteria.js`, `fleet.js`, `patching.js`, `agents.js`, `popups.js`.
 
 ## Later
 
-* The Dashboards "Add widget" form offers the suggested widgets and a custom query.
-  It cannot edit an existing widget: remove it and add it again.
+* Widgets are edited with ✎ › Edit criteria (same form as Add widget).
 * Notification composer: one computer at a time. There is no bulk send to a plan
   ring.

@@ -379,7 +379,7 @@ func rank(c uiCall) int {
 }
 
 // uiScripts are the console scripts (index.html loads them in this order).
-var uiScripts = []string{"app.js", "fleet.js", "patching.js", "agents.js", "popups.js"}
+var uiScripts = []string{"app.js", "criteria.js", "fleet.js", "patching.js", "agents.js", "popups.js"}
 
 // fleetPath reports whether a UI API path belongs to api.FleetRoutes (or
 // the agent link approval route added next to them).

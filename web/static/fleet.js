@@ -1,4 +1,4 @@
-// Ordinode Console: Security posture screens (Posture, Dashboards, Explore,
+// Ordinode Console: Security posture screens (Posture, Dashboards, Search,
 // Vulnerabilities, Device rules) and Settings › Integrations & sources.
 // Ported from the PatchOps console; rendered with the helpers of app.js
 // (window.Ordinode). Same security rule as app.js: data is only ever
@@ -611,209 +611,88 @@
   });
 
   // ---------------------------------------------------------------------
-  // Explore (query builder + text)
+  // Search (route #/posture/explore): criteria rows, never query text.
 
-  var LIST_OPS = ['contains_any', 'contains_all', 'in', 'not_in'];
-  var UNARY_OPS = ['exists', 'not_exists'];
-
-  function quoteValue(v) {
-    v = String(v);
-    if (/^[^\s()"'“”]+$/.test(v)) return v;
-    return v.indexOf('"') < 0 ? '"' + v + '"' : "'" + v + "'";
-  }
-  function serializeFilter(f) {
-    var out = 'f/ ' + f.field + ' ' + f.op;
-    if (UNARY_OPS.indexOf(f.op) >= 0) return out;
-    if (LIST_OPS.indexOf(f.op) >= 0) return out + ' (' + String(f.value).split(',').map(function (x) { return x.trim(); }).filter(Boolean).join(',') + ')';
-    return out + ' ' + quoteValue(f.value);
-  }
-  // serialize turns builder rows into query text.
-  function serialize(rows) {
-    var parts = ['e/ Device'];
-    rows.forEach(function (r) {
-      if (r.kind === 'app') {
-        if (!r.value) return;
-        parts.push((r.negate ? 'not ' : '') + 'r/ ( e/ App ' + serializeFilter({ field: 'Name', op: r.op, value: r.value }) + ' )');
-      } else if (r.field && (r.value || UNARY_OPS.indexOf(r.op) >= 0)) {
-        parts.push(serializeFilter(r));
-      }
-    });
-    return parts.join(' ');
-  }
-  // rowsFromParse converts a QueryParse tree to builder rows, or null when
-  // the query uses OR, nested groups or other relations (text mode only).
-  function rowsFromParse(clauses) {
-    if (!Array.isArray(clauses) || clauses.length !== 1) return null;
-    var c = clauses[0].clause || {};
-    if (c.entity !== 'Device') return null;
-    var e = c.expr;
-    var list = !e ? [] : e.type === 'and' ? e.items : [e];
-    var rows = [];
-    for (var i = 0; i < list.length; i++) {
-      var n = list[i];
-      if (n.type === 'filter') rows.push({ kind: 'device', field: n.field, op: n.op, value: n.values ? n.values.join(',') : (n.value || '') });
-      else if (n.type === 'relation' && n.clause && n.clause.entity === 'App' && n.clause.expr && n.clause.expr.type === 'filter' && n.clause.expr.field === 'Name') {
-        var f = n.clause.expr;
-        rows.push({ kind: 'app', negate: !!n.negate, op: f.op, value: f.values ? f.values.join(',') : (f.value || '') });
-      } else return null;
-    }
-    return rows;
-  }
-
-  var GROUP_FIELDS = ['Platform', 'OSRelease', 'OSVersion', 'OSStatus', 'RiskLevel', 'Compliance', 'Encrypted', 'LastSeenAt', 'Model', 'Architecture', 'InMDM', 'MDMStatus', 'HasAgent', 'InIntune', 'InJamf', 'InCrowdStrike', 'CrowdStrikeReporting'];
-  var EXAMPLES = [
-    ['Windows 11 seen this week', 'os:windows release:11 seen:<7d'],
-    ['Macs without FileVault', 'os:macos encrypted:no'],
-    ['Running Google Chrome', 'app:"Google Chrome"'],
-    ['Missing CrowdStrike', 'crowdstrike:no seen:<7d'],
-    ['Quiet in Intune, alive in CrowdStrike', 'intune.seen:>14d crowdstrike.seen:<1d'],
-    ['High or critical risk', 'risk:critical,high']
+  var C = window.OrdinodeCriteria;
+  // QUICK_PICKS start a search from plain-words rows.
+  var QUICK_PICKS = [
+    ['Macs without FileVault', [{ crit: 'platform', op: 'is', value: 'macos' }, { crit: 'encrypted', op: 'is', value: 'false' }]],
+    ['Windows 11 seen this week', [{ crit: 'platform', op: 'is', value: 'windows' }, { crit: 'osrelease', op: 'is', value: '11' }, { crit: 'seen', op: 'within', value: '7' }]],
+    ['CrowdStrike not reporting', [{ crit: 'seen', op: 'within', value: '7' }, { crit: 'csreporting', op: 'is', value: 'false' }]],
+    ['Critical vulnerabilities', [{ crit: 'vuln', op: 'has', value: 'critical' }]],
+    ['Not checked in for 30 days', [{ crit: 'seen', op: 'over', value: '30' }]],
+    ['High or critical risk', [{ crit: 'risk', op: 'is', value: 'critical,high' }]]
   ];
+  function groupBySelect(value, props) {
+    return select([['', 'No breakdown']].concat(C.GROUP_BY), value || '', props);
+  }
 
   function viewExplore(ctx) {
     return get('/posture/config').then(function (cfg) {
-      var ref = (cfg.reference || {}).Device || { fields: [] };
-      var fields = ref.fields || [];
-      var fieldByName = {};
-      fields.forEach(function (f) { fieldByName[f.name] = f; });
-      var groupFields = fields.length ? fields.map(function (f) { return f.name; }) : GROUP_FIELDS;
-      var appNames = [];
-      Object.keys(cfg.app_names || {}).forEach(function (p) { (cfg.app_names[p] || []).slice(0, 300).forEach(function (a) { if (appNames.indexOf(a.name) < 0) appNames.push(a.name); }); });
-
-      var q0 = ctx.query.get('q') || 'os:windows seen:<7d';
-      var mode = 'text';
-      var rows = [];
-      var sbx = O.searchBox({ value: q0, label: 'Search devices', onRun: function () { run(); } });
-      var text = sbx.input;
-      var status = h('p', { class: 'card-note', id: 'q-status', 'aria-live': 'polite' });
-      var builderBox = h('div', { class: 'builder' });
-      var dl = h('datalist', { id: 'app-names' }, appNames.map(function (n) { return h('option', { value: n }); }));
-      var groupSel = select([['', 'No grouping']].concat(groupFields.map(function (f) { return [f, f]; })), ctx.query.get('group_by') || '', { 'aria-label': 'Group results by', name: 'group_by' });
       var results = h('div', { 'aria-live': 'polite' });
-      var lastResult = null;
-
-      function opsFor(f) { return (fieldByName[f] && fieldByName[f].operators && fieldByName[f].operators.length) ? fieldByName[f].operators : ['=', '!=', 'contains', 'starts_with', '>', '<', 'in', 'exists', 'not_exists']; }
-      function drawBuilder() {
-        clear(builderBox);
-        if (rows === null) {
-          builderBox.append(h('p', { class: 'notice', text: 'This query uses OR, groups or other related records, which the builder cannot show. Edit it as text.' }));
-          return;
-        }
-        rows.forEach(function (r, i) {
-          var rm = button('Remove', function () { rows.splice(i, 1); syncText(); drawBuilder(); }, 'btn-small', { 'aria-label': 'Remove condition ' + (i + 1) });
-          if (r.kind === 'app') {
-            var neg = select([['', 'has software'], ['not', 'does not have software']], r.negate ? 'not' : '', { 'aria-label': 'Software condition' });
-            var aop = select(['=', 'contains', 'starts_with', '!='].map(function (o) { return [o, o]; }), r.op || 'contains', { 'aria-label': 'Operator' });
-            var av = h('input', { type: 'text', value: r.value || '', list: 'app-names', placeholder: 'Application name', 'aria-label': 'Application name' });
-            neg.addEventListener('change', function () { r.negate = neg.value === 'not'; syncText(); });
-            aop.addEventListener('change', function () { r.op = aop.value; syncText(); });
-            av.addEventListener('input', function () { r.value = av.value; syncText(); });
-            builderBox.append(h('div', { class: 'cond', role: 'group', 'aria-label': 'Condition ' + (i + 1) }, h('span', { class: 'cond-and', text: i ? 'and' : 'where' }), neg, aop, av, rm));
-            return;
-          }
-          var fsel = select(fields.length ? fields.map(function (f) { return [f.name, f.name]; }) : GROUP_FIELDS.map(function (f) { return [f, f]; }), r.field, { 'aria-label': 'Field' });
-          var osel = select(opsFor(r.field).map(function (o) { return [o, o]; }), r.op, { 'aria-label': 'Operator' });
-          var sugg = (fieldByName[r.field] || {}).suggestions || [];
-          var listId = O.nextId('sugg');
-          var val = h('input', { type: 'text', value: r.value || '', list: sugg.length ? listId : null, placeholder: LIST_OPS.indexOf(r.op) >= 0 ? 'a, b, c' : 'value', 'aria-label': 'Value', hidden: UNARY_OPS.indexOf(r.op) >= 0 });
-          fsel.addEventListener('change', function () { r.field = fsel.value; var ops = opsFor(r.field); if (ops.indexOf(r.op) < 0) r.op = ops[0]; syncText(); drawBuilder(); });
-          osel.addEventListener('change', function () { r.op = osel.value; syncText(); drawBuilder(); });
-          val.addEventListener('input', function () { r.value = val.value; syncText(); });
-          var desc = (fieldByName[r.field] || {}).description;
-          builderBox.append(h('div', { class: 'cond', role: 'group', 'aria-label': 'Condition ' + (i + 1), title: desc || null },
-            h('span', { class: 'cond-and', text: i ? 'and' : 'where' }), fsel, osel, val,
-            sugg.length ? h('datalist', { id: listId }, sugg.map(function (x) { return h('option', { value: x }); })) : null, rm));
-        });
-        builderBox.append(h('div', { class: 'actions' },
-          button('+ Device condition', function () { rows.push({ kind: 'device', field: fields.length ? fields[0].name : 'Platform', op: '=', value: '' }); drawBuilder(); }, 'btn-small'),
-          button('+ Software condition', function () { rows.push({ kind: 'app', op: 'contains', value: '' }); drawBuilder(); }, 'btn-small')));
-      }
-      function syncText() { text.value = serialize(rows); parseSoon(); }
-
-      var ptimer = null;
-      function parseSoon() { clearTimeout(ptimer); ptimer = setTimeout(parseNow, 300); }
-      function parseNow() {
-        var src = text.value.trim();
-        if (!src) { status.textContent = 'Enter a query.'; status.className = 'card-note'; return Promise.resolve(null); }
-        return get('/posture/query/parse', { q: src }).then(function (p) {
-          if (p.ok) {
-            status.textContent = p.description || 'Valid query.';
-            status.className = 'card-note';
-          } else {
-            status.textContent = (p.error || 'Invalid query') + (p.position != null ? ' (at character ' + (p.position + 1) + ')' : '');
-            status.className = 'form-error';
-            if (p.position != null && document.activeElement !== text) { text.setSelectionRange(p.position, Math.min(text.value.length, p.position + 1)); }
-          }
-          return p;
-        }, function (e) { status.textContent = errMsg(e); status.className = 'form-error'; return null; });
-      }
-      text.addEventListener('input', parseSoon);
-
-      var modeSeg = h('div', { class: 'segmented', role: 'group', 'aria-label': 'Editor' });
-      function setMode(m) {
-        mode = m;
-        Array.prototype.forEach.call(modeSeg.children, function (b) { b.setAttribute('aria-pressed', b.getAttribute('data-mode') === m ? 'true' : 'false'); });
-        builderBox.hidden = m !== 'builder';
-        text.hidden = m !== 'text';
-        if (m === 'builder') {
-          parseNow().then(function (p) { rows = p && p.ok ? rowsFromParse(p.clauses) : (p ? null : rows); if (rows && !rows.length) rows.push({ kind: 'device', field: 'Platform', op: '=', value: '' }); drawBuilder(); });
-        } else text.focus();
-      }
-      [['builder', 'Builder'], ['text', 'Query text']].forEach(function (m) {
-        modeSeg.append(h('button', { type: 'button', 'data-mode': m[0], onClick: function () { setMode(m[0]); } }, m[1]));
-      });
+      var groupSel = groupBySelect(ctx.query.get('group_by'), { 'aria-label': 'Break down by', name: 'group_by' });
+      var timer = null, seq = 0, lastQuery = null;
+      var b = C.builder({ query: ctx.query.get('q') || '', count: false, title: 'Search criteria', onChange: function () { clearTimeout(timer); timer = setTimeout(run, 450); } });
+      groupSel.addEventListener('change', function () { run(); });
 
       function run() {
-        var src = text.value.trim();
-        O.setQuery(function (sq) { sq.set('q', src); if (groupSel.value) sq.set('group_by', groupSel.value); else sq.delete('group_by'); });
+        var src = b.query();
+        var my = ++seq;
+        lastQuery = src;
+        O.setQuery(function (sq) { if (src && src !== 'e/ Device') sq.set('q', src); else sq.delete('q'); if (groupSel.value) sq.set('group_by', groupSel.value); else sq.delete('group_by'); });
         clear(results);
-        results.append(h('p', { class: 'loading', role: 'status', text: 'Running…' }));
+        results.append(h('p', { class: 'loading', role: 'status', text: 'Searching…' }));
         return get('/posture/query', { q: src, group_by: groupSel.value, limit: 500 }).then(function (r) {
-          lastResult = r;
+          if (my !== seq) return;
           clear(results);
           var devRows = (r.devices || []).map(function (d) {
             return h('tr', null, h('td', null, h('a', { class: 'name', href: fleetDeviceHref(d, 'posture'), text: d.hostname || d.id })), h('td', { text: platformLabel(d.platform) }),
               h('td', { text: osLabel(d.os, d.platform) }), h('td', { text: (d.user || {}).name || (d.user || {}).email || '—' }), h('td', null, timeEl(d.last_check_in, true)), h('td', null, riskText(d.risk_level)));
           });
           results.append(h('section', { class: 'card', 'aria-label': 'Result' },
-            h('div', { class: 'card-head' }, h('h2', null, nf(r.count) + ' of ' + nf(r.total) + ' devices'), button('Export CSV', function () { exportDevices(r.devices || []); }, 'btn-small')),
-            r.description ? h('p', { class: 'card-note', text: r.description }) : null,
+            h('div', { class: 'card-head' }, h('h2', null, nf(r.count) + ' of ' + nf(r.total) + ' computers match'), button('Export CSV', function () { exportDevices(r.devices || []); }, 'btn-small')),
             r.warning ? h('p', { class: 'warn', text: r.warning }) : null,
             (r.groups || []).length ? barList(r.groups.map(function (g) { return { label: g.label, count: g.count, tone: 'blue' }; }), Math.max(1, r.count)) : null));
-          results.append(tableCard(null, table('tbl-min-720', 'Matching devices', ['Device', 'Platform', 'OS', 'User', 'Last check-in', 'Risk'], devRows, 'No devices match.'),
-            r.count > devRows.length ? h('p', { class: 'card-note', text: 'Showing the first ' + devRows.length + '.' }) : null));
+          results.append(tableCard(null, table('tbl-min-720', 'Matching computers', ['Computer', 'Platform', 'OS', 'User', 'Last check-in', 'Risk'], devRows, 'No computers match.'),
+            r.count > devRows.length ? h('p', { class: 'card-note', text: 'Showing the first ' + devRows.length + '. Export CSV has them all.' }) : null));
         }, function (e) {
+          if (my !== seq) return;
           clear(results);
-          if (O.isUnavailable(e)) { results.append(h('p', { class: 'notice', text: 'Queries are not available on this server yet (HTTP 501).' })); return; }
+          if (O.isUnavailable(e)) { results.append(h('p', { class: 'notice', text: 'Search is not available on this server yet (HTTP 501).' })); return; }
           results.append(h('p', { class: 'error-box', role: 'alert', text: errMsg(e) }));
         });
       }
 
-      var runBtn = button('Run', null, 'btn-primary');
-      runBtn.addEventListener('click', O.busy(runBtn, run));
       var saveSlot = h('div');
-      var saveBtn = button('Save to dashboard', function () { saveToDashboard(saveSlot, text.value.trim(), groupSel.value, cfg.dashboards || []); }, '', { 'data-write': true });
+      function checked() {
+        var msg = b.validate();
+        if (msg) { toast(msg, true); return null; }
+        return b.query();
+      }
+      var saveBtn = button('Save to dashboard', function () { var q = checked(); if (q) saveToDashboard(saveSlot, q, groupSel.value, cfg.dashboards || []); }, '', { 'data-write': true });
+      var groupBtn = actionButton('Save as smart group', '', function () {
+        var q = checked();
+        if (!q) return null;
+        var name = window.prompt('Name of the new smart group');
+        if (!name || !name.trim()) return null;
+        return api('POST', '/groups', { name: name.trim(), kind: 'smart', query: q }).then(function (g) {
+          toast('Smart group created');
+          location.hash = '#/groups/' + enc(g.id);
+        });
+      }, { 'data-write': true });
 
-      var refList = h('details', { class: 'card ref' }, h('summary', { text: 'Field reference' }),
-        h('ul', { class: 'ref-list' }, fields.map(function (f) {
-          return h('li', null, h('button', { type: 'button', class: 'btn-link mono', onClick: function () { setMode('text'); text.value = text.value.trim() + ' f/ ' + f.name + ' '; text.focus(); parseSoon(); } }, f.name),
-            h('span', { class: 'muted small', text: ' ' + f.type + ' · ' + (f.description || '') }));
-        })),
-        h('p', { class: 'card-note', text: 'e/ picks an entity, f/ adds a filter (all must match), r/ ( … ) requires a related record, not r/ ( … ) requires none. Combine whole queries with and / or.' }));
-
-      ctx.mount(crumbs([['Security posture'], ['Explore']]),
-        pageHead('Explore', 'Search every device across Intune, Jamf, CrowdStrike and Ordinode'),
-        h('section', { class: 'card', 'aria-label': 'Search' },
-          h('div', { class: 'card-head' }, h('h2', { text: 'Which devices?' }), h('span', { class: 'muted small', text: 'Enter runs it · Tab completes' })),
-          sbx.el, dl,
-          h('div', { class: 'actions' }, runBtn, h('label', { class: 'inline-field' }, 'Group by', groupSel), saveBtn,
-            button('Copy search', function () { O.copyText(text.value.trim(), 'Search'); })),
-          saveSlot,
-          h('div', { class: 'examples' }, h('span', { class: 'muted small', text: 'Examples: ' }), EXAMPLES.map(function (x) {
-            return h('button', { type: 'button', class: 'btn-link small', onClick: function () { sbx.setValue(x[1]); run(); } }, x[0]);
-          }))),
+      ctx.mount(crumbs([['Security posture'], ['Search']]),
+        pageHead('Search', 'Find computers across Intune, Jamf, CrowdStrike and Ordinode'),
+        h('section', { class: 'card', 'aria-labelledby': 'search-h' },
+          h('div', { class: 'card-head' }, h('h2', { id: 'search-h', text: 'Which computers?' })),
+          h('div', { class: 'examples' }, h('span', { class: 'muted small', text: 'Start from: ' }), QUICK_PICKS.map(function (x) {
+            return h('button', { type: 'button', class: 'btn-link small', onClick: function () { b.setRows(x[1], 'all'); } }, x[0]);
+          })),
+          b.el,
+          h('div', { class: 'actions' }, h('label', { class: 'inline-field' }, 'Break down by', groupSel), saveBtn, groupBtn),
+          saveSlot),
         results);
-      if (ctx.query.get('q')) run();
+      b.ready.then(function () { if (lastQuery === null) run(); });
     });
   }
 
@@ -859,15 +738,75 @@
   // ---------------------------------------------------------------------
   // Dashboards
 
+  // starterDashboards are ready-made dashboards, written with the criteria
+  // builder's rows (so every widget opens in the builder).
+  function starterDashboards(rules) {
+    function q(rows, match) { return C.toQuery(rows, match); }
+    function sr(label, tone, rows, match) { return { label: label, tone: tone, query: q(rows, match) }; }
+    var plat = function (p) { return { crit: 'platform', op: 'is', value: p }; };
+    var seen = function (d) { return { crit: 'seen', op: 'within', value: String(d) }; };
+    var vulns = { name: 'Vulnerability scanners', widgets: [
+      { title: 'Which scanner finds vulnerabilities', type: 'bars', series: [
+        sr('Found by CrowdStrike', 'neutral', [{ crit: 'vuln', op: 'has', value: 'crowdstrike' }]),
+        sr('Found by Ordinode', 'neutral', [{ crit: 'vuln', op: 'has', value: 'ordinode' }]),
+        sr('Found by both', 'good', [{ crit: 'vuln', op: 'has', value: 'both' }])] },
+      { title: 'Critical vulnerabilities', type: 'donut', series: [
+        sr('Windows - critical', 'bad', [plat('windows'), { crit: 'vuln', op: 'has', value: 'critical' }]),
+        sr('macOS - critical', 'bad', [plat('macos'), { crit: 'vuln', op: 'has', value: 'critical' }]),
+        sr('No critical vulnerability', 'good', [seen(30), { crit: 'vuln', op: 'has_not', value: 'critical' }])] },
+      { title: 'Computers with actively exploited vulnerabilities', type: 'trend', series: [sr('Computers exposed', 'bad', [{ crit: 'exploited', op: 'gt', value: '0' }])] },
+      { title: 'Known exploited (CISA KEV) by platform', type: 'breakdown', group_by: 'Platform', series: [sr('Computers', 'bad', [{ crit: 'vuln', op: 'has', value: 'kev' }])] }] };
+    var agents = { name: 'Security agents', widgets: [] };
+    (rules || []).filter(function (r) { return r.kind !== 'os' && r.mode !== 'prohibited'; }).slice(0, 6).forEach(function (r) {
+      var rr = function (op) { return { crit: 'rule', op: op, value: r.name }; };
+      agents.widgets.push({ title: r.name, type: 'donut', series: [
+        sr('Installed', 'good', [seen(30), rr('installed')]), sr('Missing', 'bad', [seen(30), rr('missing')]), sr('No data', 'neutral', [seen(30), rr('unknown')])] });
+    });
+    agents.widgets.push({ title: 'CrowdStrike sensor reporting', type: 'donut', series: [
+      sr('Windows - reporting', 'good', [plat('windows'), seen(7), { crit: 'csreporting', op: 'is', value: 'true' }]),
+      sr('macOS - reporting', 'good', [plat('macos'), seen(7), { crit: 'csreporting', op: 'is', value: 'true' }]),
+      sr('Windows - not reporting', 'bad', [plat('windows'), seen(7), { crit: 'csreporting', op: 'is', value: 'false' }]),
+      sr('macOS - not reporting', 'bad', [plat('macos'), seen(7), { crit: 'csreporting', op: 'is', value: 'false' }])] });
+    agents.widgets.push({ title: 'Ordinode Agent coverage', type: 'meters', series: [
+      sr('With the Ordinode Agent', 'good', [seen(30), { crit: 'source', op: 'yes', value: 'Ordinode Agent' }]),
+      sr('Without the Ordinode Agent', 'warn', [seen(30), { crit: 'source', op: 'no', value: 'Ordinode Agent' }])] });
+    var patch = { name: 'Patch status', widgets: [
+      { title: 'OS update status', type: 'donut', series: [
+        sr('Up to date', 'good', [seen(30), { crit: 'osstatus', op: 'is', value: 'current' }]),
+        sr('Update available', 'warn', [seen(30), { crit: 'osstatus', op: 'is', value: 'update_available' }]),
+        sr('Older release', 'warn', [seen(30), { crit: 'osstatus', op: 'is', value: 'older_release' }]),
+        sr('Below minimum or unsupported', 'bad', [{ crit: 'osstatus', op: 'is', value: 'below_minimum' }, { crit: 'osstatus', op: 'is', value: 'unsupported' }], 'any')] },
+      { title: 'Windows missing a tracked update', type: 'number', series: [sr('Missing an update', 'bad', [plat('windows'), seen(7), { crit: 'missingkb', op: 'any' }])] },
+      { title: 'OS updates waiting to install', type: 'number', series: [sr('Updates waiting', 'warn', [{ crit: 'updates', op: 'any' }])] },
+      { title: 'Not restarted in 14 days', type: 'trend', series: [sr('Not restarted', 'warn', [{ crit: 'rebooted', op: 'over', value: '14' }])] },
+      { title: 'Windows by release', type: 'breakdown', group_by: 'OSRelease', series: [sr('Windows seen in 30 days', 'neutral', [plat('windows'), seen(30)])] }] };
+    return [vulns, agents, patch];
+  }
+  function starterButton(have, cls) {
+    return actionButton('Add starter dashboards', cls || '', function () {
+      return get('/posture/config').then(function (cfg) {
+        var todo = starterDashboards(cfg.software_rules || []).filter(function (d) { return have.indexOf(d.name) < 0; });
+        return todo.reduce(function (p, d) { return p.then(function (first) { return api('POST', '/posture/dashboards', d).then(function (x) { return first || x; }); }); }, Promise.resolve(null));
+      }).then(function (first) {
+        toast('Starter dashboards added');
+        if (first) location.hash = '#/posture/dashboards/' + enc(first.id); else O.render();
+      });
+    }, { 'data-write': true, title: 'Vulnerability scanners, Security agents and Patch status' });
+  }
+
   function viewDashboards(ctx) {
     return get('/posture/dashboards').then(function (r) {
       var list = items(r);
       if (list.length && !ctx.query.get('all')) { location.replace('#/posture/dashboards/' + enc(list[0].id)); return null; }
+      var names = list.map(function (d) { return d.name; });
+      var missing = starterDashboards([]).some(function (d) { return names.indexOf(d.name) < 0; });
       ctx.mount(crumbs([['Dashboards', '#/posture/dashboards?all=1'], ['All dashboards']]),
-        pageHead('Dashboards', 'Saved reporting views built from fleet queries', [newDashboardButton()]),
+        pageHead('Dashboards', 'Charts of your computers, built from criteria', [list.length && missing ? starterButton(names) : null, newDashboardButton()]),
         list.length ? tableCard(null, table('', 'Dashboards', ['Dashboard', 'Widgets'], list.map(function (d) {
           return h('tr', null, h('td', null, h('a', { class: 'name', href: '#/posture/dashboards/' + enc(d.id), text: d.name })), h('td', { text: String(d.widget_count) }));
-        }))) : h('section', { class: 'card' }, h('div', { class: 'empty-state' }, h('p', { text: 'No dashboards yet.' }), h('p', { class: 'small', text: 'Create one, or save a query from Explore.' }))));
+        }))) : h('section', { class: 'card' }, h('div', { class: 'empty-state' }, h('p', { text: 'No dashboards yet.' }),
+          h('p', { class: 'small', text: 'Start with three ready-made dashboards: Vulnerability scanners (CrowdStrike and Ordinode), Security agents and Patch status. You can change every chart afterwards.' }),
+          h('p', null, starterButton(names, 'btn-primary')))));
       return null;
     });
   }
@@ -921,13 +860,15 @@
           var t = titleIn.value.trim(); if (!t || t === w.title) return;
           body.widgets[i].title = t;
           saveBody('Widget renamed').catch(function (e) { toast(errMsg(e), true); });
+        }, 'btn-small'), button('Edit criteria', function () {
+          widgetForm(addSlot, cfg, function (nw) { body.widgets[i] = nw; return saveBody('Widget saved'); }, body.widgets[i]);
         }, 'btn-small'));
         grid.append(h('section', { class: 'card widget' + (w.size === 'wide' || w.type === 'table' || w.type === 'trend' ? ' span-all' : ''), 'aria-label': w.title },
           h('div', { class: 'card-head' }, h('h2', { text: w.title }), h('span', { class: 'widget-tools no-print' }, ed, rm)),
           editRow,
           renderWidget(w)));
       });
-      if (!(dd.widgets || []).length) grid.append(h('section', { class: 'card span-all' }, h('div', { class: 'empty-state' }, h('p', { text: 'This dashboard has no widgets yet.' }), h('p', { class: 'small', text: 'Use Add widget, or save a query from Explore.' }))));
+      if (!(dd.widgets || []).length) grid.append(h('section', { class: 'card span-all' }, h('div', { class: 'empty-state' }, h('p', { text: 'This dashboard has no widgets yet.' }), h('p', { class: 'small', text: 'Use Add widget, or save a search from Search.' }))));
 
       var addBtn = button('Add widget', function () { widgetForm(addSlot, cfg, function (w) { body.widgets.push(w); return saveBody('Widget added'); }); }, 'btn-primary', { 'data-write': true });
       ctx.mount(tabs, crumbs([['Dashboards', '#/posture/dashboards?all=1'], [dd.dashboard.name]]),
@@ -951,37 +892,97 @@
     });
   }
 
-  function widgetForm(slot, cfg, onSave) {
+  var TONES = [['neutral', 'Blue'], ['good', 'Green (good)'], ['warn', 'Orange (warning)'], ['bad', 'Red (needs action)']];
+  var WIDGET_TYPES = [['donut', 'Pie'], ['bars', 'Bars'], ['meters', 'Meters'], ['number', 'Number'], ['breakdown', 'Breakdown'], ['trend', 'Trend'], ['table', 'Table']];
+  var MULTI_SERIES = { donut: true, bars: true, meters: true, trend: true };
+
+  // widgetForm adds (or, with w, edits) a widget: a title, a chart type and
+  // one or more series, each a label, a colour and criteria.
+  function widgetForm(slot, cfg, onSave, w) {
     clear(slot);
-    var sugg = cfg.suggested_widgets || [];
-    var pick = select([['', 'Custom widget']].concat(sugg.map(function (s2, i) { return [String(i), s2.widget.title + (s2.rule ? ' (rule ' + s2.rule + ')' : '')]; })), '', { 'aria-label': 'Suggested widget' });
-    var title = h('input', { type: 'text', maxlength: '80', placeholder: 'e.g. Unencrypted Macs' });
-    var type = select([['donut', 'Pie'], ['bars', 'Bars'], ['meters', 'Meters'], ['number', 'Number'], ['breakdown', 'Breakdown'], ['trend', 'Trend'], ['table', 'Table']], 'donut');
-    var query = h('input', { type: 'text', class: 'mono', spellcheck: 'false', placeholder: 'os:macos encrypted:no' });
-    var group = h('input', { type: 'text', placeholder: 'Platform' });
+    var editing = !!w;
+    var sugg = editing ? [] : (cfg.suggested_widgets || []);
+    var pick = select([['', 'Blank widget']].concat(sugg.map(function (s2, i) { return [String(i), s2.widget.title + (s2.rule ? ' (rule ' + s2.rule + ')' : '')]; })), '', { 'aria-label': 'Start from' });
+    var title = h('input', { type: 'text', maxlength: '80', placeholder: 'e.g. Unencrypted Macs', value: w ? w.title : '' });
+    var type = select(WIDGET_TYPES, w ? w.type : 'donut');
+    var group = groupBySelect(w ? w.group_by || 'Platform' : 'Platform', null);
+    group.options[0].text = 'Choose a field';
+    var groupField = field('Break down by', group);
+    var seriesBox = h('div', { class: 'series-list' });
+    var typeHint = h('p', { class: 'card-note' });
     var errEl = h('p', { class: 'form-error', role: 'alert' });
+    var series = [];
+
+    function addSeries(s2, focus) {
+      if (series.length >= 8) { toast('A widget has at most 8 series', true); return; }
+      var x = {
+        label: h('input', { type: 'text', maxlength: '60', value: s2 ? s2.label : '', placeholder: 'e.g. Not encrypted', 'aria-label': 'Series label' }),
+        tone: select(TONES, s2 ? s2.tone || 'neutral' : 'neutral', { 'aria-label': 'Series color' }),
+        crit: C.builder({ query: s2 ? s2.query : '', title: 'Series criteria' })
+      };
+      x.el = h('fieldset', { class: 'series' },
+        h('legend', { class: 'sr-only', text: 'Series' }),
+        h('div', { class: 'series-head' }, h('span', { class: 'swatch-dot', 'aria-hidden': 'true' }), field('Label', x.label), field('Color', x.tone),
+          h('button', { type: 'button', class: 'icon-sq', 'aria-label': 'Remove this series', title: 'Remove series', onClick: function () {
+            if (series.length <= 1) { toast('A widget needs at least one series', true); return; }
+            series.splice(series.indexOf(x), 1); x.el.remove(); sync();
+          } }, '✕')),
+        x.crit.el);
+      x.tone.addEventListener('change', function () { x.el.setAttribute('data-tone', x.tone.value); });
+      x.el.setAttribute('data-tone', x.tone.value);
+      series.push(x);
+      seriesBox.append(x.el);
+      sync();
+      if (focus) x.label.focus();
+    }
+    function setSeries(list) {
+      series.forEach(function (x) { x.el.remove(); });
+      series = [];
+      (list && list.length ? list : [null]).forEach(function (s2) { addSeries(s2); });
+    }
+    var addBtn = button('+ Add series', function () { addSeries(null, true); }, 'btn-small');
+    function sync() {
+      groupField.hidden = type.value !== 'breakdown';
+      var multi = MULTI_SERIES[type.value];
+      addBtn.hidden = !multi;
+      typeHint.textContent = multi ? 'Each series is one slice, bar or line: give it a label, a color and its criteria.' :
+        type.value === 'breakdown' ? 'Counts the computers that match, split by the field you choose.' :
+        type.value === 'table' ? 'Lists the computers that match.' : 'Shows how many computers match.';
+      series.forEach(function (x, i) { x.el.hidden = !multi && i > 0; });
+    }
+    type.addEventListener('change', sync);
     pick.addEventListener('change', function () {
       var s2 = sugg[parseInt(pick.value, 10)];
       if (!s2) return;
-      title.value = s2.widget.title; type.value = s2.widget.type; query.value = ((s2.widget.series || [])[0] || {}).query || ''; group.value = s2.widget.group_by || '';
+      title.value = s2.widget.title; type.value = s2.widget.type;
+      if (s2.widget.group_by) group.value = s2.widget.group_by;
+      setSeries(s2.widget.series || []);
     });
-    var save = actionButton('Add widget', 'btn-primary', function () {
+    setSeries(w ? w.series : null);
+
+    var save = actionButton(editing ? 'Save widget' : 'Add widget', 'btn-primary', function () {
       errEl.textContent = '';
-      var s2 = sugg[parseInt(pick.value, 10)];
-      var w = s2 && title.value === s2.widget.title && query.value === (((s2.widget.series || [])[0] || {}).query || '') ? JSON.parse(JSON.stringify(s2.widget)) : null;
-      if (!w) {
-        if (!title.value.trim() || !query.value.trim()) { errEl.textContent = 'Enter a title and a query.'; return null; }
-        w = { title: title.value.trim(), type: type.value, group_by: type.value === 'breakdown' ? (group.value.trim() || 'Platform') : undefined, series: [{ label: title.value.trim(), query: query.value.trim(), tone: 'neutral' }] };
+      var t = title.value.trim();
+      if (!t) { errEl.textContent = 'Give the widget a title.'; title.focus(); return null; }
+      var used = MULTI_SERIES[type.value] ? series : series.slice(0, 1);
+      for (var i = 0; i < used.length; i++) {
+        var msg = used[i].crit.validate();
+        if (msg) { errEl.textContent = (used.length > 1 ? 'Series ' + (i + 1) + ': ' : '') + msg; return null; }
       }
-      delete w.id;
-      return onSave(w).catch(function (e) { errEl.textContent = errMsg(e); });
+      if (type.value === 'breakdown' && !group.value) { errEl.textContent = 'Choose what to break down by.'; group.focus(); return null; }
+      var out = { id: w ? w.id : undefined, title: t, type: type.value, group_by: type.value === 'breakdown' ? group.value : undefined, size: w ? w.size : undefined,
+        series: used.map(function (x, i) { return { label: x.label.value.trim() || (used.length > 1 ? 'Series ' + (i + 1) : t), query: x.crit.query(), tone: x.tone.value }; }) };
+      return onSave(out).catch(function (e) { errEl.textContent = errMsg(e); });
     });
-    slot.append(h('section', { class: 'card', 'aria-label': 'Add widget' }, h('h2', { text: 'Add widget' }),
+    C.whenReady([save], series.map(function (x) { return x.crit; }));
+    slot.append(h('section', { class: 'card widget-form', 'aria-labelledby': 'wf-h' }, h('h2', { id: 'wf-h', text: editing ? 'Edit widget' : 'Add widget' }),
       sugg.length ? field('Start from', pick) : null,
-      h('div', { class: 'form-row' }, field('Title', title), field('Type', type), field('Group by (breakdown)', group)),
-      field('Search', query, 'Ordinode search, e.g. os:windows seen:<7d. Build and test it in Explore.'),
+      h('div', { class: 'form-row' }, field('Title', title), field('Chart', type), groupField),
+      typeHint, seriesBox, h('div', null, addBtn),
       errEl, h('div', { class: 'form-actions' }, save, button('Cancel', function () { clear(slot); }))));
+    sync();
     title.focus();
+    slot.scrollIntoView({ block: 'start' });
   }
 
   // renderWidget draws an evaluated widget.
@@ -1017,7 +1018,7 @@
         return [h('div', { class: 'inner-table' }, table('tbl-min-560', w.title, ['Device', 'OS', 'User', 'Last check-in', 'Risk'], (first.devices || []).map(function (d) {
           return h('tr', null, h('td', null, h('a', { href: fleetDeviceHref(d, 'posture'), text: d.hostname || d.id })), h('td', { text: osLabel(d.os, d.platform) }),
             h('td', { text: (d.user || {}).name || '—' }), h('td', null, timeEl(d.last_check_in, true)), h('td', null, riskText(d.risk_level)));
-        }), 'No devices match.')), first.count > (first.devices || []).length ? h('p', { class: 'card-note' }, 'Showing ' + (first.devices || []).length + ' of ' + nf(first.count) + '. ', h('a', { href: link(first), text: 'Open in Explore' })) : null, note];
+        }), 'No devices match.')), first.count > (first.devices || []).length ? h('p', { class: 'card-note' }, 'Showing ' + (first.devices || []).length + ' of ' + nf(first.count) + '. ', h('a', { href: link(first), text: 'Open in Search' })) : null, note];
     }
     return h('p', { class: 'muted', text: 'Unknown widget type ' + w.type });
   }
@@ -1732,26 +1733,53 @@
     var sev = select([['critical', 'Critical'], ['high', 'High'], ['medium', 'Medium'], ['low', 'Low']], r.severity || 'high');
     var mac = h('input', { type: 'checkbox', checked: !!(r.platforms || {}).macos });
     var win = h('input', { type: 'checkbox', checked: !!(r.platforms || {}).windows });
-    var dMac = h('input', { type: 'text', class: 'mono', spellcheck: 'false', value: (r.detect || {}).macos || '' });
-    var dWin = h('input', { type: 'text', class: 'mono', spellcheck: 'false', value: (r.detect || {}).windows || '' });
+    // Detection: software rules name the app (any of a few names, an
+    // optional minimum version); OS rules are criteria on the computer.
+    var det = {};
+    ['macos', 'windows'].forEach(function (p) {
+      var saved = (r.detect || {})[p] || '';
+      var isOS = r.kind === 'os';
+      det[p] = {
+        app: C.appPicker({ clause: isOS ? '' : saved, multi: true, version: true, label: 'Detect on ' + platformLabel(p) }),
+        os: C.builder({ query: isOS ? saved : '', count: false, compact: true, title: 'Compliant ' + platformLabel(p) + ' computers', empty: 'No criteria yet.' })
+      };
+    });
     var cs = h('input', { type: 'checkbox', checked: r.detect_source === 'crowdstrike' });
-    var scope = h('input', { type: 'text', class: 'mono', spellcheck: 'false', value: r.scope || '', placeholder: 'Optional, e.g. e/ Device f/ Model contains MacBook' });
+    var scope = C.builder({ query: r.scope || '', title: 'Scope', empty: 'No criteria: every computer is checked.' });
     var errEl = h('p', { class: 'form-error', role: 'alert' });
     var preview = h('div', { 'aria-live': 'polite' });
+    var detectBox = h('div', { class: 'grid-2' });
     function hints() {
       var os = kind.value === 'os';
-      dMac.placeholder = os ? 'e/ Device f/ OSVersion >= 15.5' : 'e/ Software f/ Name contains "Okta Verify"';
-      dWin.placeholder = os ? 'e/ Device f/ OSBuild >= 26100' : 'e/ Software f/ Name contains "Okta Verify"';
+      clear(detectBox);
+      ['macos', 'windows'].forEach(function (p) {
+        detectBox.append(h('div', { class: 'field' }, h('span', { text: os ? 'Compliant on ' + platformLabel(p) + ' when' : 'Installed on ' + platformLabel(p) + ' when the app' }), os ? det[p].os.el : det[p].app.el));
+      });
     }
     kind.addEventListener('change', hints);
     hints();
     function collect() {
-      var out = { id: r.id || undefined, kind: kind.value, name: name.value.trim(), mode: mode.value, severity: sev.value, scope: scope.value.trim() || undefined,
+      var out = { id: r.id || undefined, kind: kind.value, name: name.value.trim(), mode: mode.value, severity: sev.value, scope: undefined,
         detect: {}, detect_source: cs.checked ? 'crowdstrike' : (r.id ? 'off' : undefined), platforms: { macos: mac.checked, windows: win.checked } };
-      if (dMac.value.trim()) out.detect.macos = dMac.value.trim();
-      if (dWin.value.trim()) out.detect.windows = dWin.value.trim();
       if (!out.name) throw new Error('Enter a name.');
       if (!mac.checked && !win.checked) throw new Error('Choose at least one platform.');
+      var sm = scope.validate();
+      if (sm) throw new Error('Scope: ' + sm);
+      if (!scope.isEmpty()) out.scope = scope.query();
+      // A platform that is not ticked keeps its detection (as before the
+      // builder), so ticking it again later does not lose it.
+      ['macos', 'windows'].forEach(function (p) {
+        var ed = out.kind === 'os' ? det[p].os : det[p].app;
+        var saved = r.kind === out.kind ? (r.detect || {})[p] : '';
+        var m = ed.validate();
+        if (m) {
+          if (out.platforms[p]) throw new Error(platformLabel(p) + ': ' + m);
+          if (saved) out.detect[p] = saved;
+          return;
+        }
+        var v = out.kind === 'os' ? (ed.isEmpty() ? '' : ed.query()) : ed.value();
+        if (v) out.detect[p] = v;
+      });
       return out;
     }
     var prevBtn = actionButton('Preview', '', function () {
@@ -1779,10 +1807,11 @@
     slot.append(h('div', { class: 'confirm wide' }, h('h3', { text: r.id ? 'Edit rule' : 'New rule' }),
       h('div', { class: 'form-row' }, field('Name', name), field('Kind', kind), field('Requirement', mode), field('Severity', sev)),
       h('div', { class: 'actions' }, h('label', { class: 'check' }, mac, 'macOS'), h('label', { class: 'check' }, win, 'Windows'), h('label', { class: 'check' }, cs, 'A reporting CrowdStrike sensor counts as installed')),
-      h('div', { class: 'form-row' }, field('Detect on macOS', dMac), field('Detect on Windows', dWin)),
-      field('Scope', scope, 'Only devices matching this Device query are checked.'),
+      detectBox,
+      h('div', { class: 'field' }, h('span', { text: 'Scope: check only these computers' }), scope.el),
       errEl, preview,
       h('div', { class: 'form-actions' }, save, prevBtn, button('Cancel', function () { clear(slot); }))));
+    C.whenReady([save, prevBtn], [scope, det.macos.app, det.macos.os, det.windows.app, det.windows.os]);
     name.focus();
   }
 
@@ -2307,7 +2336,7 @@
 
   O.route(/^\/posture$/, viewPosture, 'posture', 'Posture');
   O.route(/^\/posture\/devices\/([^/]+)$/, viewFleetDevice, 'posture', 'Device posture');
-  O.route(/^\/posture\/explore$/, viewExplore, 'explore', 'Explore');
+  O.route(/^\/posture\/explore$/, viewExplore, 'explore', 'Search');
   O.route(/^\/posture\/dashboards$/, viewDashboards, 'dashboards', 'Dashboards');
   O.route(/^\/posture\/dashboards\/([^/]+)$/, viewDashboard, 'dashboards', 'Dashboard');
   O.route(/^\/posture\/vulnerabilities$/, viewVulnerabilities, 'vulnerabilities', 'Vulnerabilities');
