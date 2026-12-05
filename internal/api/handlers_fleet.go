@@ -116,6 +116,7 @@ func (a *API) fleetRoutes() {
 	a.handle(p+"devices/{id}/remote-lock/unlock-code", route{post: a.adminOnly(a.remoteLockCode)})
 	a.handle(p+"devices/{id}/remote-lock/forget", route{post: a.adminOnly(a.remoteLockForget)})
 	a.handle(p+"devices/{id}/remote-lock/delete-kept-code", route{post: a.adminOnly(a.remoteLockDeleteKept)})
+	a.handle(p+"agents/kept-unlock-codes", route{get: a.adminOnly(a.remoteLockKeptList)})
 
 	// End-user notifications (simulation)
 	a.handle(p+"notifications", route{get: a.listNotifications, post: a.createNotification})
@@ -1818,6 +1819,21 @@ func (a *API) remoteLockForget(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	a.writeJSON(w, http.StatusOK, codes)
+}
+
+// remoteLockKeptList lists forgotten locks with a kept code (admins only;
+// the codes themselves only through the audited unlock-code route).
+func (a *API) remoteLockKeptList(w http.ResponseWriter, r *http.Request) {
+	s := a.cfg.Services.RemoteLocks
+	if !a.available(w, r, s) {
+		return
+	}
+	items, err := s.KeptCodes(r.Context())
+	if err != nil {
+		a.fail(w, r, err)
+		return
+	}
+	a.writeJSON(w, http.StatusOK, itemsResponse(items))
 }
 
 // remoteLockDeleteKept deletes the kept code of a forgotten lock.

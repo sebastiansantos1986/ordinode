@@ -6,6 +6,7 @@ import (
 	"errors"
 	"math/big"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -40,6 +41,10 @@ import (
 var _ core.RemoteLockService = (*Service)(nil)
 
 const remoteLockSettingPrefix = core.RemoteLockSettingPrefix
+
+// Remote lock errors are shown to admins as they are (core.PublicError).
+func lockConflict(format string, a ...any) error { return core.Publicf(core.ErrConflict, format, a...) }
+func lockInvalid(format string, a ...any) error  { return core.Publicf(core.ErrInvalid, format, a...) }
 
 // storedLock is the persisted form (the code never leaves through
 // core.RemoteLock).
@@ -179,12 +184,12 @@ func (s *Service) openCode(plain *string, sealedP **core.SealedSecret, aad []byt
 	switch {
 	case sealed != nil:
 		if s.cfg.Secrets == nil {
-			return "", false, errConflict("the unlock code is encrypted but no secrets key is configured (MDM_SECRETS_KEYS)")
+			return "", false, lockConflict("the unlock code is encrypted but no secrets key is configured (MDM_SECRETS_KEYS)")
 		}
 		p, reseal, err := s.cfg.Secrets.Open(sealed, aad)
 		if err != nil {
 			if errors.Is(err, core.ErrSecretKeyUnknown) {
-				return "", false, errConflict("the unlock code is encrypted with a key that is no longer configured (MDM_SECRETS_KEYS)")
+				return "", false, lockConflict("the unlock code is encrypted with a key that is no longer configured (MDM_SECRETS_KEYS)")
 			}
 			return "", false, err
 		}
@@ -207,7 +212,7 @@ func (s *Service) openCode(plain *string, sealedP **core.SealedSecret, aad []byt
 		}
 		return code, changed, nil
 	}
-	return "", false, errConflict("there is no unlock code")
+	return "", false, lockConflict("there is no unlock code")
 }
 
 // loadLock returns deviceID's lock, nil when none ("null" after a device
@@ -323,7 +328,7 @@ func (s *Service) lockableDevice(ctx context.Context, deviceID string) (*core.De
 		return nil, nil, err
 	}
 	if d.Platform != core.PlatformWindows {
-		return nil, nil, invalidf("remote lock through the Ordinode Agent is available for Windows computers only (lock Macs with the MDM lock command)")
+		return nil, nil, lockInvalid("remote lock through the Ordinode Agent is available for Windows computers only (lock Macs with the MDM lock command)")
 	}
 	act, err := s.activeAgents(ctx, d.ID)
 	if err != nil {
@@ -334,12 +339,12 @@ func (s *Service) lockableDevice(ctx context.Context, deviceID string) (*core.De
 			continue
 		}
 		if !versionAtLeast(act[i].AgentVersion, core.MinRemoteLockAgentVersion) {
-			return nil, nil, errConflict("the Ordinode Agent on %s is version %q; remote lock needs %s or later (reinstall the agent)",
+			return nil, nil, lockConflict("the Ordinode Agent on %s is version %q; remote lock needs %s or later (reinstall the agent)",
 				lockConfirmName(d), act[i].AgentVersion, core.MinRemoteLockAgentVersion)
 		}
 		return d, &act[i], nil
 	}
-	return nil, nil, errConflict("%s has no active Ordinode Agent", lockConfirmName(d))
+	return nil, nil, lockConflict("%s has no active Ordinode Agent", lockConfirmName(d))
 }
 
 // bidiControls are stripped from text shown on the sign-in screen (they
@@ -353,7 +358,7 @@ var bidiControls = strings.NewReplacer(
 // removed. multiline keeps line breaks.
 func lockText(field, in string, max int, multiline bool) (string, error) {
 	if !utf8.ValidString(in) {
-		return "", invalidf("%s is not valid UTF-8", field)
+		return "", lockInvalid("%s is not valid UTF-8", field)
 	}
 	in = bidiControls.Replace(in)
 	var out string
@@ -363,7 +368,7 @@ func lockText(field, in string, max int, multiline bool) (string, error) {
 		out = cleanString(in, len(in)+1)
 	}
 	if n := utf8.RuneCountInString(out); n > max {
-		return "", invalidf("%s is too long (%d characters, at most %d)", field, n, max)
+		return "", lockInvalid("%s is too long (%d characters, at most %d)", field, n, max)
 	}
 	return out, nil
 }
@@ -399,7 +404,7 @@ func (s *Service) Lock(ctx context.Context, deviceID string, req core.RemoteLock
 		return nil, false, err
 	}
 	if reason == "" {
-		return nil, false, invalidf("a reason is required")
+		return nil, false, lockInvalid("a reason is required")
 	}
 	message, err := lockText("message", req.Message, core.MaxRemoteLockMessage, true)
 	if err != nil {
@@ -409,7 +414,7 @@ func (s *Service) Lock(ctx context.Context, deviceID string, req core.RemoteLock
 		message = core.DefaultRemoteLockMessage
 	}
 	if s.cfg.Secrets == nil && s.cfg.RequireSealedCodes {
-		return nil, false, errConflict("remote lock is disabled until a secrets key is configured (MDM_SECRETS_KEYS; MDM_SECRETS_REQUIRED is on)")
+		return nil, false, lockConflict("remote lock is disabled until a secrets key is configured (MDM_SECRETS_KEYS; MDM_SECRETS_REQUIRED is on)")
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -419,7 +424,7 @@ func (s *Service) Lock(ctx context.Context, deviceID string, req core.RemoteLock
 		return nil, false, err
 	}
 	if want := lockConfirmName(d); !strings.EqualFold(strings.TrimSpace(req.ConfirmName), want) {
-		return nil, false, invalidf("type the computer name (%s) to confirm", want)
+		return nil, false, lockInvalid("type the computer name (%s) to confirm", want)
 	}
 	prev, err := s.loadLock(ctx, d.ID)
 	if err != nil {
@@ -462,7 +467,7 @@ func (s *Service) Unlock(ctx context.Context, deviceID string, req core.RemoteUn
 		return nil, err
 	}
 	if reason == "" {
-		return nil, invalidf("a reason is required")
+		return nil, lockInvalid("a reason is required")
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -476,7 +481,7 @@ func (s *Service) Unlock(ctx context.Context, deviceID string, req core.RemoteUn
 		return nil, err
 	}
 	if l == nil {
-		return nil, errConflict("%s is not locked", lockConfirmName(d))
+		return nil, lockConflict("%s is not locked", lockConfirmName(d))
 	}
 	actor := core.ActorFromContext(ctx)
 	now := s.now()
@@ -526,7 +531,7 @@ func (s *Service) Forget(ctx context.Context, deviceID string, req core.RemoteLo
 		return nil, err
 	}
 	if reason == "" {
-		return nil, invalidf("a reason is required")
+		return nil, lockInvalid("a reason is required")
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -536,17 +541,17 @@ func (s *Service) Forget(ctx context.Context, deviceID string, req core.RemoteLo
 		return nil, err
 	}
 	if want := lockConfirmName(d); !strings.EqualFold(strings.TrimSpace(req.ConfirmName), want) {
-		return nil, invalidf("type the computer name (%s) to confirm", want)
+		return nil, lockInvalid("type the computer name (%s) to confirm", want)
 	}
 	l, err := s.loadLock(ctx, d.ID)
 	if err != nil {
 		return nil, err
 	}
 	if l == nil {
-		return nil, errConflict("%s has no lock to forget", lockConfirmName(d))
+		return nil, lockConflict("%s has no lock to forget", lockConfirmName(d))
 	}
 	if l.Action != core.RemoteLockActionUnlock && l.Status != core.RemoteLockFailed {
-		return nil, errConflict("request an unlock of %s first", lockConfirmName(d))
+		return nil, lockConflict("request an unlock of %s first", lockConfirmName(d))
 	}
 	now := s.now()
 	// Index first: a tombstone that the purge cannot find would keep its
@@ -605,7 +610,7 @@ func (s *Service) RevealUnlockCode(ctx context.Context, deviceID string) (*core.
 		name = lockConfirmName(d)
 	}
 	if l == nil || (!l.Forgotten && !l.codeUsable()) {
-		return nil, errConflict("there is no usable unlock code for %s", name)
+		return nil, lockConflict("there is no usable unlock code for %s", name)
 	}
 	if !l.Forgotten && l.hasCode() {
 		if _, _, err := s.code(l); err != nil {
@@ -614,7 +619,7 @@ func (s *Service) RevealUnlockCode(ctx context.Context, deviceID string) (*core.
 	}
 	out := s.codesOf(l)
 	if out == nil {
-		return nil, errConflict("there is no usable unlock code for %s", name)
+		return nil, lockConflict("there is no usable unlock code for %s", name)
 	}
 	now := s.now()
 	l.event(now, "code_revealed", core.ActorFromContext(ctx), "")
@@ -652,7 +657,7 @@ func (s *Service) Instruction(ctx context.Context, agentID, applied string) (*co
 		return nil, err
 	}
 	if applied != "" && !lockIDRe.MatchString(applied) {
-		return nil, invalidf("bad applied lock id")
+		return nil, lockInvalid("bad applied lock id")
 	}
 	none := &core.AgentLockInstruction{Action: "none"}
 	if a.Platform != core.PlatformWindows {
@@ -754,7 +759,7 @@ func (s *Service) Report(ctx context.Context, agentID, lockID string, r core.Age
 	switch r.Status {
 	case core.RemoteLockLocked, core.RemoteLockUnlocked, core.RemoteLockFailed:
 	default:
-		return nil, invalidf("status must be locked, unlocked or failed")
+		return nil, lockInvalid("status must be locked, unlocked or failed")
 	}
 	errText := cleanString(r.Error, 500)
 	s.mu.Lock()
@@ -912,7 +917,7 @@ func (s *Service) DeleteKeptCode(ctx context.Context, deviceID string, req core.
 		return err
 	}
 	if reason == "" {
-		return invalidf("a reason is required")
+		return lockInvalid("a reason is required")
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -930,6 +935,42 @@ func (s *Service) DeleteKeptCode(ctx context.Context, deviceID string, req core.
 	s.unindexTombstone(ctx, deviceID)
 	s.audit(ctx, "remote_lock.tombstone_deleted", "device", deviceID, map[string]string{"lock_id": l.ID, "reason": reason})
 	return nil
+}
+
+// KeptCodes implements core.RemoteLockService (from the tombstone index).
+func (s *Service) KeptCodes(ctx context.Context) ([]core.RemoteLockKept, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	defer core.LockRemoteLocks()()
+	idx := map[string]time.Time{}
+	if _, err := s.getSetting(ctx, settingRemoteLockTombstones, &idx); err != nil {
+		return nil, err
+	}
+	out := []core.RemoteLockKept{}
+	for deviceID := range idx {
+		l, err := s.loadRecord(ctx, deviceID)
+		if err != nil {
+			return nil, err
+		}
+		if l == nil || !l.Forgotten {
+			continue
+		}
+		k := core.RemoteLockKept{DeviceID: deviceID, LockID: l.ID, ForgottenAt: l.ForgottenAt}
+		if l.ForgottenAt != nil {
+			until := l.ForgottenAt.Add(s.tombstoneRetention())
+			k.KeptUntil = &until
+		}
+		if d, err := s.cfg.Store.GetDevice(ctx, deviceID); err == nil {
+			k.DeviceName = lockConfirmName(d)
+		} else if errors.Is(err, core.ErrNotFound) {
+			k.DeviceDeleted = true
+		} else {
+			return nil, err
+		}
+		out = append(out, k)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].DeviceID < out[j].DeviceID })
+	return out, nil
 }
 
 // unindexTombstone drops deviceID from the index (best effort: a stale

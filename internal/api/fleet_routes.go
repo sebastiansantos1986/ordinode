@@ -135,6 +135,7 @@ var FleetRoutes = []FleetRoute{
 	{"POST", "devices/{id}/remote-lock", "RemoteLocks", "RemoteLockRequest {message, reason, confirm_name}", "201 RemoteLock (200 when already locked or locking)", false},
 	{"POST", "devices/{id}/remote-lock/unlock", "RemoteLocks", "RemoteUnlockRequest {reason}", "200 RemoteLock (409 when not locked)", false},
 	{"POST", "devices/{id}/remote-lock/forget", "RemoteLocks", "RemoteLockForgetRequest {reason, confirm_name}", "200 RemoteLockCode (kept codes) or 204; after an unlock request so the device can be deleted; 409 while still locked", false},
+	{"GET", "agents/kept-unlock-codes", "RemoteLocks", "(admin)", `{"items":[RemoteLockKept]} (forgotten locks with a kept code; never the codes)`, true},
 	{"POST", "devices/{id}/remote-lock/delete-kept-code", "RemoteLocks", "RemoteUnlockRequest {reason}", "204 (kept code of a forgotten lock deleted; 404 when none; works after the device was deleted)", false},
 	{"POST", "devices/{id}/remote-lock/unlock-code", "RemoteLocks", "", "200 RemoteLockCode (audited remote_lock.code_revealed; 409 when no usable code)", false},
 

@@ -54,3 +54,19 @@ func (e *LockedError) Error() string {
 
 // Unwrap makes errors.Is(err, ErrLocked) and errors.Is(err, ErrUnauthorized) work.
 func (e *LockedError) Unwrap() error { return ErrLocked }
+
+// PublicError is an error whose message is meant for the admin as is (no
+// package prefix, no ": conflict" suffix); errors.Is still finds Kind (one
+// of the sentinels above), so the API maps it to the right status.
+type PublicError struct {
+	Msg  string
+	Kind error
+}
+
+func (e *PublicError) Error() string { return e.Msg }
+func (e *PublicError) Unwrap() error { return e.Kind }
+
+// Publicf returns a PublicError of kind with a formatted message.
+func Publicf(kind error, format string, args ...any) error {
+	return &PublicError{Msg: fmt.Sprintf(format, args...), Kind: kind}
+}

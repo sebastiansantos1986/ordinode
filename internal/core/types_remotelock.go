@@ -2,7 +2,6 @@ package core
 
 import (
 	"context"
-	"fmt"
 	"time"
 )
 
@@ -142,7 +141,7 @@ func (l *RemoteLock) Engaged() bool {
 
 // ErrRemoteLockEngaged explains why a device or agent cannot be removed.
 func ErrRemoteLockEngaged(name string) error {
-	return fmt.Errorf("%s is remote-locked (or an unlock is not confirmed yet): unlock it in the console and wait until it reports unlocked, then try again: %w", name, ErrConflict)
+	return Publicf(ErrConflict, "%s is remote-locked (or an unlock is not confirmed yet): unlock it in the console and wait until it reports unlocked, then try again", name)
 }
 
 // RemoteLockEvent is one step of a lock's history.
@@ -191,6 +190,17 @@ type RemoteLockPreviousCode struct {
 	Code      string    `json:"code"`
 	AgentID   string    `json:"agent_id"`
 	RotatedAt time.Time `json:"rotated_at"`
+}
+
+// RemoteLockKept is a forgotten lock whose unlock code is kept (GET
+// agents/kept-unlock-codes). The device may have been deleted.
+type RemoteLockKept struct {
+	DeviceID      string     `json:"device_id"`
+	DeviceName    string     `json:"device_name,omitempty"` // "" when the device record is gone
+	DeviceDeleted bool       `json:"device_deleted"`
+	LockID        string     `json:"lock_id"`
+	ForgottenAt   *time.Time `json:"forgotten_at,omitempty"`
+	KeptUntil     *time.Time `json:"kept_until,omitempty"`
 }
 
 // RemoteLockForgetRequest is the body of POST .../remote-lock/forget.
@@ -245,6 +255,8 @@ type RemoteLockService interface {
 	// before its retention ends. Audited remote_lock.tombstone_deleted;
 	// ErrNotFound when there is none. Works for a deleted device too.
 	DeleteKeptCode(ctx context.Context, deviceID string, req RemoteUnlockRequest) error
+	// KeptCodes lists the forgotten locks whose code is kept (never the codes).
+	KeptCodes(ctx context.Context) ([]RemoteLockKept, error)
 	// RevealUnlockCode returns the break-glass code (audited).
 	// ErrConflict when there is no usable code.
 	RevealUnlockCode(ctx context.Context, deviceID string) (*RemoteLockCode, error)

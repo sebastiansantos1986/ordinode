@@ -100,7 +100,7 @@ func MoveRemoteLock(ctx context.Context, st RemoteLockSettings, from, to string,
 		return nil, err
 	}
 	if dst != nil && !dst.Forgotten && dst.Engaged() {
-		return nil, fmt.Errorf("device %s has a remote lock of its own (unlock it first): %w", to, ErrConflict)
+		return nil, Publicf(ErrConflict, "the target computer is remote-locked itself: unlock it first")
 	}
 	id, _ := json.Marshal(to)
 	src.raw["device_id"] = id

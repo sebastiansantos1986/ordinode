@@ -7514,6 +7514,51 @@
           }
         }
       }
+    },
+    "/agents/kept-unlock-codes": {
+      "get": {
+        "operationId": "listRemoteLockKeptCodes",
+        "summary": "Forgotten remote locks whose unlock code is kept",
+        "tags": [
+          "agents"
+        ],
+        "description": "Admin users and the bootstrap token only (viewers and API tokens: 403). Includes devices whose record was deleted. Never contains the codes: reveal them with POST /devices/{id}/remote-lock/unlock-code (audited), delete with POST /devices/{id}/remote-lock/delete-kept-code.",
+        "responses": {
+          "200": {
+            "description": "Kept codes",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "items"
+                  ],
+                  "properties": {
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/RemoteLockKept"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "501": {
+            "$ref": "#/components/responses/NotImplemented"
+          }
+        }
+      }
     }
   },
   "components": {
@@ -8998,6 +9043,10 @@
             "description": "The computer name, typed by the admin"
           }
         }
+      },
+      "RemoteLockKept": {
+        "type": "object",
+        "description": "core.RemoteLockKept: device_id, device_name (empty when deleted), device_deleted, lock_id, forgotten_at, kept_until"
       }
     }
   }

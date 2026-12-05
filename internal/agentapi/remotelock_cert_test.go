@@ -12,6 +12,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strings"
 	"testing"
 	"time"
 
@@ -306,4 +307,49 @@ func TestReviewDeleteKeptCodeAndIndex(t *testing.T) {
 	if l.svc.tombstoneRetention() != 10*24*time.Hour {
 		t.Fatal("retention not configurable")
 	}
+}
+
+// QA: the kept-code list (also for deleted devices) and clean 409/400
+// messages (no package prefix, no ": conflict" suffix).
+func TestReviewKeptListAndCleanMessages(t *testing.T) {
+	l, _, _ := lockedEnv(t)
+	ctx := adminCtx()
+	if _, err := l.svc.Unlock(ctx, l.deviceID, core.RemoteUnlockRequest{Reason: "lost"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := l.svc.Forget(ctx, l.deviceID, core.RemoteLockForgetRequest{Reason: "lost", ConfirmName: l.host}); err != nil {
+		t.Fatal(err)
+	}
+	list, err := l.svc.KeptCodes(ctx)
+	if err != nil || len(list) != 1 || list[0].DeviceName != l.host || list[0].DeviceDeleted || list[0].KeptUntil == nil {
+		t.Fatalf("kept = %+v %v", list, err)
+	}
+	if err := l.store.DeleteDevice(context.Background(), l.deviceID); err != nil {
+		t.Fatal(err)
+	}
+	if list, _ = l.svc.KeptCodes(ctx); len(list) != 1 || !list[0].DeviceDeleted || list[0].DeviceName != "" {
+		t.Fatalf("kept after delete = %+v", list)
+	}
+
+	clean := func(err error, kind error) {
+		t.Helper()
+		if !errors.Is(err, kind) || strings.Contains(err.Error(), "agentapi") || strings.Contains(err.Error(), ": conflict") ||
+			strings.Contains(err.Error(), ": invalid") {
+			t.Fatalf("message %q (%v)", err, err)
+		}
+	}
+	old := newLockEnv(t, core.PlatformWindows)
+	a, _ := old.store.GetAgent(context.Background(), old.agentID)
+	a.AgentVersion = "2.2.0"
+	_ = old.store.UpdateAgent(context.Background(), a)
+	_, _, err = old.svc.Lock(ctx, old.deviceID, core.RemoteLockRequest{Reason: "r", ConfirmName: old.host})
+	clean(err, core.ErrConflict)
+	req := newLockEnv(t, core.PlatformWindows)
+	req.svc.cfg.RequireSealedCodes = true
+	_, _, err = req.svc.Lock(ctx, req.deviceID, core.RemoteLockRequest{Reason: "r", ConfirmName: req.host})
+	clean(err, core.ErrConflict)
+	_, _, err = req.svc.Lock(ctx, req.deviceID, core.RemoteLockRequest{ConfirmName: req.host})
+	clean(err, core.ErrInvalid)
+	locked, _, _ := lockedEnv(t)
+	clean(locked.svc.Revoke(ctx, locked.agentID), core.ErrConflict)
 }

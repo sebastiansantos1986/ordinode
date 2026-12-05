@@ -62,6 +62,11 @@ func (f *fakeRemoteLocks) DeleteKeptCode(_ context.Context, id string, req core.
 	return f.err
 }
 
+func (f *fakeRemoteLocks) KeptCodes(context.Context) ([]core.RemoteLockKept, error) {
+	f.rec("kept")
+	return []core.RemoteLockKept{{DeviceID: "gone", DeviceDeleted: true, LockID: "l1"}}, f.err
+}
+
 func (f *fakeRemoteLocks) RevealUnlockCode(_ context.Context, id string) (*core.RemoteLockCode, error) {
 	f.rec("code " + id)
 	if f.err != nil {
@@ -131,6 +136,12 @@ func TestRemoteLockRoles(t *testing.T) {
 		{"/api/v1/devices/d1/remote-lock/delete-kept-code", `{"reason":"r"}`}}
 
 	wantStatus(t, h.do("GET", "/api/v1/devices/d1/remote-lock", nil, noAuth(), browser(vt)), 200)
+	// The kept-code list is admin-only, even for reading.
+	wantError(t, h.do("GET", "/api/v1/agents/kept-unlock-codes", nil, noAuth(), browser(vt)), 403, "forbidden")
+	wantError(t, h.do("GET", "/api/v1/agents/kept-unlock-codes", nil, withAuth("Bearer "+apiSecret)), 403, "forbidden")
+	if w := h.do("GET", "/api/v1/agents/kept-unlock-codes", nil, noAuth(), browser(at)); w.Code != 200 || !strings.Contains(w.Body.String(), `"device_deleted":true`) {
+		t.Fatalf("admin kept list = %d %s", w.Code, w.Body.String())
+	}
 	for _, wr := range writes {
 		wantError(t, h.do("POST", wr[0], wr[1], noAuth(), browser(vt)), 403, "forbidden")
 		wantError(t, h.do("POST", wr[0], wr[1], withAuth("Bearer "+apiSecret)), 403, "forbidden")
@@ -139,8 +150,8 @@ func TestRemoteLockRoles(t *testing.T) {
 		}
 		wantStatus(t, h.do("POST", wr[0], wr[1], noAuth()), 401)
 	}
-	// Only the viewer's GET and the admin's five POSTs reached the service.
-	if len(f.calls) != 6 {
+	// Only the viewer's GET, the admin's list and the admin's five POSTs reached the service.
+	if len(f.calls) != 7 {
 		t.Fatalf("service calls = %q", f.calls)
 	}
 }
