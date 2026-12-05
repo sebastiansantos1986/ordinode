@@ -647,7 +647,7 @@
   // reached through tabs at the top of the page (SUBNAV). PARENT says which
   // sidebar entry stays highlighted.
   var SUBNAV = {
-    posture: [['posture', '#/posture', 'Overview'], ['explore', '#/posture/explore', 'Explore'], ['rules', '#/posture/rules', 'Device rules']],
+    posture: [['posture', '#/posture', 'Overview'], ['explore', '#/posture/explore', 'Search'], ['rules', '#/posture/rules', 'Device rules']],
     'patch-tuesday': [['patch-tuesday', '#/patch-tuesday', 'Patch Tuesday'], ['findings', '#/findings', 'Findings'], ['catalog', '#/catalog', 'Patch catalog'], ['remediations', '#/remediations', 'Remediation drafts']],
     popups: [['popups', '#/popups', 'User popups'], ['notifications', '#/notifications', 'Patch notifications']],
     evidence: [['evidence', '#/reports/evidence', 'Evidence reports'], ['audit', '#/audit', 'Audit log']],
@@ -2182,154 +2182,6 @@
   }
 
   // newToggle makes the "+ New" header button that shows a form card.
-  // ---------------------------------------------------------------------
-  // Ordinode search box: field:value search with autocomplete, a live
-  // plain-English explanation and inline errors. opts: { value, placeholder,
-  // onRun(text), rows }. Returns { el, input, value(), setValue(v) }.
-
-  var searchMeta = null;
-  function loadSearchMeta() {
-    if (!searchMeta) {
-      searchMeta = get('/posture/config').then(function (cfg) {
-        var apps = [];
-        Object.keys(cfg.app_names || {}).forEach(function (p) {
-          (cfg.app_names[p] || []).slice(0, 400).forEach(function (a) { if (apps.indexOf(a.name) < 0) apps.push(a.name); });
-        });
-        return { fields: cfg.search_fields || [], apps: apps };
-      }, function () { searchMeta = null; return { fields: [], apps: [] }; });
-    }
-    return searchMeta;
-  }
-
-  function searchBox(opts) {
-    opts = opts || {};
-    var input = h('textarea', { class: 'input search-input', rows: String(opts.rows || 2), spellcheck: 'false', autocomplete: 'off',
-      'aria-label': opts.label || 'Search', placeholder: opts.placeholder || 'os:windows seen:<7d patch:!7711', 'aria-autocomplete': 'list' });
-    input.value = opts.value || '';
-    var list = h('ul', { class: 'search-suggest', role: 'listbox', hidden: true });
-    var explain = h('p', { class: 'search-explain', 'aria-live': 'polite' });
-    var help = h('details', { class: 'search-help' }, h('summary', { text: 'How to search' }));
-    var meta = { fields: [], apps: [] };
-    var sugg = [], active = -1, seq = 0, timer = null;
-
-    function tokenAt() {
-      var v = input.value, end = input.selectionStart;
-      var start = end;
-      var inQuote = false;
-      for (var i = 0; i < end; i++) if (v[i] === '"') inQuote = !inQuote;
-      while (start > 0 && (inQuote || !/[\s()]/.test(v[start - 1]))) { start--; if (v[start] === '"') inQuote = !inQuote; }
-      return { start: start, end: end, text: v.slice(start, end) };
-    }
-    function valuesFor(f, partial) {
-      var p = partial.replace(/^["!<>=]+/, '').toLowerCase();
-      var vals = [];
-      if (f.kind === 'platform') vals = ['windows', 'macos'];
-      else if (f.kind === 'yesno') vals = ['yes', 'no'];
-      else if (f.kind === 'date') vals = ['<1d', '<7d', '<30d', '>7d', '>14d', '>30d'];
-      else if (f.name === 'app') vals = meta.apps.map(function (a) { return /[\s,]/.test(a) ? '"' + a + '"' : a; });
-      else if (f.name === 'risk') vals = ['critical', 'high', 'medium', 'low', 'healthy'];
-      else if (f.name === 'source') vals = ['intune', 'jamf', 'crowdstrike', '"ordinode agent"', '"ordinode mdm"'];
-      else (f.examples || []).forEach(function (e) { var k = e.indexOf(':'); if (e.slice(0, k) === f.name) vals.push(e.slice(k + 1)); });
-      return vals.filter(function (v) { return !p || v.toLowerCase().replace(/"/g, '').indexOf(p.replace(/"/g, '')) >= 0; }).slice(0, 12);
-    }
-    function suggest() {
-      var t = tokenAt();
-      var txt = t.text.replace(/^[!-]/, '');
-      var neg = t.text.length - txt.length ? t.text[0] : '';
-      sugg = [];
-      var c = txt.indexOf(':');
-      if (c < 0) {
-        if (txt.length) {
-          var low = txt.toLowerCase();
-          meta.fields.forEach(function (f) {
-            if (f.name.indexOf(low) === 0 || (low.length > 2 && f.name.indexOf(low) > 0)) sugg.push({ label: f.name + ':', desc: f.desc, insert: neg + f.name + ':' });
-          });
-        }
-      } else {
-        var fname = txt.slice(0, c).toLowerCase();
-        var f = meta.fields.filter(function (x) { return x.name === fname; })[0];
-        if (f) {
-          var partial = txt.slice(c + 1);
-          var prefix = (partial.match(/^[!<>=]+/) || [''])[0];
-          var lastComma = partial.lastIndexOf(',');
-          var head = lastComma >= 0 ? partial.slice(0, lastComma + 1) : prefix;
-          var cur = lastComma >= 0 ? partial.slice(lastComma + 1) : partial.slice(prefix.length);
-          valuesFor(f, cur).forEach(function (v) { sugg.push({ label: v, desc: f.desc, insert: neg + f.name + ':' + head + v + ' ' }); });
-        }
-      }
-      sugg = sugg.slice(0, 12);
-      active = sugg.length ? 0 : -1;
-      clear(list);
-      if (!sugg.length || document.activeElement !== input) { list.hidden = true; return; }
-      sugg.forEach(function (sg, i) {
-        var li = h('li', { role: 'option', class: i === active ? 'on' : '', 'aria-selected': i === active ? 'true' : 'false' },
-          h('span', { class: 'mono', text: sg.label }), h('span', { class: 'muted small', text: sg.desc || '' }));
-        li.addEventListener('mousedown', function (ev) { ev.preventDefault(); pick(i); });
-        list.append(li);
-      });
-      list.hidden = false;
-    }
-    function pick(i) {
-      var sg = sugg[i]; if (!sg) return;
-      var t = tokenAt();
-      input.value = input.value.slice(0, t.start) + sg.insert + input.value.slice(t.end);
-      var pos = t.start + sg.insert.length;
-      input.setSelectionRange(pos, pos);
-      list.hidden = true;
-      check();
-      if (sg.insert.slice(-1) === ':') suggest();
-    }
-    function check() {
-      clearTimeout(timer);
-      timer = setTimeout(function () {
-        var my = ++seq, v = input.value.trim();
-        if (!v) { explain.className = 'search-explain'; explain.textContent = ''; return; }
-        get('/posture/query/parse', { q: v }).then(function (r) {
-          if (my !== seq) return;
-          if (r.ok) { explain.className = 'search-explain ok'; explain.textContent = 'Finds: ' + (r.description || 'devices'); }
-          else { explain.className = 'search-explain bad'; explain.textContent = r.error || 'Check the search'; }
-        }, function () {});
-      }, 250);
-    }
-    input.addEventListener('input', function () { suggest(); check(); });
-    input.addEventListener('focus', suggest);
-    input.addEventListener('blur', function () { setTimeout(function () { list.hidden = true; }, 100); });
-    input.addEventListener('keydown', function (ev) {
-      if (!list.hidden && sugg.length) {
-        if (ev.key === 'ArrowDown') { ev.preventDefault(); active = (active + 1) % sugg.length; markActive(); return; }
-        if (ev.key === 'ArrowUp') { ev.preventDefault(); active = (active - 1 + sugg.length) % sugg.length; markActive(); return; }
-        if (ev.key === 'Tab' && active >= 0) { ev.preventDefault(); pick(active); return; }
-        if (ev.key === 'Escape') { list.hidden = true; return; }
-      }
-      if (ev.key === 'Enter' && !ev.shiftKey) {
-        ev.preventDefault();
-        if (!list.hidden && active >= 0 && sugg.length && document.activeElement === input && tokenAt().text.indexOf(':') < 0) { pick(active); return; }
-        list.hidden = true;
-        if (opts.onRun) opts.onRun(input.value.trim());
-      }
-    });
-    function markActive() {
-      Array.prototype.forEach.call(list.children, function (li, i) { li.className = i === active ? 'on' : ''; li.setAttribute('aria-selected', i === active ? 'true' : 'false'); });
-    }
-    loadSearchMeta().then(function (m) {
-      meta = m;
-      var rows = m.fields.map(function (f) {
-        return h('tr', null, h('td', { class: 'mono', text: f.name }), h('td', { text: f.desc }), h('td', { class: 'mono small', text: (f.examples || []).join('   ') }));
-      });
-      help.append(
-        h('ul', { class: 'search-rules' },
-          h('li', null, h('code', { text: 'field:value' }), ' is / contains · ', h('code', { text: 'field:=value' }), ' exactly'),
-          h('li', null, h('code', { text: '!field:value' }), ' or ', h('code', { text: 'field:!value' }), ' is not · ', h('code', { text: 'a,b,c' }), ' any of'),
-          h('li', null, h('code', { text: '< > <= >=' }), ' numbers, versions, times: ', h('code', { text: 'seen:<7d' }), ' = seen in the last 7 days'),
-          h('li', null, h('code', { text: '"quotes"' }), ' for spaces · ', h('code', { text: '*' }), ' wildcard · terms are AND, use ', h('code', { text: 'OR' }), ' and ', h('code', { text: '( )' })),
-          h('li', null, 'A word without a field searches computer name, user and serial')),
-        h('div', { class: 'scroll-x' }, h('table', { class: 'tbl' }, h('thead', null, h('tr', null, h('th', { text: 'Field' }), h('th', { text: 'Meaning' }), h('th', { text: 'Examples' }))), h('tbody', null, rows))));
-    });
-    check();
-    var el = h('div', { class: 'search-box' }, h('div', { class: 'search-wrap' }, input, list), explain, help);
-    return { el: el, input: input, value: function () { return input.value.trim(); }, setValue: function (v) { input.value = v || ''; check(); } };
-  }
-
   function newToggle(card, focusEl, label) {
     var b = button(label || '+ New', function () {
       card.hidden = !card.hidden;
@@ -2810,7 +2662,7 @@
     pageHead: pageHead, busy: busy, actionButton: actionButton, menuButton: menuButton, openConfirm: openConfirm,
     newToggle: newToggle, kvGrid: kvGrid, present: present, csvCell: csvCell, short: short, statTile: statTile,
     sevColor: sevColor, notAvailable: notAvailable, isUnavailable: isUnavailable, download: download, saveBlob: saveBlob,
-    searchBox: searchBox, render: render, setQuery: setQuery, currentPath: currentPath, nextId: nextId, rovingKeys: rovingKeys,
+    render: render, setQuery: setQuery, currentPath: currentPath, nextId: nextId, rovingKeys: rovingKeys,
     managedState: managedState, deviceName: deviceName, loadInfo: loadInfo,
     SOURCE_LABELS: SOURCE_LABELS, SOURCE_SHORT: SOURCE_SHORT, sourceList: sourceList,
     // route registers a hash route: re matches the path after "#",

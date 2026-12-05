@@ -12,6 +12,7 @@
   var button = O.button, pill = O.pill, table = O.table, tableCard = O.tableCard;
   var crumbs = O.crumbs, pageHead = O.pageHead, actionButton = O.actionButton, field = O.field, select = O.select;
   var timeEl = O.timeEl, toast = O.toast, errMsg = O.errMsg, dash = O.dash, srOnly = O.srOnly, platformLabel = O.platformLabel;
+  var C = window.OrdinodeCriteria;
 
   function card(id, title, body) { return h('section', { class: 'card', 'aria-labelledby': id }, h('h2', { id: id, text: title }), body); }
   function plural(n, one, many) { return n + ' ' + (n === 1 ? one : (many || one + 's')); }
@@ -33,7 +34,7 @@
         return h('tr', null,
           h('td', null, h('a', { href: '#/groups/' + enc(g.id), text: g.name }), g.description ? h('div', { class: 'cell-sub', text: g.description }) : null),
           h('td', null, groupKind(g)),
-          h('td', { class: 'mono small wrap-sm', text: g.kind === 'smart' ? g.query : plural((g.members || []).length, 'computer') + ' picked' }),
+          g.kind === 'smart' ? C.describeInto(h('td', { class: 'small wrap-sm' }), g.query) : h('td', { class: 'small wrap-sm', text: plural((g.members || []).length, 'computer') + ' picked' }),
           h('td', { class: 'num', text: g.count == null ? '—' : String(g.count) }),
           h('td', null, timeEl(g.updated_at, true)),
           h('td', { class: 'right' },
@@ -44,10 +45,10 @@
             }, { 'aria-label': 'Delete ' + g.name })));
       });
       ctx.mount(crumbs([['Computers'], ['Groups']]),
-        pageHead('Groups', 'Smart groups follow a search and stay up to date by themselves; static groups are computers you pick.', [newBtn]),
+        pageHead('Groups', 'Smart groups follow criteria and stay up to date by themselves; static groups are computers you pick.', [newBtn]),
         editor,
-        tableCard(null, table('tbl-min-720', 'Computer groups', ['Group', 'Type', 'Members', 'Computers', 'Updated', srOnly('Actions')], rows,
-          'No groups yet. Create a smart group such as “Macs not restarted in 2 weeks” (rebooted:>14d os:macos), or a static pilot group.')));
+        tableCard(null, table('tbl-min-720', 'Computer groups', ['Group', 'Type', 'Criteria or members', 'Computers', 'Updated', srOnly('Actions')], rows,
+          'No groups yet. Create a smart group such as “Macs not restarted in 2 weeks”, or a static pilot group.')));
       if (ctx.query.get('new') === '1') openGroupEditor(editor, null);
     }, function (e) { ctx.mount(crumbs([['Computers'], ['Groups']]), pageHead('Groups'), unavailable(e)); });
   }
@@ -60,26 +61,13 @@
     var name = h('input', { type: 'text', maxlength: '80', value: g.name, placeholder: 'e.g. Pilot Macs' });
     var desc = h('input', { type: 'text', maxlength: '300', value: g.description || '', placeholder: 'Optional' });
     var kind = g.kind;
-    var smartBtn = h('button', { type: 'button', 'aria-pressed': String(kind === 'smart'), text: 'Smart (search)' });
+    var smartBtn = h('button', { type: 'button', 'aria-pressed': String(kind === 'smart'), text: 'Smart (criteria)' });
     var staticBtn = h('button', { type: 'button', 'aria-pressed': String(kind === 'static'), text: 'Static (pick computers)' });
     var body = h('div', { class: 'form' });
 
-    // Smart: search with a live count.
-    var sbx = O.searchBox({ value: g.query || '', label: 'Group search', placeholder: 'os:macos rebooted:>14d', onRun: function () { count(); } });
-    var countEl = h('p', { class: 'card-note', 'aria-live': 'polite' });
-    var seq = 0, timer = null;
-    function count() {
-      var q = sbx.value();
-      var my = ++seq;
-      if (!q) { countEl.textContent = 'Type a search: e.g. os:macos, rebooted:>14d, !app:"Falcon", group:"Finance", name:LT-.'; return; }
-      get('/posture/query', { q: q, limit: 5 }).then(function (r) {
-        if (my !== seq) return;
-        var names = (r.devices || []).map(function (d) { return d.hostname; }).join(', ');
-        countEl.textContent = plural(r.count, 'computer') + ' match now' + (names ? ': ' + names + (r.count > 5 ? '…' : '') : '') + '.';
-      }, function (e) { if (my === seq) countEl.textContent = errMsg(e); });
-    }
-    sbx.input.addEventListener('input', function () { clearTimeout(timer); timer = setTimeout(count, 400); });
-    var smartPane = h('div', { class: 'form' }, field('Computers that match', sbx.el), countEl);
+    // Smart: criteria with a live count.
+    var crit = C.builder({ query: g.query || '', title: 'Smart group criteria', empty: 'No criteria yet: add one, e.g. Platform is macOS.' });
+    var smartPane = h('div', { class: 'form' }, crit.el);
 
     // Static: pick from search results, or paste names / serials.
     var chosen = {};
@@ -96,12 +84,13 @@
           h('button', { type: 'button', class: 'btn-link', 'aria-label': 'Remove ' + c.hostname, text: '×', onClick: function () { delete chosen[k]; renderChosen(); } })));
       });
     }
-    var findIn = h('input', { type: 'search', placeholder: 'Name, serial, user, or any search (os:windows)', 'aria-label': 'Find computers' });
+    var findIn = h('input', { type: 'search', placeholder: 'Computer name, serial number or user', 'aria-label': 'Find computers' });
     var results = h('div');
     function find() {
-      var q = findIn.value.trim();
-      if (!q) { clear(results); return; }
-      get('/posture/query', { q: q, limit: 200 }).then(function (r) {
+      var t = findIn.value.trim().replace(/["“”]/g, '');
+      if (!t) { clear(results); return; }
+      // A quoted word searches computer name, user and serial number.
+      get('/posture/query', { q: '"' + t + '"', limit: 200 }).then(function (r) {
         clear(results);
         var list = r.devices || [];
         var all = button('Add all ' + list.length, function () { list.forEach(function (d) { chosen[d.key] = d; }); renderChosen(); }, 'btn-link');
@@ -141,7 +130,7 @@
       staticBtn.setAttribute('aria-pressed', String(kind === 'static'));
       clear(body);
       body.append(kind === 'smart' ? smartPane : staticPane);
-      if (kind === 'smart') count(); else renderChosen();
+      if (kind !== 'smart') renderChosen();
     }
     smartBtn.addEventListener('click', function () { kind = 'smart'; show(); });
     staticBtn.addEventListener('click', function () { kind = 'static'; show(); });
@@ -150,8 +139,13 @@
     var save = actionButton(g.id ? 'Save group' : 'Create group', 'btn-primary', function () {
       errEl.textContent = '';
       var b = { name: name.value.trim(), description: desc.value.trim(), kind: kind };
-      if (kind === 'smart') b.query = sbx.value(); else b.members = Object.keys(chosen);
       if (!b.name) { errEl.textContent = 'Give the group a name.'; name.focus(); return null; }
+      if (kind === 'smart') {
+        var msg = crit.validate();
+        if (!msg && crit.isEmpty()) msg = 'Add at least one criteria.';
+        if (msg) { errEl.textContent = msg; return null; }
+        b.query = crit.query();
+      } else b.members = Object.keys(chosen);
       return api(g.id ? 'PUT' : 'POST', g.id ? '/groups/' + enc(g.id) : '/groups', b).then(function () {
         toast(g.id ? 'Group saved' : 'Group created');
         clear(slot);
@@ -181,8 +175,9 @@
           h('td', null, timeEl(d.last_check_in, true)));
       });
       ctx.mount(crumbs([['Computers'], ['Groups', '#/groups'], [g.name]]),
-        pageHead(g.name, (g.kind === 'smart' ? 'Smart group: ' + g.query : 'Static group') + (g.description ? ' · ' + g.description : ''),
+        pageHead(g.name, g.kind === 'smart' ? 'Smart group' + (g.description ? ' · ' + g.description : '') : 'Static group' + (g.description ? ' · ' + g.description : ''),
           [h('a', { class: 'btn', href: '#/popups?group=' + enc(g.id) }, 'Popup to this group')]),
+        g.kind === 'smart' ? C.describeInto(h('p', { class: 'card-note' }), g.query, 'Criteria: ') : null,
         h('p', { class: 'card-note', text: plural(members.length, 'computer') + ', ' + withAgent + ' with the Ordinode Agent (only those can show popups).' }),
         tableCard(null, table('tbl-min-720', 'Group members', ['Computer', 'Serial', 'Platform', 'User', 'Agent', 'Last seen'], rows, 'No computers in this group right now.')));
     });
@@ -200,7 +195,7 @@
     os_updates: { label: 'OS updates waiting', unit: 'updates or more', threshold: 1, desc: function (r) { return r.threshold + '+ OS updates waiting'; } },
     os_outdated: { label: 'OS out of date', desc: function () { return 'OS out of date'; } },
     compliance: { label: 'Compliance rules failing (Mac)', unit: 'failing rules or more', threshold: 1, desc: function (r) { return r.threshold + '+ compliance rules failing'; } },
-    query: { label: 'Custom search', desc: function (r) { return 'Search: ' + r.query; } },
+    query: { label: 'Computers that match criteria', desc: function (r) { return C.describeInto(h('span'), r.query, 'Matches: '); } },
     none: { label: 'Everyone in scope (announcement)', desc: function () { return 'Announcement'; } }
   };
   var CHECK_ORDER = ['reboot', 'crowdstrike', 'app_missing', 'encryption', 'firewall', 'os_updates', 'os_outdated', 'compliance', 'query', 'none'];
@@ -304,7 +299,7 @@
         var c = CHECKS[x.check] || { desc: function () { return x.check; } };
         return h('tr', null,
           h('td', null, h('b', { text: x.name }), h('div', { class: 'cell-sub', text: x.title })),
-          h('td', { class: 'wrap-sm', text: c.desc(x) + (x.platform ? ' · ' + platformLabel(x.platform) : '') }),
+          h('td', { class: 'wrap-sm' }, c.desc(x), x.platform ? ' · ' + platformLabel(x.platform) : null),
           h('td', { text: x.group_id ? (groupName[x.group_id] || 'Deleted group') : 'All computers' }),
           h('td', null, x.enabled ? pill('On', 'green') : pill('Off', 'gray')),
           h('td', { class: 'num' }, x.last_run_at ? String(x.failing) : '—', x.no_agent ? h('div', { class: 'cell-sub', text: x.no_agent + ' without agent' }) : null),
@@ -362,8 +357,8 @@
     var thresholdField = field('Threshold', threshold);
     var app = h('input', { type: 'text', maxlength: '120', placeholder: 'e.g. Zscaler' });
     var appField = field('App name contains', app);
-    var sbx = O.searchBox({ label: 'Custom search', placeholder: 'os:windows encrypted:no' });
-    var queryField = field('Computers that match', sbx.el);
+    var crit = C.builder({ query: rule.query || '', count: false, compact: true, title: 'Show it to computers that match', empty: 'No criteria yet: add one, e.g. Disk encrypted is No.', onChange: function () { schedule(); } });
+    var queryField = crit.el;
     var platform = select([['', 'Mac and Windows'], ['macos', 'Macs only'], ['windows', 'Windows only']], rule.platform, { 'aria-label': 'Platform' });
     var group = select([['', 'All computers']].concat(groups.map(function (g) { return [g.id, g.name + (g.count != null ? ' (' + g.count + ')' : '')]; })), rule.group_id, { 'aria-label': 'Group' });
     var title = h('input', { type: 'text', maxlength: '120' });
@@ -384,7 +379,7 @@
       check.value = r.check;
       threshold.value = String(r.threshold || (CHECKS[r.check] && CHECKS[r.check].threshold) || '');
       app.value = r.app || '';
-      sbx.setValue(r.query || '');
+      if (r !== rule) crit.setQuery(r.query || '');
       platform.value = r.platform || '';
       if (r.group_id != null) group.value = r.group_id;
       title.value = r.title || '';
@@ -484,7 +479,7 @@
         title: title.value.trim(), body: body.value.trim(), action: action.value, button: btnLabel.value.trim(), repeat_hours: parseInt(repeat.value, 10) };
       if (CHECKS[c].unit) b.threshold = parseInt(threshold.value, 10) || 0;
       if (c === 'app_missing') b.app = app.value.trim();
-      if (c === 'query') b.query = sbx.value();
+      if (c === 'query') b.query = crit.isEmpty() ? '' : crit.query();
       if (b.action === 'url') b.url = url.value.trim();
       b.icon = icon.value;
       b.style = style.value;
@@ -530,7 +525,6 @@
     }
     [check, action, style].forEach(function (el) { el.addEventListener('change', sync); });
     [threshold, app, platform, group, title, body, btnLabel, url, repeat, icon, position].forEach(function (el) { el.addEventListener('input', schedule); el.addEventListener('change', schedule); });
-    sbx.input.addEventListener('input', schedule);
     check.addEventListener('change', function () {
       var c = CHECKS[check.value];
       if (c.threshold && !threshold.value) threshold.value = String(c.threshold);
@@ -539,6 +533,10 @@
     function valid(b) {
       if (!b.title || !b.body) { errEl.textContent = 'Write a title and a message.'; (b.title ? body : title).focus(); return false; }
       if (b.check === 'app_missing' && !b.app) { errEl.textContent = 'Name the app.'; app.focus(); return false; }
+      if (b.check === 'query') {
+        var cm = crit.validate() || (crit.isEmpty() ? 'Add at least one criteria.' : '');
+        if (cm) { errEl.textContent = cm; return false; }
+      }
       if (b.action === 'url' && !b.url) { errEl.textContent = 'Add the link.'; url.focus(); return false; }
       return true;
     }
@@ -600,8 +598,8 @@
       h('div', { class: 'grid-2' },
         h('div', { class: 'form' },
           h('ol', { class: 'steps' },
-            h('li', null, h('b', { text: 'Pick a check. ' }), 'Not restarted for N days, an app missing, encryption or firewall off, updates waiting, compliance failures, any search, or everyone (announcements).'),
-            h('li', null, h('b', { text: 'Pick who. ' }), 'All computers, a platform, or a group from Computers › Groups (smart groups follow a search; static groups are hand-picked).'),
+            h('li', null, h('b', { text: 'Pick a check. ' }), 'Not restarted for N days, an app missing, encryption or firewall off, updates waiting, compliance failures, your own criteria, or everyone (announcements).'),
+            h('li', null, h('b', { text: 'Pick who. ' }), 'All computers, a platform, or a group from Computers › Groups (smart groups follow criteria; static groups are hand-picked).'),
             h('li', null, h('b', { text: 'Write the message. ' }), 'Markdown works: **bold**, *italic*, [links](https://…), - bullets, # headings. {user}, {computer}, {days}, {updates}, {app} and {failed} are filled in for each computer.'),
             h('li', null, h('b', { text: 'Choose the look. ' }), 'Alert (a window with buttons) or toast (compact, like a notification), the position on the screen, and an icon: your logo, an uploaded icon or a built-in one.'),
             h('li', null, h('b', { text: 'Choose the button. ' }), 'Just close, open a link (a help page, Jamf Self Service, Company Portal) or restart. Nothing happens unless the person clicks it.'),
