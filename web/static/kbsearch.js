@@ -272,22 +272,48 @@
   // phrase) of the query must match; when no section has them all, the
   // sections with the most matches are returned. At most two sections per
   // article; a match on the article title alone points at the article.
+  // GENERIC words (stems) say little about what someone is looking for:
+  // "how do I lock a computer" is about "lock". They still rank, but do not
+  // make a section a result on their own.
+  var GENERIC = {};
+  ('computer device machine endpoint mac pc window maco console ordinode page user ' +
+   'use get set make see open click thing way').split(' ').forEach(function (w) { GENERIC[w] = true; });
+
   function search(index, query, synonyms, limit) {
     if (!index || !String(query || '').trim()) return [];
     var cs = concepts(query, synonyms);
     if (!cs.length) return [];
+    cs.forEach(function (c) { c.generic = !!GENERIC[c.label]; });
+    var specific = cs.filter(function (c) { return !c.generic; }).length;
+    if (!specific) { cs.forEach(function (c) { c.generic = false; }); specific = cs.length; }
+    // Most of the meaningful words must match: 1 of 1, 2 of 2, 2 of 3...
+    var need = Math.ceil(specific * 2 / 3);
     var cache = {}, scored = [], bestMatched = 0;
     index.docs.forEach(function (d) {
-      var score = 0, matched = 0, local = false, hpos = [], bpos = [];
+      var score = 0, matched = 0, local = false, hpos = [], bpos = [], allTitle = true;
+      var spec = 0, strong = false, bodyHits = 0;
       cs.forEach(function (c) {
         var t = matchField(c, d.titleToks, cache), hd = matchField(c, d.headingToks, cache), b = matchField(c, d.bodyToks, cache);
+        if (t.q < 0.7) allTitle = false;
         if (!(t.q || hd.q || b.q)) return;
         matched++;
+        if (!c.generic) {
+          spec++;
+          if (t.q || hd.q) strong = true;
+          bodyHits += b.pos.length;
+        }
         if (hd.q || b.q) local = true;
         score += Math.max(10 * t.q, 5 * hd.q, b.q) + 3 * hd.q + 0.5 * b.q + 0.05 * Math.min(b.pos.length, 6);
         hpos = hpos.concat(hd.pos); bpos = bpos.concat(b.pos);
       });
-      if (!matched) return;
+      if (!matched || spec < need) return;
+      // A lone word mentioned once in passing (an icon called "Lock" in a
+      // list) is not an answer: it must be in the title or a heading, or
+      // the meaningful words must come up at least twice in the text.
+      if (!strong && bodyHits < 2) return;
+      // The whole query is in the article's title: its opening section
+      // (What you'll get) comes first.
+      if (allTitle && d.order % 1000 === 0 && !d.heading) score += 4;
       if (matched > bestMatched) bestMatched = matched;
       scored.push({ d: d, score: score, matched: matched, local: local, hpos: hpos, bpos: bpos });
     });

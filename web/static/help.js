@@ -295,12 +295,13 @@
     O.get('/kb/unmatched-searches').then(function (data) {
       var list = O.items(data);
       card.append(h('h2', { id: 'kb-misses-h', text: 'Searches with no article' }),
-        h('p', { class: 'card-note', text: 'What people searched for in the ' + NAME + ' without finding an article (newest first, the last 200). Only admins see this list.' }));
+        h('p', { class: 'card-note', text: 'What people searched for in the ' + NAME + ' without finding an article (newest first, the last 200; People counts different users). Only admins see this list.' }));
       if (!list.length) {
         card.append(h('p', { class: 'muted', text: 'None yet.' }));
       } else {
-        card.append(h('div', { class: 'scroll-x' }, O.table('tbl', 'Searches with no article', ['Search', 'Times', 'Last searched'], list.slice(0, 50).map(function (m) {
-          return h('tr', null, h('td', null, h('q', { text: m.query })), h('td', { class: 'num', text: String(m.count || 1) }), h('td', null, O.timeEl ? O.timeEl(m.last_at) : O.fmtTime(m.last_at)));
+        card.append(h('div', { class: 'scroll-x' }, O.table('tbl', 'Searches with no article', ['Search', 'People', 'Last searched by', 'Last searched'], list.slice(0, 50).map(function (m) {
+          return h('tr', null, h('td', null, h('q', { text: m.query })), h('td', { class: 'num', text: String(m.count || 1) }),
+            h('td', { text: m.last_by_name || '—' }), h('td', null, O.timeEl(m.last_at)));
         }))));
         if (list.length > 50) card.append(h('p', { class: 'muted small', text: 'Showing the newest 50 of ' + list.length + '.' }));
       }

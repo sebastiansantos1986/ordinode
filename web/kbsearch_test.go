@@ -105,14 +105,17 @@ process.stdout.write(JSON.stringify(res));
 // included), ranking and highlighting against the real articles.
 func TestKBSearch(t *testing.T) {
 	cases := []struct {
-		query, slug, anchor string // the first result
+		query, slug, anchor string // the first result ("-": the article's opening, no anchor)
 	}{
 		// Exact words; a heading match beats text only.
-		{"smart group", "smart-and-static-groups", "create-a-smart-group"},
-		{"static group", "smart-and-static-groups", "create-a-static-group"},
+		{"smart group", "smart-and-static-groups", "-"},
+		{"create a smart group", "smart-and-static-groups", "create-a-smart-group"},
+		{"static group", "smart-and-static-groups", "-"},
+		{"create static group", "smart-and-static-groups", "create-a-static-group"},
 		// Typos: one edit (transposition too) for words of 5+ letters.
 		{"smrat group", "smart-and-static-groups", ""},
-		{"instal agnet", "install-the-agent", ""},
+		{"instal agnet", "install-the-agent", "-"},
+		{"install the agent on a mac", "install-the-agent", ""},
 		{"vulnerabilites", "fix-first-and-vulnerabilities", ""},
 		{"crowdstirke", "connect-jamf-intune-crowdstrike", ""},
 		// Prefixes.
@@ -122,8 +125,8 @@ func TestKBSearch(t *testing.T) {
 		{"notification", "send-user-popups", ""},
 		{"notifcation", "send-user-popups", ""},
 		{"alert message", "send-user-popups", ""},
-		{"smart computer group", "smart-and-static-groups", "create-a-smart-group"},
-		{"smrat computer group", "smart-and-static-groups", "create-a-smart-group"},
+		{"smart computer group", "smart-and-static-groups", "-"},
+		{"smrat computer group", "smart-and-static-groups", "-"},
 		{"dynamic group", "smart-and-static-groups", ""},
 		{"extension attribute", "track-a-software-rollout", "5-create-one-device-rule-per-version"},
 		{"jamf policy", "install-the-agent", "3-deploy-to-many-macs-with-jamf-optional"},
@@ -133,7 +136,10 @@ func TestKBSearch(t *testing.T) {
 		// Stop words are ignored.
 		{"how do I send a popup", "send-user-popups", ""},
 	}
-	queries := []string{"printer toner xyzzy", ""}
+	// No answer: the only match is a word mentioned once in passing (the
+	// "Lock" icon in a list), or a generic word alone does not cover it.
+	none := []string{"printer toner xyzzy", "", "how do i lock a computer", "lock", "lockout", "wake on lan", "bitlocker recovery key computer"}
+	queries := append([]string{}, none...)
 	for _, c := range cases {
 		queries = append(queries, c.query)
 	}
@@ -148,7 +154,10 @@ func TestKBSearch(t *testing.T) {
 		if c.slug != "" && top.Slug != c.slug {
 			t.Errorf("%q: first result %s#%s (%s), want %s", c.query, top.Slug, top.Anchor, top.Heading, c.slug)
 		}
-		if c.anchor != "" && top.Anchor != c.anchor {
+		if c.anchor == "-" && top.Anchor != "" {
+			t.Errorf("%q: first result %s#%s, want the article's opening section", c.query, top.Slug, top.Anchor)
+		}
+		if c.anchor != "" && c.anchor != "-" && top.Anchor != c.anchor {
 			t.Errorf("%q: first result %s#%s, want #%s", c.query, top.Slug, top.Anchor, c.anchor)
 		}
 		perArticle := map[string]int{}
@@ -170,15 +179,14 @@ func TestKBSearch(t *testing.T) {
 	if hits := res["widget"]; len(hits) == 0 {
 		t.Error("widget (synonym of dashboard) found nothing")
 	}
-	if n := len(res["printer toner xyzzy"]); n != 0 {
-		t.Errorf("nonsense query found %d results", n)
-	}
-	if n := len(res[""]); n != 0 {
-		t.Errorf("empty query found %d results", n)
+	for _, q := range none {
+		if hits := res[q]; len(hits) != 0 {
+			t.Errorf("%q found %d results, want none (first %s#%s)", q, len(hits), hits[0].Slug, hits[0].Anchor)
+		}
 	}
 	// The matched words are highlighted in the heading.
-	top := res["smart group"][0]
-	if len(top.HeadingMarks) != 2 {
+	top := res["create a smart group"][0]
+	if len(top.HeadingMarks) != 3 {
 		t.Errorf("smart group: heading marks %v in %q", top.HeadingMarks, top.Heading)
 	}
 }
@@ -188,7 +196,7 @@ func TestKBSearch(t *testing.T) {
 func TestKBSearchRanking(t *testing.T) {
 	out := kbHarness(t, `
 var idx = S.buildIndex([
-  {slug: 'body', md: '# Other\n\n## Intro\n\nSomething about widgets and the rollout.\n'},
+  {slug: 'body', md: '# Other\n\n## Intro\n\nSomething about the rollout and the rollout plan.\n'},
   {slug: 'heading', md: '# Another\n\n## Rollout steps\n\nText.\n'},
   {slug: 'title', md: '# Rollout guide\n\nIntro text.\n\n## Part\n\nMore.\n'}
 ]);

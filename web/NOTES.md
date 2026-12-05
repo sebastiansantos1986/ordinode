@@ -253,8 +253,8 @@ New calls in **app.js**:
 
 **help.js** (Knowledge Base):
 
-* `POST /kb/unmatched-searches` body `{"query":"…"}` (a search that found no article; any signed-in user, viewers too; trimmed to 120 characters, control characters removed; 204)
-* `GET /kb/unmatched-searches` (admins only: `{items: [{query, count, last_at}]}`, newest first, the last 200 distinct queries; shown as "Searches with no article")
+* `POST /kb/unmatched-searches` body `{"query":"…"}` (a search that found no article; signed-in console users of any role, not API tokens; 10 per user per minute, then 429; a user's repeat of their own query changes nothing; one user owns at most 20 entries; trimmed to 120 characters, control and format characters removed; 204)
+* `GET /kb/unmatched-searches` (admins only: `{items: [{query, count (different users), last_at, first_by, last_by, last_by_name, users}]}`, newest first, the last 200 distinct queries; shown as "Searches with no article")
 
 **popups.js** (Computers › Groups, Computers › User popups):
 
