@@ -29,6 +29,8 @@ func (a *API) fleetRoutes() {
 
 	// Posture
 	a.handle(p+"posture", route{get: a.postureOverview})
+	a.handle(p+"posture/summary", route{get: a.postureSummary})
+	a.handle(p+"posture/devices", route{get: a.postureDevices})
 	a.handle(p+"posture/sync", route{post: a.postureSync})
 	a.handle(p+"posture/export.csv", route{get: a.postureExportCSV})
 	a.handle(p+"posture/app-paths.csv", route{get: a.postureAppPathsCSV})
@@ -250,6 +252,46 @@ func (a *API) postureOverview(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	a.writeJSON(w, http.StatusOK, o)
+}
+
+// postureSummary is the Home dashboard and Posture page header data: the
+// overview without the device list (GET /posture/devices pages that).
+func (a *API) postureSummary(w http.ResponseWriter, r *http.Request) {
+	s := a.cfg.Services.Posture
+	if !a.available(w, r, s) {
+		return
+	}
+	v, err := s.Summary(r.Context())
+	if err != nil {
+		a.fail(w, r, err)
+		return
+	}
+	a.writeJSON(w, http.StatusOK, v)
+}
+
+// postureDevices pages the merged devices
+// (?q=&platform=&risk=&source=&issue=&app=&app_platform=&offset=&limit=).
+func (a *API) postureDevices(w http.ResponseWriter, r *http.Request) {
+	s := a.cfg.Services.Posture
+	if !a.available(w, r, s) {
+		return
+	}
+	q := r.URL.Query()
+	pg, err := parsePage(q)
+	if err != nil {
+		a.fail(w, r, err)
+		return
+	}
+	res, err := s.Devices(r.Context(), core.FleetDeviceFilter{Search: q.Get("q"), Platform: q.Get("platform"), Risk: q.Get("risk"),
+		Source: q.Get("source"), Issue: q.Get("issue"), App: q.Get("app"), AppPlatform: q.Get("app_platform"), Page: pg})
+	if err != nil {
+		a.fail(w, r, err)
+		return
+	}
+	if res.Items == nil {
+		res.Items = []core.FleetDeviceSummary{}
+	}
+	a.writeJSON(w, http.StatusOK, res)
 }
 
 // postureSync runs every configured source sync to completion (Sources may

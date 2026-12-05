@@ -893,7 +893,8 @@
       get('/devices', { limit: 500 }),
       fetchPending(),
       soft(get('/audit', { limit: 8 })),
-      get('/posture').catch(function () { return null; })
+      // Summary only (score, device count, top risks): a few KB, not the fleet.
+      get('/posture/summary').catch(function () { return null; })
     ]).then(function (r) {
       var posture = r[3];
       var all = items(r[0]);

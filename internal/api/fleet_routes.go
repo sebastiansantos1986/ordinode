@@ -27,6 +27,8 @@ type FleetRoute struct {
 var FleetRoutes = []FleetRoute{
 	// Posture (Posture dashboard, Explore, Dashboards, Vulnerabilities, Device rules)
 	{"GET", "posture", "Posture", "", "PostureOverview", false},
+	{"GET", "posture/summary", "Posture", "", "PostureSummaryView (Overview without devices; Home and Posture pages)", false},
+	{"GET", "posture/devices", "Posture", "?q=&platform=&risk=&source=&issue=&app=&app_platform=&offset=&limit=", "FleetDevicePage (items, next_offset, count, total)", false},
 	{"POST", "posture/sync", "Posture+Sources", `{"full":bool}`, "PostureOverview (Sources.Sync{Wait:true}, then Posture.Snapshot(fresh))", false},
 	{"GET", "posture/export.csv", "Posture", "", "text/csv attachment posture-YYYY-MM-DD.csv", false},
 	{"GET", "posture/devices/{id}", "Posture", "", "FleetDevice (id = FleetDevice.ID or Device.ID)", false},

@@ -2413,6 +2413,156 @@
         }
       }
     },
+    "/posture/summary": {
+      "get": {
+        "operationId": "getPostureSummary",
+        "summary": "Posture summary (overview without the device list)",
+        "tags": [
+          "posture"
+        ],
+        "description": "What the Home dashboard and the Posture page render: score, risk counts, KPI counts, coverage, top 8 risks, OS distribution and status counts, outdated applications and the trend. A few kilobytes, cached with the posture snapshot; page devices with GET /posture/devices. Backed by core.Services.Posture (501 not_implemented when that service is not configured). Viewers and read-only API tokens may call it.",
+        "responses": {
+          "200": {
+            "description": "Posture summary",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PostureSummaryView"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "501": {
+            "$ref": "#/components/responses/NotImplemented"
+          }
+        }
+      }
+    },
+    "/posture/devices": {
+      "get": {
+        "operationId": "listPostureDevices",
+        "summary": "Page the merged posture devices",
+        "tags": [
+          "posture"
+        ],
+        "description": "FleetDeviceSummary rows in snapshot order (risk score descending, then hostname) matching every filter given. 400 bad_request for an unknown platform, risk or source. Backed by core.Services.Posture (501 not_implemented when that service is not configured). Viewers and read-only API tokens may call it.",
+        "responses": {
+          "200": {
+            "description": "One page of posture devices",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FleetDevicePage"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "501": {
+            "$ref": "#/components/responses/NotImplemented"
+          }
+        },
+        "parameters": [
+          {
+            "name": "q",
+            "in": "query",
+            "required": false,
+            "description": "Case-insensitive substring of hostname, serial number, user name or email, model, OS version, outdated app names or issue titles (max 200 bytes)",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "platform",
+            "in": "query",
+            "required": false,
+            "description": "macos or windows",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "risk",
+            "in": "query",
+            "required": false,
+            "description": "critical, high, medium, low or healthy",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "source",
+            "in": "query",
+            "required": false,
+            "description": "mdm, agent, intune, jamf, crowdstrike (seen by that source) or no-agent",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "issue",
+            "in": "query",
+            "required": false,
+            "description": "Issue key or id (PostureIssue.key / id)",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "app",
+            "in": "query",
+            "required": false,
+            "description": "Exact application name with installs behind target",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "app_platform",
+            "in": "query",
+            "required": false,
+            "description": "macos or windows: restricts app",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "description": "Row offset",
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "description": "Page size (default 50, max 500)",
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        ]
+      }
+    },
     "/posture/sync": {
       "post": {
         "operationId": "syncPosture",
@@ -8212,6 +8362,14 @@
       "PostureOverview": {
         "type": "object",
         "description": "core.PostureOverview: score, trend, sources, top risks, OS and app aggregates"
+      },
+      "PostureSummaryView": {
+        "type": "object",
+        "description": "core.PostureSummaryView: PostureOverview without devices. Adds os_status (platform -> os_status -> devices), unencrypted, noncompliant, os_unsupported, behind_installs, apps_behind (AppBehindRow: outdated apps among the first 200, no version breakdown) and app_names; top_risks holds the first 8."
+      },
+      "FleetDevicePage": {
+        "type": "object",
+        "description": "core.FleetDevicePage: {items: [FleetDeviceSummary], next_offset: int|null, count (matching), total (fleet), issue_title, generated_at}"
       },
       "FleetDevice": {
         "type": "object",

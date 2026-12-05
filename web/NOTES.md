@@ -93,11 +93,16 @@ that is not listed here.
 
 New calls in **app.js**:
 
-* `GET /posture` (dashboard tile + top risks, inventory "Seen by"; failures ignored)
+* `GET /posture/summary` (dashboard posture tile + top 5 risks; failures ignored)
+* `GET /posture` (inventory "Seen by"; failures ignored)
 
 **fleet.js**:
 
-* `GET /posture`
+* `GET /posture/summary` (Posture page: score, trend, KPIs, top 8 risks, coverage, OS
+  currency, outdated apps, app names; a few KB instead of the whole fleet)
+* `GET /posture/devices` (Posture page device table, 100 per page, filtered server-side:
+  `q`, `platform`, `risk`, `source`, `issue`, `app`, `app_platform`, `offset`, `limit`;
+  "Show more" loads `next_offset`; the issue chip uses `issue_title`)
 * `POST /posture/sync` body `{"full":false}`
 * `GET /posture/export.csv` (download)
 * `GET /posture/encryption` (Encryption page: `status`, `platform`, `source`, `q`, `offset`, `limit`)

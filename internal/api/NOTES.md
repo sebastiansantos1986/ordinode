@@ -146,6 +146,10 @@ Required by the changes above:
   queries) answer 400 with `error.position` (0-based). The API may only
   import core, so the position is read by reflection from any error in the
   chain that has an int field `Position` (`posture/query.Error`).
+* `GET posture/summary` is `Posture.Summary` (overview without devices);
+  `GET posture/devices` pages `Posture.Devices` with `parsePage` bounds
+  (default 50, max 500) and answers the list envelope plus `count`,
+  `total`, `issue_title`, `generated_at`; unknown filter values are 400.
 * `POST posture/sync`: audits `source.sync_requested`, runs
   `Sources.Sync{Full, Wait:true}` when Sources is configured (otherwise only
   recomputes), then `Posture.Snapshot(fresh)` and returns the overview.

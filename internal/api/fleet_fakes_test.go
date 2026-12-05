@@ -53,6 +53,21 @@ func (f *fakePosture) Overview(context.Context) (*core.PostureOverview, error) {
 	}
 	return &core.PostureOverview{}, nil
 }
+func (f *fakePosture) Summary(context.Context) (*core.PostureSummaryView, error) {
+	f.add("Summary")
+	if f.err != nil {
+		return nil, f.err
+	}
+	return &core.PostureSummaryView{TopRisks: []core.RiskType{{ID: "disk_unencrypted", Count: 3}}}, nil
+}
+func (f *fakePosture) Devices(_ context.Context, fl core.FleetDeviceFilter) (*core.FleetDevicePage, error) {
+	f.add("Devices(%s,%s,%s,%s,%s,%s,%s,%d,%d)", fl.Search, fl.Platform, fl.Risk, fl.Source, fl.Issue, fl.App, fl.AppPlatform, fl.Page.Limit, fl.Page.Offset)
+	if f.err != nil {
+		return nil, f.err
+	}
+	next := fl.Page.Offset + 1
+	return &core.FleetDevicePage{Items: []core.FleetDeviceSummary{{ID: "fd1"}}, NextOffset: &next, Count: 5, Total: 9}, nil
+}
 func (f *fakePosture) Device(_ context.Context, id string) (*core.FleetDevice, error) {
 	f.add("Device(%s)", id)
 	if f.err != nil {
