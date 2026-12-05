@@ -29,8 +29,9 @@ module contracts.
   per-operation status/results.
 - **Commands** (both platforms): device information, install/remove profile,
   erase, restart, unenroll; macOS also lock, security info, installed apps
-  and profile list; Windows raw OMA-DM operations. (Remote lock is not
-  supported for Windows in this version.)
+  and profile list; Windows raw OMA-DM operations. (Windows has no MDM
+  remote lock; Windows PCs are locked through the Ordinode Agent, see
+  [docs/remote-lock-windows.md](docs/remote-lock-windows.md).)
 - **Profiles**: macOS `.mobileconfig` upload (plain or signed); Windows CSP
   settings (LocURI / format / value). Assign to devices; updates are re-sent
   automatically.
@@ -331,8 +332,11 @@ a password, or disabling the user, signs that user out everywhere.
   pending commands are canceled and its certificates revoked. A device that
   never answers is finished after 72 hours. **Delete** removes the record
   immediately without contacting the device.
-- **Remote lock is not supported for Windows** in this version (the API
-  answers 400 and Ordinode Console disables it); use Erase for a lost PC. macOS lock
+- **Windows remote lock** goes through the Ordinode Agent, not MDM (the MDM
+  lock action answers 400 for Windows): the agent signs users out and blocks
+  sign-in until unlocked, with a one-time break-glass code; see
+  [docs/remote-lock-windows.md](docs/remote-lock-windows.md). It is not data
+  protection (BitLocker is). PCs without the agent: use Erase. macOS lock
   requires a 6-digit PIN; erasing a Mac asks you to type the device name.
 - **Limits**: request bodies ≤ 32 MiB; profile payloads (decoded
   `.mobileconfig` or Windows settings) ≤ 1 MiB (413 `request_too_large`).
@@ -503,7 +507,8 @@ curl -H "Authorization: Bearer $MDM_ADMIN_TOKEN" -H 'Content-Type: application/j
 - **Single replica only**: Windows OMA-DM session state (and macOS NotNow
   bookkeeping) is kept in process memory. This version must run as exactly
   one instance.
-- Remote lock is macOS only (not supported for Windows).
+- Remote lock: macOS through MDM; Windows only through the Ordinode Agent
+  (docs/remote-lock-windows.md), one computer at a time (no bulk lock yet).
 - No Apple Automated Device Enrollment (ADE/DEP), Declarative Device
   Management, user channel or bootstrap tokens; no Windows Autopilot, Entra
   ID (federated) enrollment, WNS push or MSI app deployment yet. Windows
