@@ -20,6 +20,7 @@ Describe 'Ordinode remote lock' {
     $ErrorActionPreference = 'Stop'
     # The real function, for the tests of its own logic (it is mocked everywhere else).
     $global:RealRemoveUnlockAccount = ${function:Remove-UnlockAccount}
+    $global:RealSaveAgentSettings = ${function:Save-AgentSettings}
     $global:LockTest = @{}
     $global:LockCode = 'ABCD-EFGH-JK23-4567'
     $global:OriginalNotice = [pscustomobject]@{
@@ -478,6 +479,73 @@ Describe 'Ordinode remote lock' {
       } finally {
         [void]$ps.EndInvoke($h); $ps.Dispose()
       }
+    }
+  }
+
+  Context 'certificate renewal (one at a time, never keeping a revoked certificate)' {
+    BeforeEach {
+      $global:LockTest.renews = 0
+      $global:LockTest.saved = @()
+      $script:Settings = [pscustomobject]@{ cert_thumbprint = 'OLD'; agent_id = 'a1'; server_url = 'https://x' }
+      Mock Read-AgentSettings { [pscustomobject]@{ cert_thumbprint = $global:LockTest.diskThumb; agent_id = 'a1' } }
+      Mock New-AgentCsr { @{ Csr = 'csr'; Enrollment = $null } }
+      Mock Invoke-Ordinode { $global:LockTest.renews++; [pscustomobject]@{ certificate = 'NEWCERT' } }
+      Mock Install-AgentCertificate { 'NEW' }
+      Mock Save-AgentSettings { $global:LockTest.saved += $Settings.cert_thumbprint }
+      Mock Remove-AgentCertificate { $global:LockTest.events += "remove-cert:$Thumbprint" }
+      Mock Remove-AgentPendingRequests { }
+      $global:LockTest.diskThumb = 'OLD'
+    }
+
+    It 'renews, saves the new thumbprint, then removes the old certificate' {
+      Update-OrdinodeCertificate ([pscustomobject]@{ Thumbprint = 'OLD' })
+      $global:LockTest.renews | Should -Be 1
+      $global:LockTest.saved | Should -Be @('NEW')
+      $global:LockTest.events | Should -Contain 'remove-cert:OLD'
+    }
+
+    It 'stops when another process already renewed (settings on disk changed)' {
+      $global:LockTest.diskThumb = 'OTHER'
+      Update-OrdinodeCertificate ([pscustomobject]@{ Thumbprint = 'OLD' })
+      $global:LockTest.renews | Should -Be 0
+      $script:Settings.cert_thumbprint | Should -Be 'OTHER'
+    }
+
+    It 'skips while another process holds Global\OrdinodeRenew' {
+      $RenewMutexTimeout = [TimeSpan]::FromMilliseconds(300)
+      $held = New-Object Threading.ManualResetEventSlim($false)
+      $ps = [powershell]::Create()
+      [void]$ps.AddScript('param($n, $e) $m = New-Object Threading.Mutex($false, $n); [void]$m.WaitOne(); $e.Set(); Start-Sleep -Seconds 3; $m.ReleaseMutex()').AddArgument($RenewMutexName).AddArgument($held)
+      $h = $ps.BeginInvoke()
+      $held.Wait([TimeSpan]::FromSeconds(20)) | Should -Be $true
+      try {
+        Update-OrdinodeCertificate ([pscustomobject]@{ Thumbprint = 'OLD' })
+        $global:LockTest.renews | Should -Be 0
+        ($global:LockTest.log -join "`n") | Should -Match 'Renew: another Ordinode process kept the mutex'
+      } finally { [void]$ps.EndInvoke($h); $ps.Dispose() }
+    }
+
+    It 'heals an interrupted renewal: a newer certificate of the same agent wins' {
+      $t0 = [DateTime]::new(2026, 1, 1)
+      Mock Get-AgentCertificatesInStore { @(
+        [pscustomobject]@{ Thumbprint = 'OLD'; Subject = 'CN=ordinode-agent:a1'; Issuer = 'CN=Ordinode CA'; NotBefore = $t0 },
+        [pscustomobject]@{ Thumbprint = 'NEW'; Subject = 'CN=ordinode-agent:a1'; Issuer = 'CN=Ordinode CA'; NotBefore = $t0.AddDays(60) },
+        [pscustomobject]@{ Thumbprint = 'EVIL'; Subject = 'CN=ordinode-agent:a1'; Issuer = 'CN=Someone Else'; NotBefore = $t0.AddDays(90) },
+        [pscustomobject]@{ Thumbprint = 'OTHERAGENT'; Subject = 'CN=ordinode-agent:a2'; Issuer = 'CN=Ordinode CA'; NotBefore = $t0.AddDays(99) }) }
+      (Get-AgentCertificate).Thumbprint | Should -Be 'NEW'
+      $global:LockTest.saved | Should -Be @('NEW')
+    }
+
+    It 'writes agent.json atomically (temporary file, then replace)' {
+      $dir = Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString())
+      [void](New-Item -ItemType Directory -Path $dir)
+      try {
+        $SettingsPath = Join-Path $dir 'agent.json'
+        Set-Content -LiteralPath $SettingsPath -Value '{"cert_thumbprint":"OLD"}'
+        & $global:RealSaveAgentSettings ([pscustomobject]@{ cert_thumbprint = 'NEW' })
+        (Get-Content -LiteralPath $SettingsPath -Raw | ConvertFrom-Json).cert_thumbprint | Should -Be 'NEW'
+        Test-Path -LiteralPath "$SettingsPath.tmp" | Should -Be $false
+      } finally { Remove-Item -Recurse -Force $dir }
     }
   }
 }

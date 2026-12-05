@@ -109,8 +109,13 @@ function Read-AgentSettings {
   return Get-Content $SettingsPath -Raw | ConvertFrom-Json
 }
 
+# Written to a temporary file and then moved over agent.json, so a crash never leaves a half-written
+# file (a reader sees the old or the new settings, never a mix).
 function Save-AgentSettings($Settings) {
-  $Settings | ConvertTo-Json -Depth 4 | Set-Content -Path $SettingsPath -Encoding UTF8
+  $tmp = "$SettingsPath.tmp"
+  if (Test-ReparsePoint $tmp) { Remove-ReparsePoint $tmp }
+  $Settings | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $tmp -Encoding UTF8
+  Move-Item -LiteralPath $tmp -Destination $SettingsPath -Force
 }
 
 function Protect-AgentSecret([string]$Text) {
@@ -197,10 +202,33 @@ function Remove-AgentCertificate([string]$Thumbprint) {
   Get-ChildItem Cert:\LocalMachine\My | Where-Object { $_.Thumbprint -eq $Thumbprint } | Remove-Item -DeleteKey -ErrorAction SilentlyContinue
 }
 
+# The agent's certificates (with a private key) in the machine store.
+function Get-AgentCertificatesInStore {
+  return @(Get-ChildItem Cert:\LocalMachine\My | Where-Object { $_.HasPrivateKey -and $_.Subject -like 'CN=ordinode-agent:*' })
+}
+
+# The agent certificate named in the settings. Self-heal after a renewal that was interrupted between
+# installing the new certificate and saving the settings (the settings would still name the old,
+# revoked certificate): a newer certificate for the same agent, from the same issuer, wins and the
+# settings are updated.
 function Get-AgentCertificate {
   $thumb = $script:Settings.cert_thumbprint
   if (-not $thumb) { return $null }
-  return Get-ChildItem Cert:\LocalMachine\My | Where-Object { $_.Thumbprint -eq $thumb -and $_.HasPrivateKey } | Select-Object -First 1
+  $all = Get-AgentCertificatesInStore
+  $current = $all | Where-Object { $_.Thumbprint -eq $thumb } | Select-Object -First 1
+  if ($script:Settings.agent_id) {
+    $subject = 'CN=' + 'ordinode-agent:' + $script:Settings.agent_id
+    $newer = $all | Where-Object { $_.Subject -eq $subject -and $_.Thumbprint -ne $thumb -and
+        (-not $current -or ($_.Issuer -eq $current.Issuer -and $_.NotBefore -gt $current.NotBefore)) } |
+      Sort-Object NotBefore -Descending | Select-Object -First 1
+    if ($newer) {
+      Write-AgentLog ("Using the newer agent certificate {0} (an earlier renewal was interrupted)" -f $newer.Thumbprint)
+      $script:Settings.cert_thumbprint = $newer.Thumbprint
+      Save-AgentSettings $script:Settings
+      return $newer
+    }
+  }
+  return $current
 }
 
 # Optional CA pin for a server certificate issued by Ordinode's own CA (MDM_TLS_AUTO), without adding
@@ -503,19 +531,32 @@ function Register-OrdinodeAgent($Snapshot, $Secrets) {
   Write-AgentLog "Enrolled as agent $($response.agent.id) on device $($response.device_id)"
 }
 
+# One renewal at a time on this computer (hourly task, 2-minute task): the Global\OrdinodeRenew mutex.
+# Inside it the settings are read again: if another process renewed meanwhile, this one stops (its
+# certificate is the replaced one). Without the mutex after the timeout it skips (next check retries).
+# Order: new certificate installed, settings saved (atomically), old certificate removed; an
+# interruption in between is healed by Get-AgentCertificate.
 function Update-OrdinodeCertificate($Certificate) {
-  $identity = New-AgentCsr
-  try {
-    $response = Invoke-Ordinode 'Post' '/renew' @{ csr = $identity.Csr } $Certificate
-  } catch {
-    Remove-AgentPendingRequests
-    throw
+  Use-NamedMutex $RenewMutexName $RenewMutexTimeout 'Renew' {
+    $fresh = Read-AgentSettings
+    if ($Certificate -and $fresh.cert_thumbprint -and $fresh.cert_thumbprint -ne $Certificate.Thumbprint) {
+      Write-AgentLog 'Renew: another Ordinode process already renewed the certificate'
+      $script:Settings.cert_thumbprint = $fresh.cert_thumbprint
+      return
+    }
+    $identity = New-AgentCsr
+    try {
+      $response = Invoke-Ordinode 'Post' '/renew' @{ csr = $identity.Csr } $Certificate
+    } catch {
+      Remove-AgentPendingRequests
+      throw
+    }
+    $old = $script:Settings.cert_thumbprint
+    $script:Settings.cert_thumbprint = Install-AgentCertificate $response.certificate $identity
+    Save-AgentSettings $script:Settings
+    if ($old -and $old -ne $script:Settings.cert_thumbprint) { Remove-AgentCertificate $old }
+    Write-AgentLog 'Renewed the agent certificate'
   }
-  $old = $script:Settings.cert_thumbprint
-  $script:Settings.cert_thumbprint = Install-AgentCertificate $response.certificate $identity
-  Save-AgentSettings $script:Settings
-  if ($old -and $old -ne $script:Settings.cert_thumbprint) { Remove-AgentCertificate $old }
-  Write-AgentLog 'Renewed the agent certificate'
 }
 
 # An expired (or nearly expired) certificate is renewed before anything else: the server accepts an
@@ -645,6 +686,8 @@ $NativeApiDllPath = Join-Path $AgentProgramDirectory ("OrdinodeNative-{0}.dll" -
 # squat the name.
 $LockMutexName = 'Global\OrdinodeRemoteLock'
 $LockMutexTimeout = [TimeSpan]::FromMinutes(2)
+$RenewMutexName = 'Global\OrdinodeRenew'
+$RenewMutexTimeout = [TimeSpan]::FromMinutes(2)
 # SIDs of break-glass accounts that could not be deleted yet (retried at every check).
 $AgentRegistryPath = 'HKLM:\SOFTWARE\Ordinode'
 # DEFAULT (pending Sebastian's decision, docs/remote-lock-windows.md): sessions of these RIDs of THIS
@@ -697,19 +740,25 @@ function Test-OrdinodeLocked($State) { return [bool]($State -and $State.Status -
 # Without the mutex after 2 minutes the step is skipped (the next check retries), except with -Force
 # (sign-in enforcement: signing out a locked session beats waiting).
 function Use-LockMutex([scriptblock]$Script, [switch]$Force) {
+  Use-NamedMutex $LockMutexName $LockMutexTimeout 'Lock' $Script -Force:$Force
+}
+
+# Runs $Script holding the machine-wide named mutex $Name. Without it after $Timeout the step is
+# skipped (logged, the next check retries) unless -Force.
+function Use-NamedMutex([string]$Name, [TimeSpan]$Timeout, [string]$What, [scriptblock]$Script, [switch]$Force) {
   $mutex = $null
   $owned = $false
   try {
-    $mutex = New-Object Threading.Mutex($false, $LockMutexName)
-    try { $owned = $mutex.WaitOne($LockMutexTimeout) }
+    $mutex = New-Object Threading.Mutex($false, $Name)
+    try { $owned = $mutex.WaitOne($Timeout) }
     catch [Threading.AbandonedMutexException] { $owned = $true }   # the previous owner died: state is re-read anyway
-  } catch { Write-AgentLog ("Lock: mutex unavailable: " + $_.Exception.Message) }
+  } catch { Write-AgentLog ("{0}: mutex unavailable: {1}" -f $What, $_.Exception.Message) }
   if (-not $owned -and -not $Force) {
-    Write-AgentLog 'Lock: another Ordinode process kept the lock mutex for 2 minutes; skipped until the next check'
+    Write-AgentLog ("{0}: another Ordinode process kept the mutex; skipped until the next check" -f $What)
     if ($mutex) { $mutex.Dispose() }
     return
   }
-  if (-not $owned) { Write-AgentLog 'Lock: running without the lock mutex (sign-in enforcement)' }
+  if (-not $owned) { Write-AgentLog ("{0}: running without the mutex" -f $What) }
   try { & $Script }
   finally {
     if ($owned) { try { $mutex.ReleaseMutex() } catch { } }
@@ -1271,7 +1320,7 @@ function Invoke-OrdinodeLockCheck($Certificate) {
     # A 401 never releases the lock. A superseded certificate (a renewal whose response was lost) is
     # renewed again with this certificate, which the server allows while the new one is unused.
     if ($code -eq 401 -and $reason -eq 'cert_superseded' -and $Certificate) {
-      try { Update-OrdinodeCertificate $Certificate; Write-AgentLog 'Lock: certificate renewed after a lost renewal response' }
+      try { Update-OrdinodeCertificate $Certificate }
       catch { Write-AgentLog ("Lock: renewing the superseded certificate failed: " + $_.Exception.Message) }
     }
     Use-LockMutex {
