@@ -19,6 +19,7 @@ they are easy to change):
 | Desktop window at sign-in | a few seconds (no Explorer kill) | `Invoke-LockEnforcement` |
 | Unlock codes on the server | AES-256-GCM when `MDM_SECRETS_KEYS` is set; **without a key: still allowed, stored in clear text, startup warning + console warning** | `MDM_SECRETS_REQUIRED=true` refuses locks without a key instead |
 | BitLocker step on lock | none | — |
+| Lost PC whose agent is refused (401) on every check | releases the lock itself after 30 days (≥ 20 checks) | `$LockRelease401Days` / `$LockRelease401MinCount` in `OrdinodeAgent.ps1` (0 = never) |
 
 ## What a lock does
 
@@ -111,20 +112,33 @@ Design:
   from the sign-in user list (`Winlogon\SpecialAccounts\UserList`), password never expires and cannot be
   changed, and recognised by its **SID** (a domain account with the same name does nothing). It may only
   sign in at the console: network, Remote Desktop, batch and service logons are denied for it in the LSA
-  policy (best effort; the entries are removed with the account, so no orphaned SID stays in policy).
+  policy (best effort). The deny entries are removed only once the account is deleted, so no orphaned SID
+  stays in policy and a leftover account keeps them.
 - If the account cannot be deleted at unlock, it is **disabled** at once and its SID is kept in
-  `HKLM\SOFTWARE\Ordinode\PendingAccountCleanup`; every agent check retries the delete.
+  `HKLM\SOFTWARE\Ordinode\PendingAccountCleanup`; every agent check retries the delete. Uninstall keeps
+  that value (and warns) when it cannot delete the account either.
 - **One agent per code.** The server records the agent the code was delivered to. If another agent of
-  the same computer record asks (reinstall, a new enrollment bound to the device), it gets a **new** code
-  (audited `remote_lock.code_rotated`); the old one is never sent again.
+  the same computer record asks (reinstall, a device-bound enrollment), it gets a **new** code (audited
+  `remote_lock.code_rotated`); the old one is never sent again. Device-bound enrollment stays allowed
+  while locked (it is how a PC is reinstalled) and revokes the previous agent; that previous agent's
+  computer may still be locked with the old code (it keeps enforcing offline, then gets 401). So the old
+  code is **not hidden**: Show unlock code lists the current code and, labelled "earlier unlock codes"
+  with the replaced agent and time, up to 3 previous codes of the same lock. (Alternative considered:
+  hold the rotation back until the new agent reports "locked". Rejected: more state, and it still hides
+  the code the old PC has once the new agent reports.)
 - **On the server** the code is kept in the lock's settings document (`agent.remote_lock.<device id>`)
   so admins can read it out, **sealed with AES-256-GCM** when `MDM_SECRETS_KEYS` is set
-  (`core.SecretSealer`: key id + nonce + ciphertext; AAD = device id + lock id, so a sealed code cannot be
-  moved to another record). Keys: `MDM_SECRETS_KEYS="k2026:<base64 32 bytes>,k2025:<...>"` (or
+  (`core.SecretSealer`: key id + nonce + ciphertext; AAD = the lock id, so a sealed code cannot be copied
+  to another lock; it deliberately does not include the device id, because a lock moves with its agent
+  between device records, see below). Keys: `MDM_SECRETS_KEYS="k2026:<base64 32 bytes>,k2025:<...>"` (or
   `MDM_SECRETS_KEYS_FILE`); the first key seals, every listed key opens, and a code sealed with an older
   key (or stored in clear text before a key existed) is re-sealed with the current key the next time it
-  is read. Generate a key with `openssl rand -base64 32`. Removing a key that still seals a code makes that
-  code unreadable (409) — unlock those PCs first. **Without a key** codes are stored in clear text: the
+  is read, and in a one-time pass at server start (`SealStoredCodes`, logged). Generate a key with
+  `openssl rand -base64 32`. **Rotation: put the new key first and keep the old key listed until the
+  start-up pass has run with the new key and every lock that used the old key has ended** (a forgotten
+  lock's tombstone counts as such a lock). A code sealed with a removed key cannot be read: reveal says
+  so (409), and the lock is still delivered to the agent, just without break-glass (audited
+  `remote_lock.code_unreadable`, once). **Without a key** codes are stored in clear text: the
   server logs a warning at start and the console's Remote lock card says so; `MDM_SECRETS_REQUIRED=true`
   refuses new locks instead. The code is never in the `GET .../remote-lock` response, list views or the
   audit log, and it is **cleared** when the lock ends (unlocked, break-glass used, failed lock, cancelled
@@ -177,9 +191,29 @@ link) answer **409** "unlock it first". Otherwise the PC would stay locked forev
 401 and keep enforcing, and the console could no longer unlock it or show the code. The console disables
 Delete computer record and explains why. Deleting a device clears its lock record (and code).
 
-For a PC that will never come back (stolen, lost): **Unlock**, then **Forget lock** (reason required,
-audited `remote_lock.forgotten`). The record and code are dropped and the device / agent can be deleted.
-If that PC ever checks in again, the server tells it to unlock (untracked lock → unlock).
+Approving a pending agent link onto a locked computer is refused as well (409): it would revoke that
+computer's agent.
+
+**Moving agents between device records** (link approval, admin link, and the automatic merge of an
+agent-only record into its MDM record when the PC enrolls in MDM) **moves the lock record with the
+agent** (`core.MoveRemoteLock`, audited `remote_lock.moved`), so the PC stays locked and manageable
+under its new record. The merge is never blocked by a lock; a link onto a record that has an engaged
+lock of its own is refused (409). The agent-only records these paths delete go through the same guard.
+Core and the agent service serialize every lock-record change with one mutex (`core.LockRemoteLocks`),
+so a lock cannot start between a delete's check and the delete.
+
+For a PC that will never come back (stolen, lost): **Unlock**, then **Forget lock** (reason and the
+typed computer name required, audited `remote_lock.forgotten`). Ordinode stops waiting, so the device
+record and agent can be deleted. The lock record becomes a **tombstone** that keeps the (sealed) unlock
+code(s): they are shown right away in the Forget dialog (audited as revealed) and stay available
+through `POST .../remote-lock/unlock-code` for that device ID even after the record is deleted.
+
+What the PC does if it comes back: while its agent is still accepted (record not deleted, agent not
+revoked) it is told to unlock (logged and audited `remote_lock.untracked_unlock`). After the record or
+agent is gone its agent gets **401** and the PC **stays locked** — the user needs the kept code. As a
+last resort the agent releases the lock itself after **30 days of nothing but 401** (at least 20 checks;
+any other answer resets the count; default, `$LockRelease401Days`). A 401 cannot simply be forged: the
+server's TLS certificate is validated by Windows, or pinned with `-ServerCACertificate`.
 
 The agent protocol is desired state: the agent sends the lock it applies, the server answers what it
 should apply. A lost response, a reinstall or a week offline converge on the next check. If the PC
@@ -223,8 +257,9 @@ Shield must review the feature before one click can lock many PCs.
   loaded; harmless, delete it manually.
 - **One process at a time:** the hourly run, the 2-minute check, the sign-in task and the installer take
   the named mutex `Global\OrdinodeRemoteLock` before applying, undoing or enforcing a lock and read the
-  state inside it. A process that cannot get it within 2 minutes proceeds anyway (enforcing beats
-  waiting). Standard users cannot create `Global\` objects, so they cannot squat the name.
+  state inside it. A process that cannot get it within 2 minutes skips that step until its next check,
+  except the sign-in enforcement, the installer and the uninstaller, which proceed (signing out a locked
+  session and restoring sign-in beat waiting). Standard users cannot create `Global\` objects, so they cannot squat the name.
 - Entra-joined PCs: "Other user" must be available on the sign-in screen to type `.\OrdinodeUnlock`
   (it is by default). Policies that block local accounts from signing in locally disable break-glass.
 - macOS: not covered (use MDM lock). Windows Home: works (no Group Policy), but untested.
@@ -253,6 +288,11 @@ Then unlock in the console so it stops asking the agent to lock.
 | M2 code could reach module logging (4103) via ConvertTo-SecureString | SecureString built with AppendChar right after the response; code removed from the response object |
 | M3 code delivered to any agent of the device | code bound to the first agent; another agent gets a new code (`remote_lock.code_rotated`) |
 | M4 code kept after the lock ended | cleared on unlocked / used / failed lock / cancelled before delivery |
+| Re-review H1(a) | link approval onto a locked PC → 409; device-bound enrollment allowed, earlier codes stay revealable (labelled) |
+| Re-review H1(b) | lock record moves with the agent (link approval, admin link, MDM merge), audited `remote_lock.moved`; deletions on those paths guarded; one mutex for lock records in core and agentapi |
+| Re-review M-a | Forget needs the typed name, shows the codes, keeps a sealed tombstone (revealable after delete); honest texts; agent releases after 30 days of 401 |
+| Re-review M-b | unreadable code: lock delivered without break-glass, audited once |
+| Re-review LOW | rights removed only after delete; uninstall keeps PendingAccountCleanup on failure; mutex timeout skips (except sign-in/install/uninstall); start-up sealing pass; key rotation guidance; VM steps 21–23 |
 | LOW | 500-character limits (400), bidi stripped, agent < 2.3.0 → 409, break-glass account denied network/RDP/batch/service logon, undeletable account disabled + retried, 3 s instead of 5 s and precompiled helpers, VM checklist steps 15–20 |
 
 ## Testing
@@ -334,6 +374,17 @@ Take a snapshot first.
     time, repeatedly; then unlock from the console while signing in: after the unlock the legal notice
     is the original one and the task is gone (no re-applied notice), and only one OrdinodeUnlock account
     ever exists.
+21. LSA calls: while locked, `secedit /export /cfg c:\t.inf` lists the OrdinodeUnlock SID under
+    SeDenyNetworkLogonRight, SeDenyRemoteInteractiveLogonRight, SeDenyBatchLogonRight and
+    SeDenyServiceLogonRight; agent.log has no "denying network/RDP sign-in failed" line. After unlock the
+    SID is gone from every right.
+22. Precompiled helpers: `C:\Program Files\Ordinode\OrdinodeNative-2.3.0.dll` exists after install,
+    agent.log has no "precompiled DLL not loaded, compiling" line at sign-in, and re-running the
+    installer while a sign-in task runs succeeds (the DLL is loaded from bytes, not locked).
+23. The 3 s pause: the message box appears and the session ends about 3 s later (compare with step 16).
+    Also: Forget a locked VM's lock in the console, delete its record, and check the VM stays locked
+    (the kept code unlocks it); with `$LockRelease401Days` temporarily set to 0.001 in the installed
+    script, check it releases itself after the next 401 checks.
 
 ## Questions for Sebastian
 
