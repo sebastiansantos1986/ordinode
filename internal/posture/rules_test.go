@@ -305,6 +305,52 @@ func TestSanitizeDashboard(t *testing.T) {
 	}
 }
 
+// Issue #25: widgets keep the order they are saved in, sizes are small /
+// medium / wide (or the legacy "normal"), anything else is "normal", and a
+// repeated widget ID gets a new one.
+func TestSanitizeDashboardLayout(t *testing.T) {
+	q := []core.WidgetSeries{{Label: "x", Query: "e/ Device"}}
+	in := core.Dashboard{Name: "Layout", Widgets: []core.Widget{
+		{ID: "w_third", Title: "C", Size: "small", Series: q},
+		{ID: "w_first", Title: "A", Size: " Medium ", Series: q},
+		{ID: "w_second", Title: "B", Size: "wide", Series: q},
+		{ID: "w_legacy", Title: "D", Series: q},
+		{ID: "w_old", Title: "E", Size: "normal", Series: q},
+		{ID: "w_bad", Title: "F", Size: "huge", Series: q},
+		{ID: "w_first", Title: "G", Size: "small", Series: q},
+	}}
+	d, err := SanitizeDashboard(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []struct{ id, title, size string }{
+		{"w_third", "C", "small"}, {"w_first", "A", "medium"}, {"w_second", "B", "wide"},
+		{"w_legacy", "D", "normal"}, {"w_old", "E", "normal"}, {"w_bad", "F", "normal"}, {"", "G", "small"},
+	}
+	if len(d.Widgets) != len(want) {
+		t.Fatalf("widgets = %+v", d.Widgets)
+	}
+	for i, w := range want {
+		got := d.Widgets[i]
+		if got.Title != w.title || got.Size != w.size || (w.id != "" && got.ID != w.id) {
+			t.Errorf("widget %d = %+v, want %+v", i, got, w)
+		}
+	}
+	if d.Widgets[6].ID == "w_first" || !strings.HasPrefix(d.Widgets[6].ID, "w_") {
+		t.Errorf("repeated ID kept: %q", d.Widgets[6].ID)
+	}
+	// Saving the result again changes nothing (the layout round-trips).
+	again, err := SanitizeDashboard(d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range d.Widgets {
+		if again.Widgets[i].ID != d.Widgets[i].ID || again.Widgets[i].Size != d.Widgets[i].Size {
+			t.Errorf("round trip %d: %+v != %+v", i, again.Widgets[i], d.Widgets[i])
+		}
+	}
+}
+
 func TestDefaultDashboardsAndWidgets(t *testing.T) {
 	rules := DefaultSoftwareRules()
 	if len(rules) != 5 || rules[0].DetectSource != "crowdstrike" || rules[0].Severity != "critical" || rules[3].Mode != "prohibited" || rules[3].Severity != "medium" {

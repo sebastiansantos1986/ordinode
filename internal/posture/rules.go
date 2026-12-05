@@ -599,8 +599,10 @@ func oneOf(v string, list []string, def string) string {
 }
 
 // SanitizeDashboard validates a dashboard (name <= 80, <= 40 widgets,
-// <= 8 series each, known types/tones, IDs "dash_"/"w_" generated); widgets
-// without a valid series are dropped. Series queries are NOT parsed here.
+// <= 8 series each, known types/tones/sizes, IDs "dash_"/"w_" generated, a
+// repeated widget ID replaced so the order is unambiguous); widgets without
+// a valid series are dropped. Series queries are NOT parsed here. The order
+// of the widgets is the order given (the dashboard layout).
 func SanitizeDashboard(in core.Dashboard) (core.Dashboard, error) {
 	name := clip(in.Name, 80)
 	if name == "" {
@@ -611,6 +613,7 @@ func SanitizeDashboard(in core.Dashboard) (core.Dashboard, error) {
 		out.ID = "dash_" + randomHex(10)
 	}
 	widgets := in.Widgets
+	seen := map[string]bool{}
 	if len(widgets) > 40 {
 		widgets = widgets[:40]
 	}
@@ -631,10 +634,11 @@ func SanitizeDashboard(in core.Dashboard) (core.Dashboard, error) {
 		if len(series) == 0 {
 			continue
 		}
-		nw := core.Widget{ID: w.ID, Type: typ, Size: "normal", Title: clip(w.Title, 80)}
-		if !reWidgetID.MatchString(nw.ID) {
+		nw := core.Widget{ID: w.ID, Type: typ, Size: oneOf(strings.ToLower(strings.TrimSpace(w.Size)), core.WidgetSizes, "normal"), Title: clip(w.Title, 80)}
+		if !reWidgetID.MatchString(nw.ID) || seen[nw.ID] {
 			nw.ID = "w_" + randomHex(10)
 		}
+		seen[nw.ID] = true
 		if nw.Title == "" {
 			nw.Title = series[0].Label
 		}
@@ -646,9 +650,6 @@ func SanitizeDashboard(in core.Dashboard) (core.Dashboard, error) {
 			if nw.GroupBy == "" {
 				nw.GroupBy = "Platform"
 			}
-		}
-		if w.Size == "wide" {
-			nw.Size = "wide"
 		}
 		for i := range series {
 			if series[i].Label == "" {
