@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sebastiansantos1986/ordinode/docs"
 	"github.com/sebastiansantos1986/ordinode/internal/core"
 )
 
@@ -103,7 +104,7 @@ func TestHandler(t *testing.T) {
 
 // scripts are the console's JavaScript files, in load order (plain script
 // tags, no build step).
-var scripts = []string{"app.js", "criteria.js", "fleet.js", "patching.js", "agents.js", "popups.js"}
+var scripts = []string{"app.js", "criteria.js", "fleet.js", "patching.js", "agents.js", "popups.js", "help.js"}
 
 // Every script is loaded by index.html, deferred, after app.js (the feature
 // scripts register on window.Ordinode, which app.js defines).
@@ -135,7 +136,7 @@ func TestSidebarRoutes(t *testing.T) {
 	}
 	sidebar := []string{"#/dashboard", "#/fix-first", "#/posture/dashboards", "#/devices", "#/apps", "#/groups", "#/posture",
 		"#/posture/vulnerabilities", "#/encryption", "#/compliance", "#/patch-tuesday", "#/update-plans",
-		"#/popups", "#/reports/evidence", "#/settings/sources"}
+		"#/popups", "#/reports/evidence", "#/settings/sources", "#/help"}
 	tabs := []string{"#/posture/explore", "#/posture/rules", "#/findings", "#/catalog",
 		"#/remediations", "#/notifications", "#/audit", "#/agents", "#/settings/agent", "#/enrollment",
 		"#/settings/users", "#/settings"}
@@ -147,8 +148,12 @@ func TestSidebarRoutes(t *testing.T) {
 		}
 		visible++
 	}
-	if visible > 15 {
-		t.Errorf("sidebar has %d always-visible entries; keep it short", visible)
+	// At most 15 feature entries, plus Help at the bottom (the 16th).
+	if visible > 16 {
+		t.Errorf("sidebar has %d always-visible entries; keep it short (15 + Help)", visible)
+	}
+	if i, j := strings.Index(string(index), `href="#/help"`), strings.Index(string(index), `href="#/settings/sources" data-section`); i < j {
+		t.Error("Help must be the last sidebar entry, after Settings")
 	}
 	for _, href := range tabs {
 		if !strings.Contains(js.String(), `'`+href+`'`) {
@@ -196,6 +201,100 @@ func TestSimulationLabelled(t *testing.T) {
 	for _, want := range []string{"Simulation only", "pill('Simulation'"} {
 		if !strings.Contains(string(b), want) {
 			t.Errorf("patching.js lacks %q", want)
+		}
+	}
+}
+
+// The knowledge base (docs/kb) is served read-only under /ui/kb/: articles
+// and screenshots only, no directory listings, nothing else.
+func TestKnowledgeBaseServed(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.Handle(core.PathUIPrefix, Handler())
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+	cases := []struct {
+		path, ctype string
+		status      int
+	}{
+		{"/ui/kb/README.md", "text/markdown", http.StatusOK},
+		{"/ui/kb/send-user-popups.md", "text/markdown", http.StatusOK},
+		{"/ui/kb/images/send-user-popups/02-user-popups-page.png", "image/png", http.StatusOK},
+		{"/ui/kb/", "", http.StatusNotFound},
+		{"/ui/kb/images/", "", http.StatusNotFound},
+		{"/ui/kb/missing.md", "", http.StatusNotFound},
+		{"/ui/kb/kb.go", "", http.StatusNotFound},
+		{"/ui/kb/%2e%2e/kb.go", "", http.StatusNotFound},
+	}
+	for _, c := range cases {
+		res, err := http.Get(srv.URL + c.path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		res.Body.Close()
+		if res.StatusCode != c.status {
+			t.Errorf("%s: status %d, want %d", c.path, res.StatusCode, c.status)
+		}
+		if c.ctype != "" && !strings.Contains(res.Header.Get("Content-Type"), c.ctype) {
+			t.Errorf("%s: content-type %q", c.path, res.Header.Get("Content-Type"))
+		}
+	}
+	req, _ := http.NewRequest(http.MethodPost, srv.URL+"/ui/kb/README.md", nil)
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+	if res.StatusCode != http.StatusMethodNotAllowed {
+		t.Errorf("POST: status %d", res.StatusCode)
+	}
+}
+
+// Every article in the index exists, has the standard sections and at
+// least one screenshot, and every screenshot it shows exists and is served.
+func TestKnowledgeBaseArticles(t *testing.T) {
+	kb := docs.KB()
+	index, err := fs.ReadFile(kb, "README.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	links := regexp.MustCompile(`\]\(([a-z0-9-]+)\.md\)`).FindAllStringSubmatch(string(index), -1)
+	if len(links) < 7 {
+		t.Fatalf("README.md links %d articles, want at least 7", len(links))
+	}
+	img := regexp.MustCompile(`(?m)^!\[[^\]]*\]\(([^)]+)\)$`)
+	for _, l := range links {
+		name := l[1] + ".md"
+		b, err := fs.ReadFile(kb, name)
+		if err != nil {
+			t.Errorf("README.md links %s: %v", name, err)
+			continue
+		}
+		s := string(b)
+		for _, want := range []string{"# ", "**What you'll get:**", "## Before you start", "## Related articles"} {
+			if !strings.Contains(s, want) {
+				t.Errorf("%s lacks %q", name, want)
+			}
+		}
+		if strings.Contains(s, "e/ ") || strings.Contains(s, "f/ ") {
+			t.Errorf("%s shows query syntax", name)
+		}
+		shots := img.FindAllStringSubmatch(s, -1)
+		if len(shots) == 0 {
+			t.Errorf("%s has no screenshot", name)
+		}
+		for _, m := range shots {
+			if !kbName.MatchString(m[1]) {
+				t.Errorf("%s: image path %q is not served (images/<article>/<name>.png)", name, m[1])
+				continue
+			}
+			if _, err := fs.Stat(kb, m[1]); err != nil {
+				t.Errorf("%s: %v", name, err)
+			}
+		}
+		for _, m := range regexp.MustCompile(`\]\(([a-z0-9-]+)\.md\)`).FindAllStringSubmatch(s, -1) {
+			if _, err := fs.Stat(kb, m[1]+".md"); err != nil {
+				t.Errorf("%s links to a missing article %s.md", name, m[1])
+			}
 		}
 	}
 }

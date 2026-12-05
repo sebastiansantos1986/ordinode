@@ -672,6 +672,10 @@
         h('p', { class: 'card-note', text: 'Icons are sent to agents by fingerprint and checked before they are shown. Use logos you are allowed to use.' }))));
   }
 
+  // The popup Markdown renderer, reused by Help (help.js) for the inline
+  // parts of knowledge-base articles. DOM nodes only, never HTML.
+  window.OrdinodeMarkdown = Object.freeze({ inline: mdInline, render: markdown });
+
   O.route(/^\/groups$/, viewGroups, 'groups', 'Groups');
   O.route(/^\/groups\/([^/]+)$/, viewGroup, 'groups', 'Group');
   O.route(/^\/popups$/, viewPopups, 'popups', 'User popups');
