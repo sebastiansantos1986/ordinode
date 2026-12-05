@@ -226,9 +226,18 @@ a certificate this CA really issued to an agent says `agent_revoked`, `agent_unk
 **Lost renewal response.** Renew replaces the agent certificate and revokes the old one. If the agent
 never gets the response it still holds only the old certificate. The server then lets that **previous**
 certificate renew again as long as its successor was never used (marked used at its first
-authenticated request), at most 3 times (audited `agent.renewed` with `via_previous_certificate`). This
-applies to every agent, locked or not; a locked agent that sees `cert_superseded` on the lock check
-renews right away.
+authenticated request), at most 3 times and only within **7 days** after the newest certificate was
+issued (audited `agent.renewed` with `via_previous_certificate`); an expired previous certificate
+follows the same rule as any expired certificate (locked devices only, < 1 year). This applies to every
+agent, locked or not; a locked agent that sees `cert_superseded` on the lock check renews right away.
+
+Renewals are serialized on both sides. Server: `Renew` re-checks, under the agent service mutex, that
+the certificate the request authenticated with may still renew, so of two racing renewals only one
+wins; the successor's "used" flag is a compare-and-set. Agent: every renewal runs under the named mutex
+`Global\OrdinodeRenew` (skipped until the next check if another process holds it), re-reads the
+settings inside it, writes `agent.json` atomically (temporary file, then replace), and heals an
+interrupted renewal by switching to a newer certificate of the same agent from the same issuer. The
+renewal state per agent (`agent.renewal.<id>`) is deleted with the agent.
 
 **Expired agent certificates.** Agent certificates last 90 days and are renewed in the background. A
 locked PC that was offline longer than that would otherwise get 401 forever. So the server accepts an
@@ -339,6 +348,7 @@ Then unlock in the console so it stops asking the agent to lock.
 | Re-review M-b | unreadable code: lock delivered without break-glass, audited once |
 | Third pass HIGH | expired agent certificates accepted on lock check / report / renew only; 401 reason codes |
 | Third pass LOW | failed merge moves the lock back; tombstone purge; CA pin recommended (documented); AAD transplant limit documented |
+| Fifth pass | renewals serialized (server re-check + compare-and-set; agent `Global\OrdinodeRenew`, atomic settings, self-heal); previous-certificate renewal follows the expired rule and a 7-day window; link approval and partial merges keep lock and agent together; renewal state deleted with the agent; stale tombstone index entries dropped at start |
 | Fourth pass HIGH | **self-release removed** (a locked PC stays locked); superseded certificates reported as `cert_superseded`, the previous certificate may renew while its successor is unused; expired-certificate renew only for locked devices and < 1 year past expiry; kept codes for 1 year or until deleted, index written first and repaired at start; proxy and CA pin prerequisites |
 | Re-review LOW | rights removed only after delete; uninstall keeps PendingAccountCleanup on failure; mutex timeout skips (except sign-in/install/uninstall); start-up sealing pass; key rotation guidance; VM steps 21–23 |
 | LOW | 500-character limits (400), bidi stripped, agent < 2.3.0 → 409, break-glass account denied network/RDP/batch/service logon, undeletable account disabled + retried, 3 s instead of 5 s and precompiled helpers, VM checklist steps 15–20 |
@@ -441,6 +451,12 @@ Take a snapshot first.
     `cert_superseded` and renews; heartbeats work again.
 26. 401 parsing on 5.1: revoke an *unlocked* test VM's agent and check agent.log shows the reason
     (`agent_revoked`) from `Get-ErrorReason`.
+27. Renewal on 5.1: run the hourly task and the popups task at the same moment with a certificate
+    within a day of expiry (lab build): exactly one "Renewed the agent certificate" in agent.log, the
+    other logs "kept the mutex" or "already renewed"; `agent.json` is valid JSON afterwards (Move-Item
+    -Force replaced it) and no `agent.json.tmp` is left. Then kill the agent process right after the
+    certificate is installed (lab build with a pause) and check the next run logs "Using the newer agent
+    certificate".
 
 ## Questions for Sebastian
 
