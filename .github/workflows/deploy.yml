@@ -1,0 +1,124 @@
+# Deploy main to the production server after CI succeeds on a push to main,
+# or by hand (Actions > Deploy > Run workflow), optionally as a rollback.
+#
+# Required repository secrets (Settings > Secrets and variables > Actions):
+#   DEPLOY_HOST          server hostname or IP
+#   DEPLOY_USER          SSH user (ubuntu)
+#   DEPLOY_SSH_KEY       private half of the dedicated deploy key (ed25519)
+#   DEPLOY_KNOWN_HOSTS   ssh-keyscan output for DEPLOY_HOST, verified
+# The server runs deploy/ordinode-deploy.sh as the forced command of that key.
+# See docs/OPERATIONS.md.
+name: Deploy
+
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      rollback_to:
+        description: "Optional: commit sha to roll back to (leave empty to deploy the latest main)"
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+# Never run two deploys at once; a queued deploy waits for the running one.
+concurrency:
+  group: deploy-production
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: Deploy to production
+    # workflow_run: only after a successful CI run for a push to main (not a
+    # pull request whose head branch happens to be called main).
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.event == 'push' &&
+       github.event.workflow_run.head_branch == 'main')
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+      DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+    steps:
+      - name: Check secrets are configured
+        run: |
+          missing=
+          for name in DEPLOY_HOST DEPLOY_USER DEPLOY_SSH_KEY DEPLOY_KNOWN_HOSTS; do
+            if [ -z "${!name}" ]; then missing="$missing $name"; fi
+          done
+          if [ -n "$missing" ]; then
+            echo "::error::Missing repository secrets:$missing (see docs/OPERATIONS.md)"
+            exit 1
+          fi
+        env:
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          DEPLOY_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+
+      - name: Configure SSH (strict host key checking)
+        env:
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          DEPLOY_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+        run: |
+          set -euo pipefail
+          umask 077
+          mkdir -p ~/.ssh
+          printf '%s\n' "$DEPLOY_SSH_KEY" > ~/.ssh/deploy_key
+          printf '%s\n' "$DEPLOY_KNOWN_HOSTS" > ~/.ssh/deploy_known_hosts
+          cat > ~/.ssh/config <<'EOF'
+          Host ordinode-prod
+            IdentityFile ~/.ssh/deploy_key
+            IdentitiesOnly yes
+            UserKnownHostsFile ~/.ssh/deploy_known_hosts
+            StrictHostKeyChecking yes
+            BatchMode yes
+            ConnectTimeout 20
+            ServerAliveInterval 30
+          EOF
+          printf '  HostName %s\n  User %s\n' "$DEPLOY_HOST" "$DEPLOY_USER" >> ~/.ssh/config
+
+      - name: Deploy (git pull + docker compose up -d --build)
+        if: github.event_name != 'workflow_dispatch' || inputs.rollback_to == ''
+        env:
+          # The commit CI tested (empty for a manual run: latest main).
+          TESTED_SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          set -euo pipefail
+          echo "Deploying ${TESTED_SHA:-latest main}"
+          ssh ordinode-prod "~/.local/bin/ordinode-deploy deploy ${TESTED_SHA}"
+
+      - name: Roll back to the requested commit
+        if: github.event_name == 'workflow_dispatch' && inputs.rollback_to != ''
+        env:
+          ROLLBACK_TO: ${{ inputs.rollback_to }}
+        run: |
+          set -euo pipefail
+          if ! [[ $ROLLBACK_TO =~ ^[0-9a-f]{7,40}$ ]]; then
+            echo "::error::rollback_to must be a commit sha (7-40 lowercase hex characters)"
+            exit 1
+          fi
+          ssh ordinode-prod "~/.local/bin/ordinode-deploy rollback $ROLLBACK_TO"
+
+      - name: Smoke test (agent download must return 200)
+        run: |
+          set -uo pipefail
+          url="https://${DEPLOY_HOST}/agent/download/macos.sh"
+          # -k: the server may use a certificate not issued for its IP.
+          for attempt in $(seq 1 12); do
+            code=$(curl -k -s -o /dev/null -w '%{http_code}' --max-time 15 "$url" || true)
+            echo "attempt $attempt: HTTP $code"
+            if [ "$code" = "200" ]; then exit 0; fi
+            sleep 10
+          done
+          echo "::error::/agent/download/macos.sh did not return 200 after deploy"
+          ssh ordinode-prod '~/.local/bin/ordinode-deploy status' || true
+          exit 1
+
+      - name: Remove SSH key
+        if: always()
+        run: rm -f ~/.ssh/deploy_key

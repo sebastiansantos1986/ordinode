@@ -1,0 +1,17 @@
+[Unit]
+Description=Ordinode PostgreSQL backup (pg_dump to /var/backups/ordinode)
+Documentation=https://github.com/sebastiansantos1986/ordinode/blob/main/docs/OPERATIONS.md
+Requires=docker.service
+After=docker.service
+
+[Service]
+Type=oneshot
+# Optional overrides: ORDINODE_PG_CONTAINER, ORDINODE_DB_USER, ORDINODE_DB_NAME,
+# ORDINODE_BACKUP_DIR, ORDINODE_BACKUP_KEEP_DAYS
+EnvironmentFile=-/etc/default/ordinode-backup
+ExecStart=/usr/local/sbin/ordinode-backup
+Nice=10
+IOSchedulingClass=best-effort
+IOSchedulingPriority=7
+PrivateTmp=true
+NoNewPrivileges=true
