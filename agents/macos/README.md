@@ -71,8 +71,14 @@ their own Ordinode certificate, the `--ca-sha256` value of the console
 command). Name the parameter labels in Jamf accordingly. Empty parameters
 fall back to `ORDINODE_SERVER` / `ORDINODE_TOKEN`; a whole command line
 (`install --server … --token …`) in Parameter 4 still works. The token is
-never written to the log. Tick *Match computers by serial number* on the
-token so the agent joins the Mac's Jamf record.
+never written to the log. Set the policy's **Execution Frequency** to
+**Once per computer** (recommended). The parameters are for install only: if
+the policy runs again on a Mac already enrolled with the same server (and
+its certificate has not expired), the agent ignores the token and only
+upgrades the script ("already enrolled; upgrading" in the log), so re-runs
+never use up enrollments or replace a working identity. On the command line
+an explicit `--token` still enrolls the Mac again. Tick *Match computers by
+serial number* on the token so the agent joins the Mac's Jamf record.
 `zsh agents/macos/test-jamf-dispatch.sh` checks these calls (it also runs
 in `go test ./agents`).
 

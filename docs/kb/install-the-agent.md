@@ -69,7 +69,11 @@ When the installer asks for the token, paste the **secret**. What you type is hi
 | 5 | the token's secret |
 | 6 | the value after `--ca-sha256` in the console's macOS command, or empty |
 
+3. Set the policy's **Execution Frequency** to **Once per computer** (recommended) and scope it to the Macs you want.
+
 Tick **Match computers by serial number** on the token so each agent joins the Mac's Jamf record. The token is never written to the agent's log.
+
+These parameters are for installing only. If the policy runs again on a Mac that is already enrolled with the same server, the agent doesn't use the token: it only upgrades itself and keeps its identity (the log says "already enrolled; upgrading"). So a policy that runs twice, or after the token has expired, does no harm. To enroll a Mac again on purpose, run the console's macOS command on that Mac with `--token <new secret>` added at the end.
 
 ### Useful Mac commands
 

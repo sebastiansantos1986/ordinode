@@ -604,6 +604,21 @@ cmd_install() {
   # prompt so it never lands in shell history or the process list.
   [[ -z "$token" ]] && token="${ORDINODE_TOKEN:-}"
   [[ -f "$DIR/agent.p12" && "$(conf_get server)" == "$server" ]] && enrolled=1
+  # A Jamf policy may run again (recurring, re-runs, new script versions):
+  # on a Mac already enrolled with this server and a certificate that has
+  # not expired, its token is ignored and the install only upgrades the
+  # script, so repeated runs neither use up enrollments nor replace a
+  # working identity with a token that may have expired. On the command
+  # line an explicit token still enrolls again (that is how an admin moves
+  # or repairs a Mac on purpose).
+  if [[ -n "$JAMF_MODE" && -n "$token" && -n "$enrolled" ]]; then
+    if [[ ! -f "$DIR/agent.crt" ]] || openssl x509 -in "$DIR/agent.crt" -noout -checkend 0 >/dev/null 2>&1; then
+      log "already enrolled; upgrading (server $server; the token from Jamf is not used)"
+      token=""
+    else
+      log "the agent certificate has expired; enrolling again with the token from Jamf"
+    fi
+  fi
   if [[ -z "$token" && -z "$enrolled" && -r /dev/tty ]]; then
     print -n -u2 "Paste the enrollment token from the Ordinode console (hidden): "
     read -rs token < /dev/tty
@@ -687,12 +702,16 @@ cmd_status() {
 # a command line. Parameter 4 is the server URL, 5 the enrollment token, 6
 # the server CA fingerprint (optional); empty ones fall back to
 # $ORDINODE_SERVER / $ORDINODE_TOKEN. Parameter 4 may also hold a whole
-# command line ("install --server URL --token TOKEN"), as documented before.
-# The token is passed on, never logged.
+# command line ("install --server URL --token TOKEN", quotes allowed), as
+# documented before. Jamf calls only install (or upgrade); the token is
+# passed on, never logged, and ignored when the Mac is already enrolled
+# with the same server (see cmd_install).
+JAMF_MODE=""
 if [[ "${1:-}" == /* ]] && (( $# >= 3 )); then
+  JAMF_MODE=1
   jamf_p4="${4:-}" jamf_p5="${5:-}" jamf_p6="${6:-}"
   if [[ "$jamf_p4" == install || "$jamf_p4" == install\ * ]]; then
-    set -- ${(z)jamf_p4}
+    set -- "${(Q@)${(z)jamf_p4}}"
   else
     set -- install
     [[ -n "$jamf_p4" ]] && set -- "$@" --server "$jamf_p4"
@@ -708,5 +727,5 @@ case "${1:-}" in
   tick) cmd_run tick ;;
   status) cmd_status ;;
   uninstall) cmd_uninstall ;;
-  *) print -r -- "usage: ordinode-agent.sh install --server URL (or $ORDINODE_SERVER) [--token TOKEN] [--ca-sha256 HEX] [--interval SECONDS] [--poll SECONDS] | run | tick | status | uninstall"; exit 2 ;;
+  *) print -r -- "usage: ordinode-agent.sh install --server URL (or \$ORDINODE_SERVER) [--token TOKEN] [--ca-sha256 HEX] [--interval SECONDS] [--poll SECONDS] | run | tick | status | uninstall"; exit 2 ;;
 esac
