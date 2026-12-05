@@ -969,6 +969,7 @@
         if (focused && focused !== document.activeElement && grid.contains(focused) && !focused.disabled) focused.focus({ preventScroll: true });
         layoutState.textContent = dirty() ? 'Unsaved changes' : 'No changes yet';
         layoutState.classList.toggle('is-dirty', dirty());
+        if (saveLayout) saveLayout.disabled = !dirty();
         if (animate && !reduceMotion) Object.keys(before).forEach(function (k) { glide(cards[k].el, before[k]); });
       }
       function glide(el, from) {

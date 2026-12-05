@@ -679,8 +679,10 @@
     if (!state.auth) return;
     var msg = leaveGuard ? leaveGuard() : '';
     if (msg && !window.confirm(msg)) {
-      // Stay: put the address back without another hashchange.
-      history.replaceState(history.state, '', shownHash || '#/');
+      // Stay: put the address back without another hashchange. pushState
+      // (not replaceState): after Back the browser is already on the previous
+      // entry, and replacing it would overwrite that page in the history.
+      history.pushState(history.state, '', shownHash || '#/');
       return;
     }
     render();
