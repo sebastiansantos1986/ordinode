@@ -41,6 +41,7 @@ func newLockEnv(t *testing.T, platform core.Platform) *lockEnv {
 	var res core.AgentEnrollResult
 	req := enrollReq(tok, k, platform, "WIN-SERIAL-1")
 	req.Hostname = "PC-Lab-1"
+	req.AgentVersion = core.MinRemoteLockAgentVersion
 	if code := do(t, e.client(nil), http.MethodPost, e.server.URL+core.PathAgentEnroll, req, &res); code != http.StatusCreated {
 		t.Fatalf("enroll = %d", code)
 	}
@@ -164,11 +165,13 @@ func TestRemoteLockLifecycle(t *testing.T) {
 		t.Fatalf("unlock without reason: %v", err)
 	}
 	un, err := l.svc.Unlock(ctx, l.deviceID, core.RemoteUnlockRequest{Reason: "found it"})
-	if err != nil || un.Action != core.RemoteLockActionUnlock || un.Status != core.RemoteLockSent || un.UnlockRequestedBy != "user:admin1" || un.CodeAvailable {
+	if err != nil || un.Action != core.RemoteLockActionUnlock || un.Status != core.RemoteLockSent || un.UnlockRequestedBy != "user:admin1" || !un.CodeAvailable {
 		t.Fatalf("unlock = %+v %v", un, err)
 	}
-	if _, err := l.svc.RevealUnlockCode(ctx, l.deviceID); !errors.Is(err, core.ErrConflict) {
-		t.Fatalf("code after unlock: %v", err)
+	// An offline PC never gets the console unlock: the code stays available
+	// until the unlock is confirmed.
+	if c, err := l.svc.RevealUnlockCode(ctx, l.deviceID); err != nil || c.Code != code.Code {
+		t.Fatalf("code while the unlock is pending: %v", err)
 	}
 	if _, err := l.svc.Unlock(ctx, l.deviceID, core.RemoteUnlockRequest{Reason: "twice"}); err != nil {
 		t.Fatalf("repeated unlock: %v", err)
@@ -180,8 +183,14 @@ func TestRemoteLockLifecycle(t *testing.T) {
 		t.Fatalf("report unlocked = %d", code)
 	}
 	st = l.state()
-	if st.Status != core.RemoteLockUnlocked || st.UnlockedVia != core.RemoteUnlockViaConsole || st.UnlockedAt == nil {
+	if st.Status != core.RemoteLockUnlocked || st.UnlockedVia != core.RemoteUnlockViaConsole || st.UnlockedAt == nil || st.CodeAvailable {
 		t.Fatalf("after unlock = %+v", st)
+	}
+	if stored, _ := l.svc.loadLock(ctx, l.deviceID); stored.hasCode() {
+		t.Fatal("the code is still stored after the unlock")
+	}
+	if _, err := l.svc.RevealUnlockCode(ctx, l.deviceID); !errors.Is(err, core.ErrConflict) {
+		t.Fatalf("code after unlock: %v", err)
 	}
 	// Repeated report: no change. Applied-but-unlocked agent is told to unlock again.
 	if code := l.report(lock.ID, core.AgentLockReport{Status: core.RemoteLockUnlocked}); code != http.StatusNoContent {
@@ -211,7 +220,7 @@ func TestRemoteLockBreakGlass(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	l.instruction("")
+	code1 := l.instruction("").UnlockCode
 	l.report(lock.ID, core.AgentLockReport{Status: core.RemoteLockLocked, BreakGlass: core.BreakGlassReady})
 	// Offline break-glass, reported later with the computer's time.
 	l.clock.Advance(10 * time.Minute)
@@ -234,14 +243,17 @@ func TestRemoteLockBreakGlass(t *testing.T) {
 	if _, err := l.svc.RevealUnlockCode(ctx, l.deviceID); !errors.Is(err, core.ErrConflict) {
 		t.Fatalf("code after use: %v", err)
 	}
-	// A new lock has a new code.
+	// The used code is forgotten on the server; a new lock has a new code.
 	old, _ := l.svc.loadLock(ctx, l.deviceID)
+	if old.hasCode() {
+		t.Fatal("the used code is still stored")
+	}
 	lock2, created, err := l.svc.Lock(ctx, l.deviceID, core.RemoteLockRequest{Reason: "again", ConfirmName: l.host})
 	if err != nil || !created || lock2.ID == lock.ID {
 		t.Fatalf("relock: %+v %v %v", lock2, created, err)
 	}
 	c2, _ := l.svc.RevealUnlockCode(ctx, l.deviceID)
-	if c2.Code == old.Code {
+	if c2 == nil || c2.Code == code1 {
 		t.Fatal("the new lock reuses the old code")
 	}
 	// A report time in the future is clamped to the server time.

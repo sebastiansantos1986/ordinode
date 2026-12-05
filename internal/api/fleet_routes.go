@@ -134,6 +134,7 @@ var FleetRoutes = []FleetRoute{
 	{"GET", "devices/{id}/remote-lock", "RemoteLocks", "", "RemoteLock (status \"none\" when never locked; never the code)", false},
 	{"POST", "devices/{id}/remote-lock", "RemoteLocks", "RemoteLockRequest {message, reason, confirm_name}", "201 RemoteLock (200 when already locked or locking)", false},
 	{"POST", "devices/{id}/remote-lock/unlock", "RemoteLocks", "RemoteUnlockRequest {reason}", "200 RemoteLock (409 when not locked)", false},
+	{"POST", "devices/{id}/remote-lock/forget", "RemoteLocks", "RemoteUnlockRequest {reason}", "204 (lock record dropped after an unlock request so the device can be deleted; 409 while still locked)", false},
 	{"POST", "devices/{id}/remote-lock/unlock-code", "RemoteLocks", "", "200 RemoteLockCode (audited remote_lock.code_revealed; 409 when no usable code)", false},
 
 	// Agent link review (serial-spoofing protection, internal/agentapi/links.go).

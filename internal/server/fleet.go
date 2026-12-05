@@ -339,9 +339,18 @@ func newFleet(ctx context.Context, d fleetDeps) (*fleet, error) {
 
 	// Ordinode Agent services.
 	if cfg.AgentAPI {
+		sealer, serr := core.ParseSecretKeys(cfg.SecretsKeys)
+		if serr != nil {
+			return nil, fmt.Errorf("config: %w", serr)
+		}
+		if sealer == nil {
+			log.Warn("no MDM_SECRETS_KEYS: remote lock unlock codes are stored unencrypted in the database",
+				"secrets_required", cfg.SecretsRequired)
+		}
 		asvc, err := agentapi.NewService(agentapi.ServiceConfig{
 			Store: fs, CA: d.ca, Commands: d.svcs.Commands, Audit: d.svcs.Audit,
 			ServerURL: cfg.ServerURL, Organization: cfg.OrgName, Log: log.With("component", "agent"),
+			Secrets: sealer, RequireSealedCodes: cfg.SecretsRequired,
 		})
 		switch {
 		case err == nil:

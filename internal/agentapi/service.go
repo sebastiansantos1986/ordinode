@@ -23,9 +23,14 @@ type ServiceConfig struct {
 	// profile; agents append core.PathAgentPrefix).
 	ServerURL    string
 	Organization string // agent config profile PayloadOrganization
-	Clock        core.Clock
-	IDs          core.IDGenerator
-	Log          *slog.Logger
+	// Secrets seals remote lock unlock codes in the database (nil: stored
+	// in clear text; the console says so). RequireSealedCodes refuses new
+	// locks without Secrets (MDM_SECRETS_REQUIRED).
+	Secrets            *core.SecretSealer
+	RequireSealedCodes bool
+	Clock              core.Clock
+	IDs                core.IDGenerator
+	Log                *slog.Logger
 }
 
 // Service implements the agent-side services.

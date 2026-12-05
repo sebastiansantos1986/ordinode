@@ -244,6 +244,9 @@ func (s *Service) Revoke(ctx context.Context, id string) error {
 	if a.Status == core.AgentStatusRevoked {
 		return nil
 	}
+	if err := s.lockEngagedFor(ctx, a.DeviceID); err != nil {
+		return err
+	}
 	if err := s.revokeAgent(ctx, a); err != nil {
 		return err
 	}
@@ -258,6 +261,11 @@ func (s *Service) Delete(ctx context.Context, id string) error {
 	a, err := s.cfg.Store.GetAgent(ctx, id)
 	if err != nil {
 		return err
+	}
+	if a.Status == core.AgentStatusActive {
+		if err := s.lockEngagedFor(ctx, a.DeviceID); err != nil {
+			return err
+		}
 	}
 	return s.deleteLocked(ctx, a)
 }

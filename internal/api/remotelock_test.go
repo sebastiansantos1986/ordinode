@@ -46,6 +46,11 @@ func (f *fakeRemoteLocks) Unlock(_ context.Context, id string, req core.RemoteUn
 	return &core.RemoteLock{ID: "l1", DeviceID: id, Action: core.RemoteLockActionUnlock, Status: core.RemoteLockSent}, nil
 }
 
+func (f *fakeRemoteLocks) Forget(_ context.Context, id string, req core.RemoteUnlockRequest) error {
+	f.rec("forget " + id + " " + req.Reason)
+	return f.err
+}
+
 func (f *fakeRemoteLocks) RevealUnlockCode(_ context.Context, id string) (*core.RemoteLockCode, error) {
 	f.rec("code " + id)
 	if f.err != nil {
@@ -79,6 +84,7 @@ func TestRemoteLockRoutes(t *testing.T) {
 	f.created = false
 	wantStatus(t, h.do("POST", "/api/v1/devices/d1/remote-lock", `{"reason":"again","confirm_name":"PC-1"}`), http.StatusOK)
 	wantStatus(t, h.do("POST", "/api/v1/devices/d1/remote-lock/unlock", `{"reason":"found"}`), http.StatusOK)
+	wantStatus(t, h.do("POST", "/api/v1/devices/d1/remote-lock/forget", `{"reason":"lost for good"}`), http.StatusNoContent)
 	w = h.do("POST", "/api/v1/devices/d1/remote-lock/unlock-code", nil)
 	wantStatus(t, w, http.StatusOK)
 	if w.Header().Get("Cache-Control") != "no-store" || !strings.Contains(w.Body.String(), "ABCD-EFGH-JK23-4567") {
@@ -104,7 +110,8 @@ func TestRemoteLockRoles(t *testing.T) {
 	vt := h.login("viewer1", userPassword)
 	at := h.login("admin1", userPassword)
 	lockBody := `{"reason":"r","confirm_name":"PC-1"}`
-	writes := [][2]string{{"/api/v1/devices/d1/remote-lock", lockBody}, {"/api/v1/devices/d1/remote-lock/unlock", `{"reason":"r"}`}, {"/api/v1/devices/d1/remote-lock/unlock-code", "{}"}}
+	writes := [][2]string{{"/api/v1/devices/d1/remote-lock", lockBody}, {"/api/v1/devices/d1/remote-lock/unlock", `{"reason":"r"}`},
+		{"/api/v1/devices/d1/remote-lock/unlock-code", "{}"}, {"/api/v1/devices/d1/remote-lock/forget", `{"reason":"r"}`}}
 
 	wantStatus(t, h.do("GET", "/api/v1/devices/d1/remote-lock", nil, noAuth(), browser(vt)), 200)
 	for _, wr := range writes {
@@ -115,8 +122,8 @@ func TestRemoteLockRoles(t *testing.T) {
 		}
 		wantStatus(t, h.do("POST", wr[0], wr[1], noAuth()), 401)
 	}
-	// Only the viewer's GET and the admin's three POSTs reached the service.
-	if len(f.calls) != 4 {
+	// Only the viewer's GET and the admin's four POSTs reached the service.
+	if len(f.calls) != 5 {
 		t.Fatalf("service calls = %q", f.calls)
 	}
 }

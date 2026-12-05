@@ -2,6 +2,7 @@ package core
 
 import (
 	"context"
+	"fmt"
 	"time"
 )
 
@@ -62,6 +63,14 @@ const (
 // .\OrdinodeUnlock with the code unlocks the computer offline.
 const RemoteLockAccount = "OrdinodeUnlock"
 
+// RemoteLockSettingPrefix + device ID is the settings document holding a
+// device's lock (internal/agentapi). Core reads it to refuse deleting a
+// locked device and clears it when the device is deleted.
+const RemoteLockSettingPrefix = "agent.remote_lock."
+
+// MinRemoteLockAgentVersion is the first Windows agent that can lock.
+const MinRemoteLockAgentVersion = "2.3.0"
+
 // Limits of a lock request.
 const (
 	MaxRemoteLockMessage = 500
@@ -98,11 +107,37 @@ type RemoteLock struct {
 	// BreakGlass: "" until the agent reports, then ready / unavailable / used.
 	BreakGlass string `json:"break_glass,omitempty"`
 	// CodeAvailable: an unlock code exists for this lock and was not used.
-	CodeAvailable bool      `json:"code_available"`
-	Error         string    `json:"error,omitempty"`
-	UpdatedAt     time.Time `json:"updated_at"`
+	CodeAvailable bool `json:"code_available"`
+	// CodesEncrypted: unlock codes are stored encrypted on the server
+	// (MDM_SECRETS_KEYS). Set on every response, never stored.
+	CodesEncrypted bool      `json:"codes_encrypted"`
+	Error          string    `json:"error,omitempty"`
+	UpdatedAt      time.Time `json:"updated_at"`
 	// History of this lock, oldest first (at most MaxRemoteLockHistory).
 	History []RemoteLockEvent `json:"history,omitempty"`
+}
+
+// Engaged reports whether the computer is (or may be) locked or about to
+// be: a lock that is queued or applied, or an unlock that the computer has
+// not confirmed. While engaged, the device and its agent must not be deleted
+// or revoked: the agent could no longer receive the unlock and the PC would
+// stay locked (only break-glass or a reinstall would free it).
+func (l *RemoteLock) Engaged() bool {
+	if l == nil || l.ID == "" {
+		return false
+	}
+	switch l.Action {
+	case RemoteLockActionLock:
+		return l.Status == RemoteLockSent || l.Status == RemoteLockLocked
+	case RemoteLockActionUnlock:
+		return l.Status == RemoteLockSent || l.Status == RemoteLockFailed
+	}
+	return false
+}
+
+// ErrRemoteLockEngaged explains why a device or agent cannot be removed.
+func ErrRemoteLockEngaged(name string) error {
+	return fmt.Errorf("%s is remote-locked (or an unlock is not confirmed yet): unlock it in the console and wait until it reports unlocked, then try again: %w", name, ErrConflict)
 }
 
 // RemoteLockEvent is one step of a lock's history.
@@ -172,6 +207,10 @@ type RemoteLockService interface {
 	// Unlock requests an unlock (idempotent). ErrConflict when the device
 	// is not locked.
 	Unlock(ctx context.Context, deviceID string, req RemoteUnlockRequest) (*RemoteLock, error)
+	// Forget drops the lock record of a computer that will not come back,
+	// after an unlock was requested (ErrConflict otherwise), so that the
+	// device and its agent can be deleted. Audited.
+	Forget(ctx context.Context, deviceID string, req RemoteUnlockRequest) error
 	// RevealUnlockCode returns the break-glass code (audited).
 	// ErrConflict when there is no usable code.
 	RevealUnlockCode(ctx context.Context, deviceID string) (*RemoteLockCode, error)

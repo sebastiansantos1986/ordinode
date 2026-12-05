@@ -2,6 +2,7 @@ package core
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"log/slog"
@@ -21,6 +22,27 @@ type fleetFake struct {
 	fmu         sync.Mutex
 	agents      map[string]*Agent
 	agentTokens map[string]*AgentEnrollmentToken
+	settings    map[string][]byte
+}
+
+func (f *fleetFake) GetSetting(_ context.Context, key string) ([]byte, error) {
+	f.fmu.Lock()
+	defer f.fmu.Unlock()
+	v, ok := f.settings[key]
+	if !ok {
+		return nil, nf("setting")
+	}
+	return v, nil
+}
+
+func (f *fleetFake) PutSetting(_ context.Context, key string, v []byte, _ time.Time) error {
+	f.fmu.Lock()
+	defer f.fmu.Unlock()
+	if f.settings == nil {
+		f.settings = map[string][]byte{}
+	}
+	f.settings[key] = v
+	return nil
 }
 
 func newFleetFake() *fleetFake {
@@ -315,6 +337,29 @@ func TestUnmanagedDeviceRefusesMDMActions(t *testing.T) {
 	_, err := e.svc.Commands.Enqueue(ctx, "agentonly", CommandRequest{Type: CommandRestartDevice})
 	wantErr(t, err, ErrConflict)
 	noErr(t, e.svc.Devices.Delete(ctx, "agentonly"))
+}
+
+// Issue #19 (Shield H1): a remote-locked device cannot be deleted; once
+// unlocked it can, and its lock record (with the unlock code) is cleared.
+func TestDeleteRemoteLockedDevice(t *testing.T) {
+	e, fs := newFleetEnv(t)
+	fs.addUnmanaged(t, "pc", PlatformWindows, "WIN1", false)
+	for _, l := range []RemoteLock{
+		{ID: "l1", Action: RemoteLockActionLock, Status: RemoteLockSent},
+		{ID: "l1", Action: RemoteLockActionLock, Status: RemoteLockLocked},
+		{ID: "l1", Action: RemoteLockActionUnlock, Status: RemoteLockSent},
+		{ID: "l1", Action: RemoteLockActionUnlock, Status: RemoteLockFailed},
+	} {
+		raw, _ := json.Marshal(l)
+		noErr(t, fs.PutSetting(ctx, RemoteLockSettingPrefix+"pc", raw, time.Now()))
+		wantErr(t, e.svc.Devices.Delete(ctx, "pc"), ErrConflict)
+	}
+	raw, _ := json.Marshal(map[string]any{"id": "l1", "action": "unlock", "status": "unlocked", "code": "SECRET"})
+	noErr(t, fs.PutSetting(ctx, RemoteLockSettingPrefix+"pc", raw, time.Now()))
+	noErr(t, e.svc.Devices.Delete(ctx, "pc"))
+	if v, _ := fs.GetSetting(ctx, RemoteLockSettingPrefix+"pc"); string(v) != "null" {
+		t.Fatalf("lock record after delete = %s", v)
+	}
 }
 
 func (f *fleetFake) GetAgent(_ context.Context, id string) (*Agent, error) {

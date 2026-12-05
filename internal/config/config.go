@@ -56,6 +56,8 @@
 //	MDM_CVE_MSRC_MONTHS            cve_msrc_months                12             MSRC monthly documents indexed (1..36)
 //	MDM_CVE_REFRESH_HOURS          cve_refresh_hours              24             feed refresh interval (1..720)
 //	MDM_INTUNE_WRITE               intune_write                   false          admins may create Intune security baselines
+//	MDM_SECRETS_KEYS[_FILE]        secrets_keys[_file]            ""             "id:base64key,..." AES-256-GCM keys sealing remote lock unlock codes (first = current)
+//	MDM_SECRETS_REQUIRED           secrets_required               false          refuse remote locks while no secrets key is configured
 //	MDM_INTEL_FEEDS                intel_feeds                    true           download NIST NVD app CVEs and FIRST EPSS
 //	MDM_NVD_API_KEY[_FILE]         nvd_api_key[_file]             ""             optional NVD API key (faster sync)
 //	MDM_INTUNE_TENANT_ID           intune_tenant_id               ""             Entra tenant (Intune connector on when tenant, client ID and secret are set)
@@ -199,6 +201,15 @@ type Config struct {
 	// IntuneWrite lets admins create Intune policies (security baselines)
 	// from Ordinode (MDM_INTUNE_WRITE).
 	IntuneWrite bool `json:"intune_write"`
+
+	// SecretsKeys seals server-side secrets in the database (remote lock
+	// unlock codes): "id:base64(32 bytes),..." — the first key is current,
+	// the others still open older values. Parsed by core.ParseSecretKeys.
+	SecretsKeys     string `json:"secrets_keys"`
+	SecretsKeysFile string `json:"secrets_keys_file"`
+	// SecretsRequired refuses new remote locks while SecretsKeys is empty
+	// (default: allowed, codes stored in clear text with a warning).
+	SecretsRequired bool `json:"secrets_required"`
 
 	// CrowdStrike Falcon connector (read-only).
 	CrowdStrikeClientID         string `json:"crowdstrike_client_id"`
@@ -382,6 +393,9 @@ var envVars = []envVar{
 	{"MDM_JAMF_PAGE_SIZE", integer("MDM_JAMF_PAGE_SIZE", func(c *Config) *int { return &c.JamfPageSize })},
 	{"MDM_JAMF_DEPLOY", boolean("MDM_JAMF_DEPLOY", func(c *Config) *bool { return &c.JamfDeploy })},
 	{"MDM_INTUNE_WRITE", boolean("MDM_INTUNE_WRITE", func(c *Config) *bool { return &c.IntuneWrite })},
+	{"MDM_SECRETS_KEYS", str(func(c *Config) *string { return &c.SecretsKeys })},
+	{"MDM_SECRETS_KEYS_FILE", str(func(c *Config) *string { return &c.SecretsKeysFile })},
+	{"MDM_SECRETS_REQUIRED", boolean("MDM_SECRETS_REQUIRED", func(c *Config) *bool { return &c.SecretsRequired })},
 	{"MDM_CROWDSTRIKE_CLIENT_ID", str(func(c *Config) *string { return &c.CrowdStrikeClientID })},
 	{"MDM_CROWDSTRIKE_CLIENT_SECRET", str(func(c *Config) *string { return &c.CrowdStrikeClientSecret })},
 	{"MDM_CROWDSTRIKE_CLIENT_SECRET_FILE", str(func(c *Config) *string { return &c.CrowdStrikeClientSecretFile })},
@@ -655,5 +669,6 @@ func (c *Config) LogValue() slog.Value {
 		slog.Bool("intune", c.IntuneConfigured()),
 		slog.Bool("jamf", c.JamfConfigured()),
 		slog.Bool("crowdstrike", c.CrowdStrikeConfigured()),
+		slog.Bool("secrets_keys_set", c.SecretsKeys != ""),
 	)
 }

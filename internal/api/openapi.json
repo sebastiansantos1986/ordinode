@@ -7234,7 +7234,7 @@
         "tags": [
           "agents"
         ],
-        "description": "Admin users and the bootstrap token only (viewers and API tokens: 403). The agent signs every session out and blocks interactive sign-in at its next check (about 2 minutes). reason is required (audit log); confirm_name must equal the computer name. 400 for a non-Windows computer, 409 without an active agent. Idempotent: 200 with the existing lock when the computer is already locked or being locked. Audited remote_lock.lock.",
+        "description": "Admin users and the bootstrap token only (viewers and API tokens: 403). The agent signs every session out and blocks interactive sign-in at its next check (about 2 minutes). reason is required (audit log); confirm_name must equal the computer name. 400 for a non-Windows computer, 409 without an active agent, with an agent older than 2.3.0, or when MDM_SECRETS_REQUIRED is on and no secrets key is configured. Idempotent: 200 with the existing lock when the computer is already locked or being locked. Audited remote_lock.lock.",
         "requestBody": {
           "required": true,
           "content": {
@@ -7381,6 +7381,57 @@
                 }
               }
             }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "501": {
+            "$ref": "#/components/responses/NotImplemented"
+          }
+        }
+      }
+    },
+    "/devices/{id}/remote-lock/forget": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/id"
+        }
+      ],
+      "post": {
+        "operationId": "forgetRemoteLock",
+        "summary": "Drop the lock record of a computer that will not come back",
+        "tags": [
+          "agents"
+        ],
+        "description": "Admin users and the bootstrap token only. Allowed after an unlock was requested (or a failed lock); 409 otherwise. Afterwards the device and its agent can be deleted; if the computer ever checks in again it is told to unlock. Audited remote_lock.forgotten.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RemoteUnlockRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": {
+            "description": "Forgotten"
           },
           "400": {
             "$ref": "#/components/responses/BadRequest"
@@ -8790,7 +8841,7 @@
       },
       "RemoteLock": {
         "type": "object",
-        "description": "core.RemoteLock: id, device_id, platform, action (lock|unlock), status (none|sent|locked|unlocked|failed), message, locked_by, lock_reason, requested_at, delivered_at, locked_at, unlock_requested_by, unlock_reason, unlock_requested_at, unlocked_at, unlocked_via (console|break_glass|local), break_glass (ready|unavailable|used), code_available, error, updated_at, history[{at, event, actor, detail}]"
+        "description": "core.RemoteLock: id, device_id, platform, action (lock|unlock), status (none|sent|locked|unlocked|failed), message, locked_by, lock_reason, requested_at, delivered_at, locked_at, unlock_requested_by, unlock_reason, unlock_requested_at, unlocked_at, unlocked_via (console|break_glass|local), break_glass (ready|unavailable|used), code_available, codes_encrypted (false: unlock codes stored unencrypted on the server, MDM_SECRETS_KEYS unset), error, updated_at, history[{at, event, actor, detail}]"
       },
       "RemoteLockRequest": {
         "type": "object",
@@ -8802,11 +8853,12 @@
           "message": {
             "type": "string",
             "maxLength": 500,
-            "description": "Shown on the sign-in screen (empty: a default text)"
+            "description": "Shown on the sign-in screen (empty: a default text). At most 500 characters (400 above); control and bidi override characters are removed."
           },
           "reason": {
             "type": "string",
-            "maxLength": 500
+            "maxLength": 500,
+            "description": "At most 500 characters (400 above)."
           },
           "confirm_name": {
             "type": "string",

@@ -127,6 +127,9 @@ func (s *Service) RejectLink(ctx context.Context, agentID string) error {
 		return fmt.Errorf("agent %s has no pending link: %w", agentID, core.ErrNotFound)
 	}
 	p := *a.PendingLink
+	if err := s.lockEngagedFor(ctx, a.DeviceID); err != nil {
+		return err
+	}
 	if err := s.deleteLocked(ctx, a); err != nil {
 		return err
 	}

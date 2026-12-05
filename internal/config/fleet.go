@@ -30,6 +30,7 @@ func (c *Config) secretFiles() []secretFile {
 		{"jamf_password", &c.JamfPassword, &c.JamfPasswordFile},
 		{"crowdstrike_client_secret", &c.CrowdStrikeClientSecret, &c.CrowdStrikeClientSecretFile},
 		{"nvd_api_key", &c.NVDAPIKey, &c.NVDAPIKeyFile},
+		{"secrets_keys", &c.SecretsKeys, &c.SecretsKeysFile},
 	}
 }
 
@@ -210,7 +211,7 @@ func (c Config) GoString() string { return c.String() }
 func (c Config) Redacted() Config {
 	for _, p := range []*string{
 		&c.AdminToken, &c.ClientCertProxySecret, &c.PostgresDSN,
-		&c.IntuneClientSecret, &c.JamfClientSecret, &c.JamfPassword, &c.CrowdStrikeClientSecret, &c.NVDAPIKey,
+		&c.IntuneClientSecret, &c.JamfClientSecret, &c.JamfPassword, &c.CrowdStrikeClientSecret, &c.NVDAPIKey, &c.SecretsKeys,
 	} {
 		if *p != "" {
 			*p = redacted

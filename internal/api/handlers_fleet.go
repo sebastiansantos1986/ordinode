@@ -114,6 +114,7 @@ func (a *API) fleetRoutes() {
 	a.handle(p+"devices/{id}/remote-lock", route{get: a.getRemoteLock, post: a.adminOnly(a.remoteLock)})
 	a.handle(p+"devices/{id}/remote-lock/unlock", route{post: a.adminOnly(a.remoteUnlock)})
 	a.handle(p+"devices/{id}/remote-lock/unlock-code", route{post: a.adminOnly(a.remoteLockCode)})
+	a.handle(p+"devices/{id}/remote-lock/forget", route{post: a.adminOnly(a.remoteLockForget)})
 
 	// End-user notifications (simulation)
 	a.handle(p+"notifications", route{get: a.listNotifications, post: a.createNotification})
@@ -1790,6 +1791,25 @@ func (a *API) remoteUnlock(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	a.writeJSON(w, http.StatusOK, l)
+}
+
+// remoteLockForget drops the lock record of a computer that will not come
+// back (after an unlock request), so the device can be deleted.
+func (a *API) remoteLockForget(w http.ResponseWriter, r *http.Request) {
+	s := a.cfg.Services.RemoteLocks
+	if !a.available(w, r, s) {
+		return
+	}
+	var req core.RemoteUnlockRequest
+	if err := decodeJSON(w, r, &req, false); err != nil {
+		a.fail(w, r, err)
+		return
+	}
+	if err := s.Forget(r.Context(), r.PathValue("id"), req); err != nil {
+		a.fail(w, r, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }
 
 // remoteLockCode reveals the break-glass unlock code (POST: never cached,
