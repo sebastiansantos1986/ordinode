@@ -18,20 +18,22 @@ func TestVulnerabilitySourceQueries(t *testing.T) {
 		{ID: "none"},
 	}
 	cases := map[string]string{
-		"Source = ordinode":               "mac-ordinode win-both app",
-		"Source = crowdstrike":            "win-both cs-only",
-		"Source = apple":                  "mac-ordinode", // saved before the scanner
-		"Source = microsoft":              "win-both",
-		"Source = nvd":                    "app",
-		"Source contains apple":           "mac-ordinode",
-		"Source in (apple, microsoft)":    "mac-ordinode win-both",
-		"Source != crowdstrike":           "mac-ordinode app",
-		"Source not_contains ordinode":    "cs-only",
-		"Source starts_with crowd":        "win-both cs-only",
-		"Source exists":                   "mac-ordinode win-both cs-only app",
-		"Feed = apple":                    "mac-ordinode",
-		"Source = ordinode f/ Feed = nvd": "app",
-		"Source = CrowdStrike":            "win-both cs-only", // case-insensitive, as before
+		"Source = ordinode":                               "mac-ordinode win-both app",
+		"Source = crowdstrike":                            "win-both cs-only",
+		"Source = apple":                                  "mac-ordinode", // saved before the scanner
+		"Source = microsoft":                              "win-both",
+		"Source = nvd":                                    "app",
+		"Source contains apple":                           "mac-ordinode",
+		"Source in (apple, microsoft)":                    "mac-ordinode win-both",
+		"Source != crowdstrike":                           "mac-ordinode app",
+		"Source not_contains ordinode":                    "cs-only",
+		"Source starts_with crowd":                        "win-both cs-only",
+		"Source exists":                                   "mac-ordinode win-both cs-only app",
+		"Feed = apple":                                    "mac-ordinode",
+		"Source = ordinode f/ Feed = nvd":                 "app",
+		"Source = CrowdStrike":                            "win-both cs-only", // case-insensitive, as before
+		"Source contains_all (crowdstrike, ordinode)":     "win-both",         // found by both scanners
+		"Source not_contains_all (crowdstrike, ordinode)": "mac-ordinode cs-only app",
 	}
 	for clause, want := range cases {
 		q, err := Parse("e/ Device r/ ( e/ Vulnerability f/ " + clause + " )")

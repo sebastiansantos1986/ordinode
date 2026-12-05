@@ -172,6 +172,23 @@ func compare(typ string, actual any, op string, expected []string, list bool, no
 		case "not_exists":
 			return len(items) == 0
 		}
+		if op == "contains_all" {
+			// Every expected value is contained by some value ("found by
+			// both scanners": Source contains_all (crowdstrike, ordinode)).
+			for _, want := range expected {
+				found := false
+				for _, item := range items {
+					if compare(typeString, item, "contains", []string{want}, false, now) {
+						found = true
+						break
+					}
+				}
+				if !found {
+					return false
+				}
+			}
+			return true
+		}
 		negative := op == "!=" || op == "not_in" || op == "not_contains"
 		positive := map[string]string{"!=": "=", "not_in": "in", "not_contains": "contains"}[op]
 		if positive == "" {

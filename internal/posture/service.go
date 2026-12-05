@@ -575,6 +575,9 @@ func (s *Service) snapshot(ctx context.Context, history bool) (*core.PostureSnap
 
 	s.mu.Lock()
 	s.snap, s.snapAt, s.snapStatic, s.connected = snap, now, static, in.Connected
+	// Any successful build (also a synchronous one from Sync now) ends the
+	// retry wait after a failed background build.
+	s.buildErr, s.failedAt = nil, time.Time{}
 	s.mu.Unlock()
 	return snap, nil
 }
