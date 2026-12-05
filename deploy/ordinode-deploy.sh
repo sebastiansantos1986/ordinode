@@ -96,8 +96,11 @@ rollback)
 	[[ $arg =~ ^[0-9a-f]{7,40}$ ]] || die "rollback needs a commit sha (7-40 lowercase hex characters)"
 	with_lock
 	cd "$REPO_DIR"
-	git fetch -q origin
+	# Only commits already on the deployed branch: never a commit from another
+	# (possibly unreviewed) branch.
+	git fetch -q origin "$BRANCH"
 	git cat-file -e "$arg^{commit}" 2>/dev/null || die "unknown commit $arg"
+	git merge-base --is-ancestor "$arg" "origin/$BRANCH" || die "commit $arg is not on $BRANCH"
 	before=$(git rev-parse --short HEAD)
 	git checkout -q --detach "$arg"
 	log "ROLLBACK: $before -> $(git rev-parse --short HEAD) ($(git log -1 --format=%s))"

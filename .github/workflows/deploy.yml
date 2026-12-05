@@ -40,6 +40,9 @@ jobs:
       (github.event.workflow_run.conclusion == 'success' &&
        github.event.workflow_run.event == 'push' &&
        github.event.workflow_run.head_branch == 'main')
+    # Secrets live in the "production" environment, limited to the main branch
+    # (Settings > Environments), so no other branch can read them.
+    environment: production
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:

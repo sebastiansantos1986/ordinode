@@ -45,7 +45,7 @@ CI succeeded on a push to main ──> Deploy (.github/workflows/deploy.yml)
 
 Do this once, after the branch with these files is merged into `main`.
 Until it is done, the automatic Deploy run after each merge fails with
-`Missing repository secrets`; that is harmless.
+`Missing repository secrets` (or waits for the `production` environment); that is harmless.
 
 ### 2.1 Get the new files onto the server (the old manual way, one last time)
 
@@ -128,11 +128,20 @@ ssh -i ~/.ssh/ordinode ubuntu@147.224.166.56 'ssh-keygen -lf /etc/ssh/ssh_host_e
 The two `SHA256:...` values must be identical. If they differ, stop: do not
 use the file, and find out why (wrong IP, or someone in between).
 
-### 2.6 Add the four GitHub secrets
+### 2.6 Add the four secrets to a protected "production" environment
 
-On GitHub open **sebastiansantos1986/ordinode > Settings > Secrets and
-variables > Actions**, and on the *Secrets* tab click **New repository
-secret** once per row (Name exactly as written, Secret = the value):
+The deploy secrets live in a GitHub *environment* that only the `main` branch
+can use, so a workflow on any other branch can never read the deploy key.
+
+1. On GitHub open **sebastiansantos1986/ordinode > Settings > Environments >
+   New environment**, name it exactly `production`, click **Configure
+   environment**.
+2. Under **Deployment branches and tags** choose **Selected branches and
+   tags**, click **Add deployment branch or tag rule**, type `main`, **Add
+   rule**. (Optional: tick **Required reviewers** and add yourself to approve
+   every deploy by hand.)
+3. Under **Environment secrets** click **Add environment secret** once per row
+   (Name exactly as written, Value = the value):
 
 | Name | Value |
 | --- | --- |
@@ -239,7 +248,7 @@ backup taken before the bad deploy (section 3) after rolling back the code.
 
 | Symptom | Likely cause / fix |
 | --- | --- |
-| Deploy: `Missing repository secrets` | a secret from 2.6 is missing or misspelled |
+| Deploy: `Missing repository secrets` | a secret from 2.6 is missing or misspelled, or was added as a repository secret instead of in the `production` environment |
 | Deploy: `Host key verification failed` | `DEPLOY_KNOWN_HOSTS` is wrong or the server was rebuilt; redo 2.5 and update the secret |
 | Deploy: `Permission denied (publickey)` | `DEPLOY_SSH_KEY` incomplete (BEGIN/END lines?) or the key line is missing from `authorized_keys` (2.4) |
 | Deploy: `bash: .../ordinode-deploy: No such file` | 2.2 not done |

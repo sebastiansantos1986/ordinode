@@ -28,6 +28,10 @@ if [ "${1:-}" = "--yes" ]; then yes=1; shift; fi
 dump=$1
 [ -r "$dump" ] || die "cannot read $dump"
 gzip -t "$dump" || die "$dump is not a valid gzip file"
+# A dump cut short at a statement boundary would load "successfully" with
+# tables or rows missing: require pg_dump's completion marker.
+complete() { zcat "$1" | tail -n 5 | grep -q "PostgreSQL database dump complete"; }
+complete "$dump" || die "$dump is incomplete (no 'dump complete' marker)"
 
 container_env() { docker exec "$CONTAINER" printenv "$1" 2>/dev/null || true; }
 [ "$(docker inspect -f '{{.State.Running}}' "$CONTAINER" 2>/dev/null)" = "true" ] ||
@@ -50,6 +54,7 @@ safety="$BACKUP_DIR/ordinode-pre-restore-$(date +%Y%m%d-%H%M%S).sql.gz"
 log "safety dump of the current database -> $safety"
 docker exec "$CONTAINER" pg_dump -U "$DB_USER" -d "$DB_NAME" --clean --if-exists --no-owner --no-privileges |
 	gzip -9 >"$safety" || die "safety dump failed; nothing was changed"
+complete "$safety" || die "safety dump $safety is incomplete; nothing was changed"
 
 restart_app() { docker start "$APP_CONTAINER" >/dev/null && log "started $APP_CONTAINER"; }
 log "stopping $APP_CONTAINER"
