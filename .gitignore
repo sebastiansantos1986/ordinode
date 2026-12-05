@@ -10,3 +10,6 @@ coverage.*
 .DS_Store
 .idea/
 .vscode/
+
+# Throwaway test keys for internal/cms fixtures (see internal/cms/testdata/README)
+!internal/cms/testdata/*.key
