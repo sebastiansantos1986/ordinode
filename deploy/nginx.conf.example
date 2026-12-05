@@ -19,7 +19,11 @@ server {
     ssl_certificate_key /etc/ssl/mdm/privkey.pem;
     ssl_protocols       TLSv1.2 TLSv1.3;
 
-    # Ask for a client certificate without validating it here.
+    # Ask for a client certificate without validating it here. Ordinode
+    # verifies it. Never validate here: a remote-locked PC that was offline
+    # longer than its 90-day agent certificate must still reach
+    # /agent/v1/lock and /agent/v1/renew with the EXPIRED certificate
+    # (docs/remote-lock-windows.md, prerequisites).
     ssl_verify_client optional_no_ca;
 
     client_max_body_size 32m;

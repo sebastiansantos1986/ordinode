@@ -15,6 +15,9 @@
 {$MDM_DOMAIN}, {$MDM_ENROLL_DOMAIN} {
 	tls {
 		client_auth {
+			# "request": ask, never validate (Ordinode verifies). Expired
+			# agent certificates must reach /agent/v1/lock and /renew
+			# (remote lock, docs/remote-lock-windows.md).
 			mode request
 		}
 	}

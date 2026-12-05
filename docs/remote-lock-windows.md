@@ -19,7 +19,7 @@ they are easy to change):
 | Desktop window at sign-in | a few seconds (no Explorer kill) | `Invoke-LockEnforcement` |
 | Unlock codes on the server | AES-256-GCM when `MDM_SECRETS_KEYS` is set; **without a key: still allowed, stored in clear text, startup warning + console warning** | `MDM_SECRETS_REQUIRED=true` refuses locks without a key instead |
 | BitLocker step on lock | none | — |
-| Lost PC whose agent is refused (401 agent_revoked / agent_unknown) | releases the lock itself after 30 days by the server's clock (≥ 20 checks) | `$LockRelease401Days` / `$LockRelease401MinCount` in `OrdinodeAgent.ps1` (0 = never) |
+| Kept unlock code of a forgotten lock | 1 year, or until an admin deletes it | `MDM_REMOTE_LOCK_KEEP_CODE_DAYS` (1–3650) |
 
 ## What a lock does
 
@@ -213,35 +213,52 @@ through `POST .../remote-lock/unlock-code` for that device ID even after the rec
 
 What the PC does if it comes back: while its agent is still accepted (record not deleted, agent not
 revoked) it is told to unlock (logged and audited `remote_lock.untracked_unlock`). After the record or
-agent is gone its agent gets **401** and the PC **stays locked** — the user needs the kept code. As a
-last resort the agent releases the lock itself after **30 days of nothing but such 401s** (at least 20
-checks; default, `$LockRelease401Days`). Only a 401 that counts:
+agent is gone its agent gets **401** and the PC **stays locked for good**: a locked PC never releases the
+lock on its own (decision, fourth review: an earlier 30-day self-release after repeated 401s kept
+creating bypasses and was removed). It is unlocked only by the console, the break-glass code (current or
+an earlier one, see "One agent per code") or the exempt local Administrator — so keep the code.
 
-- the server says why and it is final: the 401 body's code is `agent_revoked` or `agent_unknown`. The
-  server gives these codes only on the two lock routes and only for a certificate it really issued to
-  an agent (`pki.LocalCA.VerifyIssued`); anything else is a bare `unauthorized` and does not count;
-- the time is the **server's** `Date` header (it comes over the validated TLS connection), never the
-  PC's own clock, so moving the PC's clock forward does not speed the release up;
-- the agent's own certificate was not expired at that server time.
+**401 reason codes** (logged by the agent, nothing acts on them): on the lock routes and renew, a 401 for
+a certificate this CA really issued to an agent says `agent_revoked`, `agent_unknown` or
+`cert_superseded` (the agent renewed and this is its old certificate). Anything else is a bare
+`unauthorized`.
 
-Any other answer resets the count. A 401 cannot simply be forged: the server's TLS certificate is
-validated by Windows, or pinned with `-ServerCACertificate`. **Recommendation: install the agent with
-`-ServerCACertificate` (CA pin) on every PC that may be remote-locked**, so that only Ordinode itself can
-produce these answers; with the Windows trust store alone, anyone holding a publicly trusted certificate
-for the server's host name could. (The agent does not report whether it is pinned yet, so the console
-cannot warn per PC; check `pin_server_ca` in `C:\ProgramData\Ordinode\agent.json`.)
+**Lost renewal response.** Renew replaces the agent certificate and revokes the old one. If the agent
+never gets the response it still holds only the old certificate. The server then lets that **previous**
+certificate renew again as long as its successor was never used (marked used at its first
+authenticated request), at most 3 times (audited `agent.renewed` with `via_previous_certificate`). This
+applies to every agent, locked or not; a locked agent that sees `cert_superseded` on the lock check
+renews right away.
 
 **Expired agent certificates.** Agent certificates last 90 days and are renewed in the background. A
 locked PC that was offline longer than that would otherwise get 401 forever. So the server accepts an
 expired agent certificate that is otherwise valid (our CA's signature, client certificate, serial
 recorded with this fingerprint, agent template, not revoked, bound to an active agent) on exactly three
-routes: the lock check, the lock report and **renew**. The agent renews an expired or nearly expired
-certificate before anything else. Every other agent route stays strict. Behind a reverse proxy (client
-certificate header mode) the proxy must pass expired client certificates on these paths too (e.g.
-nginx `ssl_verify_client optional_no_ca` and let Ordinode verify).
+routes: the lock check, the lock report and **renew**, and only **up to one year after expiry**.
+**Renew** with an expired certificate is allowed only while the agent's device has an active or
+unconfirmed remote lock; any other agent with an expired certificate re-enrolls with a token, as
+before. The agent renews an expired or nearly expired certificate before anything else. Every other
+agent route stays strict. Behind a reverse proxy see the prerequisites below.
 
-**Tombstones are purged** 60 days after Forget (30 days of self-release plus a margin; at start and
-daily, audited `remote_lock.tombstone_purged`). After that the code is gone.
+**Kept codes (tombstones)** of forgotten locks are kept until an admin deletes them (Remote lock card:
+*Delete kept code*, `POST .../remote-lock/delete-kept-code`, audited `remote_lock.tombstone_deleted`) or
+for `MDM_REMOTE_LOCK_KEEP_CODE_DAYS` (default **365**), then purged (at start and daily, audited
+`remote_lock.tombstone_purged`). The tombstone index entry is written before the tombstone (a failure
+fails Forget without changing anything) and re-built at start from the existing devices.
+
+### Prerequisites for using remote lock
+
+- **CA pin on the agents** (`Install-OrdinodeAgent.ps1 -ServerCACertificate`) for every PC that may be
+  remote-locked: then only Ordinode itself can answer the agent (lock, unlock, reports). The agent does
+  not report whether it is pinned yet, so the console cannot warn per PC; check `pin_server_ca` in
+  `C:\ProgramData\Ordinode\agent.json`.
+- **Reverse proxy** (client certificate header mode): it must pass client certificates to Ordinode
+  **without validating them**, including expired ones, at least on `/agent/v1/renew` and
+  `/agent/v1/lock*` — nginx `ssl_verify_client optional_no_ca;`, Caddy `client_auth { mode request }`
+  (both as in `deploy/`). A proxy that validates expiry (`ssl_verify_client on`/`optional`, Caddy
+  `verify_if_given`/`require_and_verify`) would strand a locked PC that was offline longer than 90 days.
+  Listed in docs/OPERATIONS.md (deployment checklist).
+- `MDM_SECRETS_KEYS` set (unlock codes encrypted), see above.
 
 The agent protocol is desired state: the agent sends the lock it applies, the server answers what it
 should apply. A lost response, a reinstall or a week offline converge on the next check. If the PC
@@ -318,10 +335,11 @@ Then unlock in the console so it stops asking the agent to lock.
 | M4 code kept after the lock ended | cleared on unlocked / used / failed lock / cancelled before delivery |
 | Re-review H1(a) | link approval onto a locked PC → 409; device-bound enrollment allowed, earlier codes stay revealable (labelled) |
 | Re-review H1(b) | lock record moves with the agent (link approval, admin link, MDM merge), audited `remote_lock.moved`; deletions on those paths guarded; one mutex for lock records in core and agentapi |
-| Re-review M-a | Forget needs the typed name, shows the codes, keeps a sealed tombstone (revealable after delete); honest texts; agent releases after 30 days of 401 |
+| Re-review M-a | Forget needs the typed name, shows the codes, keeps a sealed tombstone (revealable after delete); honest texts (the 30-day self-release added then was removed in the fourth pass) |
 | Re-review M-b | unreadable code: lock delivered without break-glass, audited once |
-| Third pass HIGH | expired agent certificates accepted on lock check / report / renew only; 401 reason codes; self-release counts only revoked/unknown 401s, by the server's Date, with an unexpired own certificate |
-| Third pass LOW | failed merge moves the lock back; tombstones purged after 60 days; CA pin recommended (documented); AAD transplant limit documented |
+| Third pass HIGH | expired agent certificates accepted on lock check / report / renew only; 401 reason codes |
+| Third pass LOW | failed merge moves the lock back; tombstone purge; CA pin recommended (documented); AAD transplant limit documented |
+| Fourth pass HIGH | **self-release removed** (a locked PC stays locked); superseded certificates reported as `cert_superseded`, the previous certificate may renew while its successor is unused; expired-certificate renew only for locked devices and < 1 year past expiry; kept codes for 1 year or until deleted, index written first and repaired at start; proxy and CA pin prerequisites |
 | Re-review LOW | rights removed only after delete; uninstall keeps PendingAccountCleanup on failure; mutex timeout skips (except sign-in/install/uninstall); start-up sealing pass; key rotation guidance; VM steps 21–23 |
 | LOW | 500-character limits (400), bidi stripped, agent < 2.3.0 → 409, break-glass account denied network/RDP/batch/service logon, undeletable account disabled + retried, 3 s instead of 5 s and precompiled helpers, VM checklist steps 15–20 |
 
@@ -413,18 +431,16 @@ Take a snapshot first.
     installer while a sign-in task runs succeeds (the DLL is loaded from bytes, not locked).
 23. The 3 s pause: the message box appears and the session ends about 3 s later (compare with step 16).
     Also: Forget a locked VM's lock in the console, delete its record, and check the VM stays locked
-    (the kept code unlocks it); with `$LockRelease401Days` temporarily set to 0.001 in the installed
-    script, check it releases itself after the next 401 checks.
+    for good (also after days of 401 and with its clock moved forward); the kept code unlocks it.
 24. Expired certificate (Windows PowerShell 5.1): lock a VM, shut it down, on the server advance time or
     issue the agent a short-lived certificate (lab build), boot the VM after the certificate expired:
     it still receives the lock and renews (agent.log "Renewed the agent certificate"), heartbeats work
-    again.
-25. 401 parsing on 5.1: revoke an *unlocked* test VM's agent, run the agent with `-Popups` once and check
-    agent.log; then lock-and-revoke is impossible (409), so for the count test use a lab build that
-    skips the guard, or check with `Get-ErrorReason` / `Get-ResponseDate` on a manual
-    `Invoke-RestMethod` 401 that the reason is `agent_revoked` and the date is the server's.
-26. Clock: with the VM locked and its agent refused (lab build), set the VM clock 40 days ahead: no
-    release (the server's Date is used).
+    again. The same with an *unlocked* VM: no renewal (re-enroll with a token).
+25. Lost renewal response: block the renew response once (e.g. a firewall rule after the request is
+    sent, or a lab proxy that drops it); the agent keeps its old certificate, the next lock check logs
+    `cert_superseded` and renews; heartbeats work again.
+26. 401 parsing on 5.1: revoke an *unlocked* test VM's agent and check agent.log shows the reason
+    (`agent_revoked`) from `Get-ErrorReason`.
 
 ## Questions for Sebastian
 

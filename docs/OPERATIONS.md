@@ -164,6 +164,19 @@ On GitHub: **Actions > Deploy > Run workflow** (branch `main`, leave
 *rollback_to* empty) > **Run workflow**. It should finish green within a few
 minutes. From now on every merge to `main` deploys itself after CI passes.
 
+### 2.7a Remote lock prerequisites (Windows agents)
+
+Before anyone uses **Lock computer** on Windows PCs (docs/remote-lock-windows.md):
+
+- [ ] The reverse proxy passes client certificates to Ordinode **without validating them** — expired
+      ones included — on `/agent/v1/` (nginx `ssl_verify_client optional_no_ca;`, Caddy
+      `client_auth { mode request }`, as in `deploy/`). A validating proxy strands a locked PC that was
+      offline longer than its 90-day agent certificate.
+- [ ] Agents on lockable PCs are installed with `-ServerCACertificate` (CA pin).
+- [ ] `MDM_SECRETS_KEYS` is set (unlock codes encrypted in the database); old keys stay listed until
+      the locks that used them have ended.
+- [ ] `MDM_REMOTE_LOCK_KEEP_CODE_DAYS` reviewed (default 365: how long a forgotten lock's code is kept).
+
 ### 2.8 Install nightly database backups
 
 **server** (one command):
