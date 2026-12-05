@@ -453,6 +453,24 @@ function Get-StatusCode($ErrorRecord) {
   try { return [int]$ErrorRecord.Exception.Response.StatusCode } catch { return 0 }
 }
 
+# The error code of an Ordinode error response ({"error":{"code":...}}), '' when there is none.
+function Get-ErrorReason($ErrorRecord) {
+  try { return [string](([string]$ErrorRecord.ErrorDetails.Message | ConvertFrom-Json).error.code) } catch { return '' }
+}
+
+# The server's Date header of an error response (UTC), $null when missing. It came over the TLS
+# connection to the validated (optionally pinned) server, unlike this computer's clock.
+function Get-ResponseDate($ErrorRecord) {
+  try {
+    $response = $ErrorRecord.Exception.Response
+    $value = $null
+    if ($response -is [Net.HttpWebResponse]) { $value = $response.Headers['Date'] }      # Windows PowerShell 5.1
+    elseif ($response.Headers.Date) { return $response.Headers.Date.UtcDateTime }        # PowerShell 7
+    if (-not $value) { return $null }
+    return [DateTime]::Parse($value, [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::AdjustToUniversal -bor [Globalization.DateTimeStyles]::AssumeUniversal)
+  } catch { return $null }
+}
+
 # Enrolls with the stored enrollment token (or MDM install ticket "ticket:...").
 # 409 means "the device has not confirmed the MDM install yet" (tickets only): retry for ~10 minutes,
 # then keep the ticket for the next scheduled run.
@@ -513,9 +531,23 @@ function Update-OrdinodeCertificate($Certificate) {
   Write-AgentLog 'Renewed the agent certificate'
 }
 
+# An expired (or nearly expired) certificate is renewed before anything else: the server accepts an
+# expired agent certificate for renew (and the remote lock check), nowhere else.
+function Update-ExpiringAgentCertificate($Certificate) {
+  if (-not $Certificate -or $Certificate.NotAfter -gt (Get-Date).AddDays(1)) { return $Certificate }
+  try {
+    Update-OrdinodeCertificate $Certificate
+    return (Get-AgentCertificate)
+  } catch {
+    Write-AgentLog ("Renewing the expired agent certificate failed: " + $_.Exception.Message)
+    return $Certificate
+  }
+}
+
 function Send-OrdinodeReport($Snapshot) {
   $certificate = Get-AgentCertificate
   if (-not $certificate) { throw 'The agent certificate is missing from Cert:\LocalMachine\My.' }
+  $certificate = Update-ExpiringAgentCertificate $certificate
   $heartbeat = [ordered]@{
     seen_at = $Snapshot.captured_at
     hostname = $Snapshot.hostname
@@ -1230,21 +1262,42 @@ function Set-LockStateField($State, [string]$Name, $Value) {
   $State | Add-Member -NotePropertyName $Name -NotePropertyValue $Value -Force
 }
 
-# Counts a 401 from the server while locked; after $LockRelease401Days of nothing but 401 (at least
-# $LockRelease401MinCount of them) the lock is released locally: the agent was revoked or its device
-# deleted, so no console unlock can ever arrive. Callers hold the lock mutex.
-function Register-LockUnauthorized {
+# A stored time ("o" format string, or a DateTime after a JSON round trip) as UTC; $null if unusable.
+function ConvertTo-UtcDate($Value) {
+  if ($Value -is [DateTime]) {
+    if ($Value.Kind -eq [DateTimeKind]::Unspecified) { return [DateTime]::SpecifyKind($Value, [DateTimeKind]::Utc) }
+    return $Value.ToUniversalTime()
+  }
+  if (-not $Value) { return $null }
+  try { return [DateTime]::Parse([string]$Value, [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::RoundtripKind).ToUniversalTime() } catch { return $null }
+}
+
+# Counts a 401 from the server while locked; after $LockRelease401Days of nothing but such 401s (at
+# least $LockRelease401MinCount of them) the lock is released locally: the agent was revoked or its
+# device deleted, so no console unlock can ever arrive. A 401 counts only when
+#   - the server says why and it is final: "agent_revoked" or "agent_unknown" (the server accepts an
+#     expired agent certificate on the lock routes, so an old certificate never causes these);
+#   - it carries the server's Date header: elapsed time is measured with the server's clock, never
+#     with this computer's (moving the local clock forward does not speed the release up);
+#   - this agent's certificate was not expired at that server time.
+# Callers hold the lock mutex.
+function Register-LockUnauthorized([string]$Reason, $ServerDate, $CertificateNotAfter) {
   $state = Get-OrdinodeLockState
   if (-not (Test-OrdinodeLocked $state) -or $LockRelease401Days -le 0) { return }
-  $now = (Get-Date).ToUniversalTime()
-  $since = $null
-  try { if ($state.Unauthorized401Since) { $since = [DateTime]::Parse($state.Unauthorized401Since, [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::RoundtripKind).ToUniversalTime() } } catch { }
+  if ($Reason -notin @('agent_revoked', 'agent_unknown')) { Write-AgentLog "Lock: 401 ($Reason) not counted toward self-release"; return }
+  if (-not $ServerDate) { Write-AgentLog 'Lock: 401 without a server date not counted toward self-release'; return }
+  $now = ([DateTime]$ServerDate).ToUniversalTime()
+  if ($CertificateNotAfter -and ([DateTime]$CertificateNotAfter).ToUniversalTime() -lt $now) {
+    Write-AgentLog 'Lock: 401 with an expired agent certificate not counted toward self-release'
+    return
+  }
+  $since = ConvertTo-UtcDate $state.Unauthorized401Since
   $count = 0
   [void][int]::TryParse([string]$state.Unauthorized401Count, [ref]$count)
   if (-not $since -or $since -gt $now) { $since = $now; $count = 0 }
   $count++
   if (($now - $since).TotalDays -ge $LockRelease401Days -and $count -ge $LockRelease401MinCount) {
-    Write-AgentLog ("Lock {0}: refused by the server (401) for {1:N0} days ({2} checks): releasing the lock on this computer" -f $state.LockId, ($now - $since).TotalDays, $count)
+    Write-AgentLog ("Lock {0}: refused by the server ({1}) for {2:N0} days by the server's clock ({3} checks): releasing the lock on this computer" -f $state.LockId, $Reason, ($now - $since).TotalDays, $count)
     Disable-OrdinodeLock -Via 'local' -NoReport
     return
   }
@@ -1288,10 +1341,14 @@ function Invoke-OrdinodeLockCheck($Certificate) {
     $instruction = Invoke-Ordinode 'Get' ('/lock?applied=' + [uri]::EscapeDataString($applied)) $null $Certificate
   } catch {
     $code = Get-StatusCode $_
+    $reason = Get-ErrorReason $_
+    $serverDate = Get-ResponseDate $_
     if ($code -notin @(404, 501)) { Write-AgentLog ("Lock check failed: " + $_.Exception.Message) }
+    $notAfter = $null
+    if ($Certificate -and $Certificate.PSObject.Properties['NotAfter']) { $notAfter = $Certificate.NotAfter }
     Use-LockMutex {
       Invoke-PendingAccountCleanup
-      if ($code -eq 401) { Register-LockUnauthorized }
+      if ($code -eq 401) { Register-LockUnauthorized $reason $serverDate $notAfter }
       Invoke-LockEnforcement
     }
     return
@@ -1355,6 +1412,7 @@ function Invoke-OrdinodePopups {
   Enable-ServerCAPinning
   $certificate = Get-AgentCertificate
   if (-not $certificate) { return }  # not enrolled yet
+  $certificate = Update-ExpiringAgentCertificate $certificate
   try { Invoke-OrdinodeLockCheck $certificate } catch { Write-AgentLog ("Lock: " + $_.Exception.Message) }
   Complete-OrdinodePopups $certificate
   if (-not (Test-Path -LiteralPath $PopupScript)) { return }

@@ -395,37 +395,91 @@ Describe 'Ordinode remote lock' {
   }
 
   Context 'lost and forgotten: release after 30 days of 401' {
-    It 'counts 401s while locked, resets on any answer, and releases after the period' {
+    BeforeEach {
       Invoke-TestInstruction ([pscustomobject]@{ action = 'lock'; id = 'L1'; message = 'm'; unlock_code = $global:LockCode }) | Out-Null
+      $global:LockTest.serverDate = [DateTime]::new(2027, 1, 1, 0, 0, 0, [DateTimeKind]::Utc)
+      $global:LockTest.reason = 'agent_revoked'
       Mock Get-StatusCode { 401 }
-      Invoke-OrdinodeLockCheck 'cert'
-      $global:LockTest.reg.Status | Should -Be 'locked'
+      Mock Get-ErrorReason { $global:LockTest.reason }
+      Mock Get-ResponseDate { $global:LockTest.serverDate }
+      # A certificate valid until well after the test's server dates.
+      $global:LockTest.cert = [pscustomobject]@{ NotAfter = [DateTime]::new(2027, 6, 1, 0, 0, 0, [DateTimeKind]::Utc) }
+    }
+
+    It 'counts revoked/unknown 401s by the server clock, resets on any answer, releases after the period' {
+      Invoke-OrdinodeLockCheck $global:LockTest.cert
       $global:LockTest.reg.Unauthorized401Count | Should -Be '1'
-      $first = $global:LockTest.reg.Unauthorized401Since
-      $first | Should -Not -BeNullOrEmpty
+      (ConvertTo-UtcDate $global:LockTest.reg.Unauthorized401Since).ToString('yyyy-MM-dd') | Should -Be '2027-01-01'
       # Any answer resets the streak.
       Mock Invoke-Ordinode { if ($Method -eq 'Get') { return [pscustomobject]@{ action = 'lock'; id = 'L1'; message = 'm' } } }
-      Invoke-OrdinodeLockCheck 'cert'
+      Invoke-OrdinodeLockCheck $global:LockTest.cert
       $global:LockTest.reg.Unauthorized401Since | Should -BeNullOrEmpty
-      # 31 days of nothing but 401 (and enough checks): released, nothing to report.
       Mock Invoke-Ordinode { throw '401' }
-      $old = (Get-Date).ToUniversalTime().AddDays(-31).ToString('o')
-      $global:LockTest.reg | Add-Member -NotePropertyName Unauthorized401Since -NotePropertyValue $old -Force
-      $global:LockTest.reg | Add-Member -NotePropertyName Unauthorized401Count -NotePropertyValue '5' -Force
-      Invoke-OrdinodeLockCheck 'cert'
-      $global:LockTest.reg.Status | Should -Be 'locked'   # not enough checks yet
-      $global:LockTest.reg.Unauthorized401Count = '40'
-      Invoke-OrdinodeLockCheck 'cert'
+      for ($i = 0; $i -lt 25; $i++) {
+        Invoke-OrdinodeLockCheck $global:LockTest.cert
+        $global:LockTest.serverDate = $global:LockTest.serverDate.AddHours(1)
+      }
+      $global:LockTest.reg.Status | Should -Be 'locked'   # many checks, but only a day by the server's clock
+      $global:LockTest.serverDate = $global:LockTest.serverDate.AddDays(31)
+      Invoke-OrdinodeLockCheck $global:LockTest.cert
       $global:LockTest.reg | Should -BeNullOrEmpty
       $global:LockTest.task | Should -Be $false
       $global:LockTest.notice.caption.value | Should -Be 'Company notice'
       ($global:LockTest.log -join "`n") | Should -Match 'releasing the lock'
     }
 
+    It 'ignores the local clock: moving it forward does not release (clock skew)' {
+      Mock Get-Date { [DateTime]::new(2031, 1, 1, 0, 0, 0, [DateTimeKind]::Utc) }   # local clock 4 years ahead
+      for ($i = 0; $i -lt 30; $i++) {
+        Invoke-OrdinodeLockCheck $global:LockTest.cert
+        $global:LockTest.serverDate = $global:LockTest.serverDate.AddMinutes(2)
+      }
+      $global:LockTest.reg.Status | Should -Be 'locked'
+      $global:LockTest.reg.Unauthorized401Count | Should -Be '30'
+    }
+
+    It 'does not count a 401 without a server date' {
+      $global:LockTest.serverDate = $null
+      Invoke-OrdinodeLockCheck $global:LockTest.cert
+      $global:LockTest.reg.Unauthorized401Since | Should -BeNullOrEmpty
+    }
+
+    It 'does not count a 401 while its own certificate is expired' {
+      $global:LockTest.cert = [pscustomobject]@{ NotAfter = [DateTime]::new(2026, 12, 1, 0, 0, 0, [DateTimeKind]::Utc) }
+      Invoke-OrdinodeLockCheck $global:LockTest.cert
+      $global:LockTest.reg.Unauthorized401Since | Should -BeNullOrEmpty
+      ($global:LockTest.log -join "`n") | Should -Match 'expired agent certificate not counted'
+    }
+
+    It 'does not count a 401 with another reason' {
+      foreach ($r in 'unauthorized', '', 'agent_expired') {
+        $global:LockTest.reason = $r
+        Invoke-OrdinodeLockCheck $global:LockTest.cert
+      }
+      $global:LockTest.reg.Unauthorized401Since | Should -BeNullOrEmpty
+      $global:LockTest.reason = 'agent_unknown'
+      Invoke-OrdinodeLockCheck $global:LockTest.cert
+      $global:LockTest.reg.Unauthorized401Count | Should -Be '1'
+    }
+
     It 'does not count while not locked' {
-      Mock Get-StatusCode { 401 }
-      Invoke-OrdinodeLockCheck 'cert'
+      Invoke-TestInstruction ([pscustomobject]@{ action = 'unlock'; id = 'L1' }) | Out-Null
+      $global:LockTest.reg = $null
+      Invoke-OrdinodeLockCheck $global:LockTest.cert
       $global:LockTest.reg | Should -BeNullOrEmpty
+    }
+  }
+
+  Context 'error parsing' {
+    It 'reads the reason code from the error body' {
+      $err = [pscustomobject]@{ ErrorDetails = [pscustomobject]@{ Message = '{"error":{"code":"agent_revoked","message":"unauthorized"}}' } }
+      Get-ErrorReason $err | Should -Be 'agent_revoked'
+      Get-ErrorReason ([pscustomobject]@{ ErrorDetails = [pscustomobject]@{ Message = 'not json' } }) | Should -Be ''
+      Get-ErrorReason ([pscustomobject]@{}) | Should -Be ''
+      Get-ResponseDate ([pscustomobject]@{}) | Should -BeNullOrEmpty
+      (ConvertTo-UtcDate '2027-01-01T00:00:00.0000000Z').Hour | Should -Be 0
+      (ConvertTo-UtcDate ([DateTime]::new(2027, 1, 1, 0, 0, 0, [DateTimeKind]::Utc))).Day | Should -Be 1
+      ConvertTo-UtcDate 'garbage' | Should -BeNullOrEmpty
     }
   }
 
