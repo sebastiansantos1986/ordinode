@@ -1929,13 +1929,30 @@
       codeSlot, slot);
   }
 
-  function showUnlockCode(slot, c) {
+  // codeRow: one code with its Copy button.
+  function codeRow(code, label) {
+    return h('div', { class: 'secret' }, h('code', { class: 'mono', 'aria-label': label, text: code }),
+      button('Copy', function () { copyText(code, label); }, 'btn-small', { 'aria-label': 'Copy ' + label.toLowerCase() }));
+  }
+
+  // showUnlockCode shows the current code and, labelled, the codes of agents that were replaced
+  // while the PC was locked (that PC may still be locked with one of them). onHide: after Hide.
+  function showUnlockCode(slot, c, onHide) {
     clear(slot);
-    var hide = button('Hide code', function () { clear(slot); });
+    var hide = button('Hide code', function () { clear(slot); if (onHide) onHide(); });
+    var prev = c.previous || [];
     var panel = h('div', { class: 'confirm', role: 'group', 'aria-label': 'Unlock code' },
-      h('div', { class: 'secret' }, h('code', { class: 'mono', text: c.code }), button('Copy', function () { copyText(c.code, 'Unlock code'); }, 'btn-small'), hide),
-      h('p', { text: 'On the locked PC: at the sign-in screen choose Other user, type .\\' + c.account + ' as the user name and this code as the password ' +
-        '(capital letters, with the dashes). The PC unlocks within about a minute and signs that account out again; the user then signs in normally. The code works once.' }));
+      c.forgotten ? h('p', { class: 'warn', text: 'This lock was forgotten. Keep the code: if the computer comes back still locked, it is the way to unlock it.' }) : null,
+      c.code ? [h('h3', { text: prev.length ? 'Current unlock code' : 'Unlock code' }), codeRow(c.code, 'Unlock code')] : null,
+      prev.length ? [
+        h('h3', { text: 'Earlier unlock codes (' + prev.length + ')' }),
+        h('p', { text: 'The lock was handed to another agent of this computer record (reinstall or a new enrollment). ' +
+          'A computer that still runs the replaced agent may still be locked with one of these codes: try them if the current one is refused.' }),
+        prev.map(function (p, i) { return [codeRow(p.code, 'Earlier unlock code ' + (i + 1)), h('p', { class: 'cmd-note', text: 'Replaced ' + fmtTime(p.rotated_at) + ' (agent ' + short(p.agent_id) + ')' })]; })
+      ] : null,
+      h('p', { text: 'On the locked PC: at the sign-in screen choose Other user, type .\\' + c.account + ' as the user name and the code as the password ' +
+        '(capital letters, with the dashes). The PC unlocks within about a minute and signs that account out again; the user then signs in normally. A code works once.' }),
+      h('div', { class: 'form-actions' }, hide));
     slot.append(panel);
     hide.focus();
   }
@@ -1979,20 +1996,29 @@
     var titleId = nextId('dlg');
     var errEl = h('p', { class: 'form-error', role: 'alert' });
     var reason = h('input', { type: 'text', maxlength: '500', required: true, autocomplete: 'off' });
+    var typed = h('input', { type: 'text', autocomplete: 'off', spellcheck: 'false', required: true, placeholder: name });
     var prev = document.activeElement;
     function close() { clear(slot); if (prev && prev.focus && document.contains(prev)) prev.focus(); }
     var ok = button('Forget lock', null, 'btn-danger');
     ok.addEventListener('click', busy(ok, function () {
       errEl.textContent = '';
       if (!reason.value.trim()) { errEl.textContent = 'Enter a reason (it goes to the audit log).'; reason.focus(); return null; }
-      return api('POST', '/devices/' + enc(d.id) + '/remote-lock/forget', { reason: reason.value.trim() })
-        .then(function () { clear(slot); toast('Lock forgotten'); ctx.reload(); }, function (e) { errEl.textContent = errMsg(e); });
+      if (typed.value.trim().toLowerCase() !== String(name).trim().toLowerCase()) { errEl.textContent = 'Type ' + name + ' to confirm.'; typed.focus(); return null; }
+      return api('POST', '/devices/' + enc(d.id) + '/remote-lock/forget', { reason: reason.value.trim(), confirm_name: typed.value.trim() })
+        .then(function (codes) {
+          toast('Lock forgotten');
+          // Show the kept code(s) before the page reloads: the admin should record them.
+          if (codes && (codes.code || (codes.previous || []).length)) showUnlockCode(slot, codes, function () { ctx.reload(); });
+          else { clear(slot); ctx.reload(); }
+        }, function (e) { errEl.textContent = errMsg(e); });
     }));
     var panel = h('div', { class: 'confirm confirm-danger', role: 'dialog', 'aria-modal': 'false', 'aria-labelledby': titleId },
       h('h3', { id: titleId, text: 'Forget the lock of ' + name + '?' }),
-      h('p', { text: 'Only for a computer that will not come back. Ordinode stops waiting for ' + name + ' to confirm the unlock and deletes the lock record, including the unlock code. ' +
-        'The computer record and its agent can then be deleted. If the computer ever checks in again, it is told to unlock.' }),
+      h('p', { text: 'Only for a computer that will not come back. Ordinode stops waiting for ' + name + ' to confirm the unlock, so its record and agent can be deleted. ' +
+        'The computer itself may stay locked: if it checks in again while its agent is still accepted it is told to unlock; once its record or agent is deleted it releases ' +
+        'the lock on its own only after 30 days of being refused by the server. The unlock code is shown next and stays available under this computer\'s ID; record it.' }),
       field('Reason (audit log)', reason),
+      field('Type ' + name + ' to confirm', typed),
       errEl,
       h('div', { class: 'form-actions' }, ok, button('Cancel', close)));
     panel.addEventListener('keydown', function (ev) { if (ev.key === 'Escape') { ev.preventDefault(); close(); } });
