@@ -434,14 +434,15 @@
   function syncNavLink(a) { a.hidden = a.getAttribute('data-empty') === 'true' && a.getAttribute('aria-current') !== 'page'; }
   function checkNavCount(section) {
     var a = navLink(section);
-    if (!a) return;
+    function set(empty) {
+      subnavEmpty[section] = empty;
+      if (a) { a.setAttribute('data-empty', empty ? 'true' : 'false'); syncNavLink(a); }
+    }
     api('GET', EMPTY_NAV[section] + qs({ limit: 1 }), undefined, null, true).then(function (d) {
-      a.setAttribute('data-empty', items(d).length ? 'false' : 'true');
-      syncNavLink(a);
+      set(!items(d).length);
     }, function (e) {
       // 501: the feature is off on this server. Other errors: keep the link.
-      a.setAttribute('data-empty', isUnavailable(e) ? 'true' : 'false');
-      syncNavLink(a);
+      set(isUnavailable(e));
     });
   }
   function checkEmptyNav() { Object.keys(EMPTY_NAV).forEach(checkNavCount); }
@@ -642,6 +643,32 @@
     history.replaceState(null, '', '#' + cur.path + (s ? '?' + s : ''));
   }
 
+  // Pages that are not in the sidebar live under a parent entry and are
+  // reached through tabs at the top of the page (SUBNAV). PARENT says which
+  // sidebar entry stays highlighted.
+  var SUBNAV = {
+    posture: [['posture', '#/posture', 'Overview'], ['dashboards', '#/posture/dashboards', 'Dashboards'], ['explore', '#/posture/explore', 'Explore'], ['rules', '#/posture/rules', 'Device rules']],
+    'patch-tuesday': [['patch-tuesday', '#/patch-tuesday', 'Patch Tuesday'], ['findings', '#/findings', 'Findings'], ['catalog', '#/catalog', 'Patch catalog'], ['remediations', '#/remediations', 'Remediation drafts']],
+    popups: [['popups', '#/popups', 'User popups'], ['notifications', '#/notifications', 'Patch notifications']],
+    evidence: [['evidence', '#/reports/evidence', 'Evidence reports'], ['audit', '#/audit', 'Audit log']],
+    sources: [['sources', '#/settings/sources', 'Integrations & sources'], ['agents', '#/agents', 'Agents'], ['agent-settings', '#/settings/agent', 'Agent settings'], ['enrollment', '#/enrollment', 'Enrollment invitations'], ['users', '#/settings/users', 'Users'], ['settings', '#/settings', 'API tokens']]
+  };
+  var PARENT = {};
+  Object.keys(SUBNAV).forEach(function (k) { SUBNAV[k].forEach(function (t) { PARENT[t[0]] = k; }); });
+  var subnavEmpty = {}; // tab section -> true when its list is empty on this server
+  function subnav(section) {
+    var tabs = SUBNAV[PARENT[section]];
+    if (!tabs) return null;
+    var nav = h('nav', { class: 'tabs subnav', 'aria-label': 'Section' });
+    tabs.forEach(function (t) {
+      if (subnavEmpty[t[0]] && t[0] !== section) return;
+      var a = h('a', { class: 'tab', href: t[1], text: t[2] });
+      if (t[0] === section) a.setAttribute('aria-current', 'page');
+      nav.append(a);
+    });
+    return nav.children.length > 1 ? nav : null;
+  }
+
   function render() {
     if (!state.auth) { showLogin(''); return; }
     showShell();
@@ -656,7 +683,7 @@
     document.querySelectorAll('#sidebar a[data-section]').forEach(function (a) {
       var sec = a.getAttribute('data-section');
       var was = a.getAttribute('aria-current') === 'page';
-      if (sec === section) a.setAttribute('aria-current', 'page');
+      if (sec === (PARENT[section] || section)) a.setAttribute('aria-current', 'page');
       else a.removeAttribute('aria-current');
       if (EMPTY_NAV[sec]) {
         syncNavLink(a);
@@ -679,6 +706,8 @@
         if (!ctx.alive()) return;
         clear(main);
         if (state.flash) { add(main, state.flash); state.flash = null; }
+        var sn = subnav(section);
+        if (sn) add(main, sn);
         for (var j = 0; j < arguments.length; j++) add(main, arguments[j]);
         applyRole(main);
         var h1 = main.querySelector('h1');

@@ -811,3 +811,9 @@ td.right .btn-link + .btn-link { margin-left: 14px; }
 details.card:not([open]) { display: block; }
 .tbl .trunc.trunc-path { max-width: 320px; }
 .stats + .enc-sources { margin-top: 12px; }
+
+/* Section tabs for pages grouped under one sidebar entry */
+.subnav { margin: -4px 0 2px; }
+.subnav .tab { display: inline-flex; align-items: center; text-decoration: none; }
+.subnav .tab:hover { color: var(--text-2); }
+.subnav .tab[aria-current="page"] { color: var(--primary); box-shadow: inset 0 -2px 0 var(--primary); }

@@ -99,66 +99,56 @@
     <nav class="sidebar" id="sidebar" aria-label="Main">
       <a class="nav-top" href="#/dashboard" data-section="dashboard">
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true" focusable="false"><rect x="3" y="3" width="7" height="7" rx="1.5"></rect><rect x="14" y="3" width="7" height="7" rx="1.5"></rect><rect x="3" y="14" width="7" height="7" rx="1.5"></rect><rect x="14" y="14" width="7" height="7" rx="1.5"></rect></svg>
-        Dashboard
+        Home
       </a>
-      <div class="nav-group" role="group" aria-labelledby="nav-computers">
-        <div class="nav-head" id="nav-computers">
+      <a class="nav-top" href="#/fix-first" data-section="fixfirst">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M13 2 4 14h7l-1 8 9-12h-7l1-8Z"></path></svg>
+        Fix first
+      </a>
+      <div class="nav-group" role="group" aria-labelledby="nav-devices">
+        <div class="nav-head" id="nav-devices">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#A4BCFD" stroke-width="2" stroke-linecap="round" aria-hidden="true" focusable="false"><rect x="4" y="5" width="16" height="11" rx="1.5"></rect><path d="M2 19h20"></path></svg>
-          Computers
+          Devices
         </div>
-        <a class="nav-link" href="#/devices" data-section="devices">Inventory</a>
-        <a class="nav-link" href="#/apps" data-section="apps">App inventory</a>
+        <a class="nav-link" href="#/devices" data-section="devices">Computers</a>
+        <a class="nav-link" href="#/apps" data-section="apps">Apps</a>
         <a class="nav-link" href="#/groups" data-section="groups">Groups</a>
-        <a class="nav-link" href="#/agents" data-section="agents">Agents</a>
-        <a class="nav-link" href="#/popups" data-section="popups">User popups</a>
         <a class="nav-link" href="#/profiles" data-section="profiles">Configuration profiles</a>
         <a class="nav-link" href="#/commands" data-section="commands">Management commands</a>
-        <a class="nav-link" href="#/enrollment" data-section="enrollment">Enrollment invitations</a>
       </div>
-      <div class="nav-group" role="group" aria-labelledby="nav-posture">
-        <div class="nav-head" id="nav-posture">
+      <div class="nav-group" role="group" aria-labelledby="nav-security">
+        <div class="nav-head" id="nav-security">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#A4BCFD" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M12 3 5 6v5c0 4.5 3 8 7 10 4-2 7-5.5 7-10V6l-7-3Z"></path><path d="m9 12 2 2 4-4"></path></svg>
-          Security posture
+          Security
         </div>
         <a class="nav-link" href="#/posture" data-section="posture">Posture</a>
-        <a class="nav-link" href="#/posture/dashboards" data-section="dashboards">Dashboards</a>
-        <a class="nav-link" href="#/posture/explore" data-section="explore">Explore</a>
+        <a class="nav-link" href="#/posture/vulnerabilities" data-section="vulnerabilities">Vulnerabilities</a>
         <a class="nav-link" href="#/encryption" data-section="encryption">Encryption</a>
         <a class="nav-link" href="#/compliance" data-section="compliance">Compliance</a>
-        <a class="nav-link" href="#/fix-first" data-section="fixfirst">Fix first</a>
-        <a class="nav-link" href="#/posture/vulnerabilities" data-section="vulnerabilities">Vulnerabilities</a>
-        <a class="nav-link" href="#/posture/rules" data-section="rules">Device rules</a>
       </div>
-      <div class="nav-group" role="group" aria-labelledby="nav-patch">
-        <div class="nav-head" id="nav-patch">
+      <div class="nav-group" role="group" aria-labelledby="nav-patching">
+        <div class="nav-head" id="nav-patching">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#A4BCFD" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M12 3v12"></path><path d="m7 10 5 5 5-5"></path><path d="M4 20h16"></path></svg>
-          Patch management
+          Patching
         </div>
         <a class="nav-link" href="#/patch-tuesday" data-section="patch-tuesday">Patch Tuesday</a>
-        <a class="nav-link" href="#/findings" data-section="findings">Findings</a>
-        <a class="nav-link" href="#/catalog" data-section="catalog">Patch catalog</a>
-        <a class="nav-link" href="#/remediations" data-section="remediations">Remediation drafts</a>
         <a class="nav-link" href="#/update-plans" data-section="update-plans">Update plans</a>
-        <a class="nav-link" href="#/notifications" data-section="notifications">End-user notifications</a>
       </div>
-      <div class="nav-group" role="group" aria-labelledby="nav-reports">
-        <div class="nav-head" id="nav-reports">
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#A4BCFD" stroke-width="2" stroke-linecap="round" aria-hidden="true" focusable="false"><path d="M4 6h16M4 12h16M4 18h10"></path></svg>
-          Reports
+      <div class="nav-group" role="group" aria-labelledby="nav-endusers">
+        <div class="nav-head" id="nav-endusers">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#A4BCFD" stroke-width="2" stroke-linecap="round" aria-hidden="true" focusable="false"><path d="M4 5h16v11H8l-4 4V5Z"></path></svg>
+          End users
         </div>
-        <a class="nav-link" href="#/reports/evidence" data-section="evidence">Evidence reports</a>
-        <a class="nav-link" href="#/audit" data-section="audit">Audit log</a>
+        <a class="nav-link" href="#/popups" data-section="popups">User popups</a>
       </div>
-      <div class="nav-group" role="group" aria-labelledby="nav-settings">
-        <div class="nav-head" id="nav-settings">
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#A4BCFD" stroke-width="2" stroke-linecap="round" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="3"></circle><path d="M12 2v3M12 19v3M2 12h3M19 12h3M5 5l2 2M17 17l2 2M5 19l2-2M17 7l2-2"></path></svg>
-          Settings
-        </div>
-        <a class="nav-link" href="#/settings/users" data-section="users">Users</a>
-        <a class="nav-link" href="#/settings" data-section="settings">API tokens</a>
-        <a class="nav-link" href="#/settings/sources" data-section="sources">Integrations &amp; sources</a>
-        <a class="nav-link" href="#/settings/agent" data-section="agent-settings">Agent settings</a>
-      </div>
+      <a class="nav-top" href="#/reports/evidence" data-section="evidence">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true" focusable="false"><path d="M4 6h16M4 12h16M4 18h10"></path></svg>
+        Reports
+      </a>
+      <a class="nav-top" href="#/settings/sources" data-section="sources">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="3"></circle><path d="M12 2v3M12 19v3M2 12h3M19 12h3M5 5l2 2M17 17l2 2M5 19l2-2M17 7l2-2"></path></svg>
+        Settings
+      </a>
     </nav>
     <div class="scrim" id="scrim" hidden></div>
     <main id="main" class="main" tabindex="-1"></main>

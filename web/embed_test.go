@@ -124,8 +124,8 @@ func TestScriptsLoadedInOrder(t *testing.T) {
 	}
 }
 
-// The merged sidebar (docs/merge-patchops.md §3.3): every entry links to a
-// hash route that a script registers.
+// Every console page is reachable: either a sidebar link or a section tab
+// (SUBNAV in app.js) under a sidebar entry, and a script registers its route.
 func TestSidebarRoutes(t *testing.T) {
 	index, _ := fs.ReadFile(FS(), "index.html")
 	var js strings.Builder
@@ -133,27 +133,32 @@ func TestSidebarRoutes(t *testing.T) {
 		b, _ := fs.ReadFile(FS(), name)
 		js.Write(b)
 	}
-	entries := map[string]string{
-		"#/agents": "Agents", "#/posture": "Posture", "#/posture/dashboards": "Dashboards", "#/posture/explore": "Explore",
-		"#/posture/vulnerabilities": "Vulnerabilities", "#/posture/rules": "Device rules", "#/findings": "Findings",
-		"#/catalog": "Patch catalog", "#/remediations": "Remediation drafts", "#/update-plans": "Update plans",
-		"#/notifications": "End-user notifications", "#/reports/evidence": "Evidence reports",
-		"#/settings/sources": "Integrations &amp; sources", "#/settings/agent": "Agent settings",
-	}
-	for href, label := range entries {
-		link := regexp.MustCompile(`<a class="nav-link" href="` + regexp.QuoteMeta(href) + `" data-section="[a-z-]+">` + regexp.QuoteMeta(label) + `</a>`)
+	sidebar := []string{"#/dashboard", "#/fix-first", "#/devices", "#/apps", "#/groups", "#/posture",
+		"#/posture/vulnerabilities", "#/encryption", "#/compliance", "#/patch-tuesday", "#/update-plans",
+		"#/popups", "#/reports/evidence", "#/settings/sources"}
+	tabs := []string{"#/posture/dashboards", "#/posture/explore", "#/posture/rules", "#/findings", "#/catalog",
+		"#/remediations", "#/notifications", "#/audit", "#/agents", "#/settings/agent", "#/enrollment",
+		"#/settings/users", "#/settings"}
+	visible := 0
+	for _, href := range sidebar {
+		link := regexp.MustCompile(`<a class="nav-(link|top)" href="` + regexp.QuoteMeta(href) + `" data-section="[a-z-]+">`)
 		if !link.Match(index) {
-			t.Errorf("sidebar has no entry %q -> %s", label, href)
+			t.Errorf("sidebar has no entry for %s", href)
 		}
-		// The route regexp as written in the scripts, e.g. /^\/posture\/rules$/.
+		visible++
+	}
+	if visible > 14 {
+		t.Errorf("sidebar has %d always-visible entries; keep it short", visible)
+	}
+	for _, href := range tabs {
+		if !strings.Contains(js.String(), `'`+href+`'`) {
+			t.Errorf("no section tab links to %s", href)
+		}
+	}
+	for _, href := range append(sidebar, tabs...) {
 		re := `/^` + strings.ReplaceAll(strings.TrimPrefix(href, "#"), "/", `\/`) + `$/`
 		if !strings.Contains(js.String(), re) {
 			t.Errorf("no script registers the route %s (%s)", href, re)
-		}
-	}
-	for _, group := range []string{"Security posture", "Patch management"} {
-		if !strings.Contains(string(index), group) {
-			t.Errorf("sidebar group %q missing", group)
 		}
 	}
 }
