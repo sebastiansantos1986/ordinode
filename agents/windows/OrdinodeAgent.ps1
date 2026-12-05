@@ -616,7 +616,23 @@ $LockCaption = 'This computer is locked'
 $DefaultLockMessage = 'This computer has been locked by your IT department. Please contact IT support.'
 $LockIdPattern = '^[A-Za-z0-9_-]{1,100}$'
 $UnlockCodePattern = '^[A-Z0-9]{4}(-[A-Z0-9]{4}){3}$'
-$AgentScriptPath = Join-Path (Join-Path $env:ProgramFiles 'Ordinode') 'OrdinodeAgent.ps1'
+$AgentProgramDirectory = Join-Path $env:ProgramFiles 'Ordinode'
+$AgentScriptPath = Join-Path $AgentProgramDirectory 'OrdinodeAgent.ps1'
+# Precompiled WTS/LSA helpers (written by the installer) so that the sign-in task does not compile C#
+# at every sign-in (shorter desktop window). Compiled in memory when missing.
+$NativeApiDllPath = Join-Path $AgentProgramDirectory ("OrdinodeNative-{0}.dll" -f $AgentVersion)
+# One process at a time changes or enforces the lock (hourly task, 2-minute task, sign-in task,
+# installer). Creating a Global\ object needs SeCreateGlobalPrivilege, so standard users cannot
+# squat the name.
+$LockMutexName = 'Global\OrdinodeRemoteLock'
+# SIDs of break-glass accounts that could not be deleted yet (retried at every check).
+$AgentRegistryPath = 'HKLM:\SOFTWARE\Ordinode'
+# DEFAULT (pending Sebastian's decision, docs/remote-lock-windows.md): sessions of these RIDs of THIS
+# computer's local accounts are never signed out. 500 = the built-in Administrator (LAPS).
+$LockExemptRids = @(500)
+# The break-glass account may only sign in at the console: network, Remote Desktop, batch and service
+# logons are denied (best effort, removed again with the account).
+$UnlockAccountDeniedRights = @('SeDenyNetworkLogonRight', 'SeDenyRemoteInteractiveLogonRight', 'SeDenyBatchLogonRight', 'SeDenyServiceLogonRight')
 $script:LockChecked = $false
 
 # ---- lock state (registry) ----
@@ -652,6 +668,59 @@ function Remove-OrdinodeLockState {
 }
 
 function Test-OrdinodeLocked($State) { return [bool]($State -and $State.Status -in @('locked', 'locking')) }
+
+# Runs $Script holding the machine-wide lock mutex, so that two Ordinode processes never apply,
+# undo or enforce a lock at the same time; everything that reads the lock state does so inside.
+# After 2 minutes without the mutex it runs anyway (enforcing beats waiting forever).
+function Use-LockMutex([scriptblock]$Script) {
+  $mutex = $null
+  $owned = $false
+  try {
+    $mutex = New-Object Threading.Mutex($false, $LockMutexName)
+    try { $owned = $mutex.WaitOne([TimeSpan]::FromMinutes(2)) }
+    catch [Threading.AbandonedMutexException] { $owned = $true }   # the previous owner died: state is re-read anyway
+    if (-not $owned) { Write-AgentLog 'Lock: another Ordinode process kept the lock mutex for 2 minutes; continuing' }
+  } catch { Write-AgentLog ("Lock: mutex unavailable: " + $_.Exception.Message) }
+  try { & $Script }
+  finally {
+    if ($owned) { try { $mutex.ReleaseMutex() } catch { } }
+    if ($mutex) { $mutex.Dispose() }
+  }
+}
+
+# ---- break-glass accounts that still need deleting ----
+
+function Get-PendingAccountCleanup {
+  try { return @((Get-ItemProperty -LiteralPath $AgentRegistryPath -Name 'PendingAccountCleanup' -ErrorAction Stop).PendingAccountCleanup | Where-Object { $_ }) }
+  catch { return @() }
+}
+
+function Set-PendingAccountCleanup([string[]]$Sids) {
+  $Sids = @($Sids | Where-Object { $_ } | Select-Object -Unique)
+  if (-not $Sids.Count) { Remove-ItemProperty -LiteralPath $AgentRegistryPath -Name 'PendingAccountCleanup' -ErrorAction SilentlyContinue; return }
+  if (-not (Test-Path -LiteralPath $AgentRegistryPath)) { New-Item -Path $AgentRegistryPath -Force | Out-Null }
+  New-ItemProperty -LiteralPath $AgentRegistryPath -Name 'PendingAccountCleanup' -Value ([string[]]$Sids) -PropertyType MultiString -Force | Out-Null
+}
+
+# Removes a break-glass account; when that fails it is disabled and its SID kept for the next check.
+function Remove-UnlockAccountOrDefer([string]$Sid) {
+  if (-not $Sid) { return $true }
+  try { Remove-UnlockAccount $Sid; return $true }
+  catch {
+    Write-AgentLog ("Break-glass account {0} not deleted, will retry: {1}" -f $Sid, $_.Exception.Message)
+    Set-PendingAccountCleanup (@(Get-PendingAccountCleanup) + $Sid)
+    return $false
+  }
+}
+
+function Invoke-PendingAccountCleanup {
+  $left = @()
+  foreach ($sid in @(Get-PendingAccountCleanup)) {
+    try { Remove-UnlockAccount $sid; Write-AgentLog "Break-glass account $sid deleted (retry)" }
+    catch { $left += $sid }
+  }
+  if (@(Get-PendingAccountCleanup).Count -ne $left.Count) { Set-PendingAccountCleanup $left }
+}
 
 # ---- sign-in screen legal notice ----
 
@@ -704,7 +773,9 @@ function Restore-LegalNotice($Saved) {
 function ConvertTo-LockMessage($Text) {
   $t = [string]$Text
   $t = $t -replace "`r`n?", "`n"
-  $t = -join ($t.ToCharArray() | Where-Object { $_ -eq "`n" -or $_ -eq "`t" -or ([int]$_ -ge 0x20 -and [int]$_ -ne 0x7f) })
+  # Control characters and bidi overrides (U+202A-202E, U+2066-2069) are dropped.
+  $t = -join ($t.ToCharArray() | Where-Object { $_ -eq "`n" -or $_ -eq "`t" -or ([int]$_ -ge 0x20 -and [int]$_ -ne 0x7f -and
+      -not ([int]$_ -ge 0x202a -and [int]$_ -le 0x202e) -and -not ([int]$_ -ge 0x2066 -and [int]$_ -le 0x2069)) })
   $t = $t.Trim()
   if ($t.Length -gt 500) { $t = $t.Substring(0, 500).Trim() }
   if (-not $t) { $t = $DefaultLockMessage }
@@ -744,10 +815,11 @@ function Test-LockEnforcerTask {
 # Creates the one-time local account .\OrdinodeUnlock with the unlock code as its password (Windows
 # keeps only the password hash) and returns its SID. Hidden from the sign-in screen's user list:
 # type .\OrdinodeUnlock under "Other user".
-function New-UnlockAccount([string]$Code) {
+# The code arrives as a SecureString built character by character (ConvertFrom-UnlockCode): no cmdlet
+# ever gets it as a plain parameter, so PowerShell module logging (event 4103) cannot record it.
+function New-UnlockAccount([Security.SecureString]$Password) {
   Remove-StaleUnlockAccount
-  $password = ConvertTo-SecureString $Code -AsPlainText -Force
-  $user = New-LocalUser -Name $UnlockAccountName -Password $password -Description $UnlockAccountDescription -PasswordNeverExpires -UserMayNotChangePassword -AccountNeverExpires -ErrorAction Stop
+  $user = New-LocalUser -Name $UnlockAccountName -Password $Password -Description $UnlockAccountDescription -PasswordNeverExpires -UserMayNotChangePassword -AccountNeverExpires -ErrorAction Stop
   try {
     # "Allow log on locally" includes Users; New-LocalUser does not add the account there.
     Add-LocalGroupMember -SID 'S-1-5-32-545' -Member $user.SID -ErrorAction Stop
@@ -757,13 +829,20 @@ function New-UnlockAccount([string]$Code) {
     Remove-LocalUser -SID $user.SID -ErrorAction SilentlyContinue
     throw
   }
+  try { Initialize-NativeApi; [OrdinodeNative]::AddRights($user.SID.Value, [string[]]$UnlockAccountDeniedRights) }
+  catch { Write-AgentLog ("Break-glass account: denying network/RDP sign-in failed (console sign-in only is not enforced): " + $_.Exception.Message) }
   return $user.SID.Value
 }
 
-# Removes the account (by SID, never by name alone) and its profile.
+# Removes the account (by SID, never by name alone), its logon right entries and its profile. If the
+# account cannot be deleted it is disabled (so the known code cannot sign in) and the error thrown.
 function Remove-UnlockAccount([string]$Sid) {
   if ($Sid) {
-    if (Get-LocalUser -SID $Sid -ErrorAction SilentlyContinue) { Remove-LocalUser -SID $Sid -ErrorAction Stop }
+    try { Initialize-NativeApi; [OrdinodeNative]::RemoveAllRights($Sid) } catch { Write-AgentLog ("Break-glass account: removing its logon rights failed: " + $_.Exception.Message) }
+    if (Get-LocalUser -SID $Sid -ErrorAction SilentlyContinue) {
+      try { Remove-LocalUser -SID $Sid -ErrorAction Stop }
+      catch { Disable-LocalUser -SID $Sid -ErrorAction SilentlyContinue; throw }
+    }
     try { Get-CimInstance Win32_UserProfile -Filter ("SID = '{0}'" -f ($Sid -replace "'", '')) -ErrorAction Stop | Remove-CimInstance -ErrorAction Stop }
     catch { Write-AgentLog ("Break-glass profile not removed (still loaded?): " + $_.Exception.Message) }
   }
@@ -779,12 +858,11 @@ function Remove-StaleUnlockAccount {
 
 # ---- sessions (WTS API) ----
 
-function Initialize-SessionApi {
-  if ('OrdinodeSessions' -as [type]) { return }
-  Add-Type -TypeDefinition @'
+$NativeApiSource = @'
 using System;
 using System.Collections.Generic;
 using System.Runtime.InteropServices;
+using System.Security.Principal;
 public static class OrdinodeSessions {
   [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
   struct WTS_SESSION_INFO { public int SessionId; public IntPtr WinStationName; public int State; }
@@ -833,12 +911,83 @@ public static class OrdinodeSessions {
     WTSSendMessage(IntPtr.Zero, id, title, title.Length * 2, text, text.Length * 2, 0x00000030 | 0x00010000 | 0x00040000, timeoutSeconds, out response, false);
   }
 }
+
+// Logon rights of the break-glass account (LSA policy).
+public static class OrdinodeNative {
+  [StructLayout(LayoutKind.Sequential)]
+  struct LSA_UNICODE_STRING { public ushort Length; public ushort MaximumLength; public IntPtr Buffer; }
+  [StructLayout(LayoutKind.Sequential)]
+  struct LSA_OBJECT_ATTRIBUTES { public int Length; public IntPtr RootDirectory; public IntPtr ObjectName; public int Attributes; public IntPtr SecurityDescriptor; public IntPtr SecurityQualityOfService; }
+  [DllImport("advapi32.dll")] static extern uint LsaOpenPolicy(IntPtr systemName, ref LSA_OBJECT_ATTRIBUTES attributes, int access, out IntPtr policy);
+  [DllImport("advapi32.dll")] static extern uint LsaAddAccountRights(IntPtr policy, byte[] sid, LSA_UNICODE_STRING[] rights, int count);
+  [DllImport("advapi32.dll")] static extern uint LsaRemoveAccountRights(IntPtr policy, byte[] sid, bool allRights, LSA_UNICODE_STRING[] rights, int count);
+  [DllImport("advapi32.dll")] static extern int LsaNtStatusToWinError(uint status);
+  [DllImport("advapi32.dll")] static extern uint LsaClose(IntPtr policy);
+  const int PolicyAccess = 0x00000800 | 0x00000010 | 0x00000001;   // LOOKUP_NAMES | CREATE_ACCOUNT | VIEW_LOCAL_INFORMATION
+  const uint StatusObjectNameNotFound = 0xC0000034;
+
+  static IntPtr Open() {
+    var attributes = new LSA_OBJECT_ATTRIBUTES();
+    IntPtr policy;
+    uint status = LsaOpenPolicy(IntPtr.Zero, ref attributes, PolicyAccess, out policy);
+    if (status != 0) throw new System.ComponentModel.Win32Exception(LsaNtStatusToWinError(status));
+    return policy;
+  }
+
+  static byte[] Sid(string sid) {
+    var s = new SecurityIdentifier(sid);
+    var bytes = new byte[s.BinaryLength];
+    s.GetBinaryForm(bytes, 0);
+    return bytes;
+  }
+
+  public static void AddRights(string sid, string[] rights) {
+    var list = new LSA_UNICODE_STRING[rights.Length];
+    for (int i = 0; i < rights.Length; i++) {
+      list[i].Buffer = Marshal.StringToHGlobalUni(rights[i]);
+      list[i].Length = (ushort)(rights[i].Length * 2);
+      list[i].MaximumLength = (ushort)(rights[i].Length * 2 + 2);
+    }
+    IntPtr policy = Open();
+    try {
+      uint status = LsaAddAccountRights(policy, Sid(sid), list, list.Length);
+      if (status != 0) throw new System.ComponentModel.Win32Exception(LsaNtStatusToWinError(status));
+    } finally {
+      LsaClose(policy);
+      foreach (var r in list) Marshal.FreeHGlobal(r.Buffer);
+    }
+  }
+
+  // Removes every right of the account and its LSA account object (no orphaned SID left in policy).
+  public static void RemoveAllRights(string sid) {
+    IntPtr policy = Open();
+    try {
+      uint status = LsaRemoveAccountRights(policy, Sid(sid), true, null, 0);
+      if (status != 0 && status != StatusObjectNameNotFound) throw new System.ComponentModel.Win32Exception(LsaNtStatusToWinError(status));
+    } finally { LsaClose(policy); }
+  }
+}
 '@
+
+function Initialize-NativeApi {
+  if ('OrdinodeNative' -as [type]) { return }
+  if ([IO.File]::Exists($NativeApiDllPath) -and -not (Test-ReparsePoint $NativeApiDllPath)) {
+    # Loaded from bytes: the file is not locked, so the installer can replace it at any time.
+    try { [void][Reflection.Assembly]::Load([IO.File]::ReadAllBytes($NativeApiDllPath)); if ('OrdinodeNative' -as [type]) { return } }
+    catch { Write-AgentLog ("Native helpers: precompiled DLL not loaded, compiling: " + $_.Exception.Message) }
+  }
+  Add-Type -TypeDefinition $NativeApiSource
+}
+
+# Writes the precompiled helpers next to the agent (installer, elevated).
+function Install-NativeApi {
+  Get-ChildItem -LiteralPath $AgentProgramDirectory -Filter 'OrdinodeNative-*.dll' -ErrorAction SilentlyContinue | Remove-Item -Force
+  Add-Type -TypeDefinition $NativeApiSource -OutputAssembly $NativeApiDllPath -OutputType Library
 }
 
 # Signed-in sessions as { Id, User, Domain, Sid } (Sid $null when it cannot be resolved).
 function Get-InteractiveSessions {
-  Initialize-SessionApi
+  Initialize-NativeApi
   foreach ($s in [OrdinodeSessions]::List()) {
     $sid = $null
     try { $sid = (New-Object Security.Principal.NTAccount($s.Domain, $s.User)).Translate([Security.Principal.SecurityIdentifier]).Value } catch { }
@@ -847,12 +996,12 @@ function Get-InteractiveSessions {
 }
 
 function Invoke-SessionLogoff([int]$Id) {
-  Initialize-SessionApi
+  Initialize-NativeApi
   if (-not [OrdinodeSessions]::Logoff($Id)) { Write-AgentLog "Lock: signing out session $Id failed" }
 }
 
 function Send-SessionMessage([int]$Id, [string]$Title, [string]$Text) {
-  Initialize-SessionApi
+  Initialize-NativeApi
   try { [OrdinodeSessions]::Message($Id, $Title, $Text, 30) } catch { }
 }
 
@@ -865,10 +1014,13 @@ function Wait-SessionsEnded([int[]]$Ids, [int]$Seconds) {
   }
 }
 
-# The built-in Administrator (RID 500) of THIS computer is never signed out: it is disabled by
-# default and, where enabled (LAPS), it is IT's documented on-site break-glass.
+# Sessions of $LockExemptRids (default: the built-in Administrator, RID 500) of THIS computer are never
+# signed out: disabled by default and, where enabled (LAPS), IT's documented on-site break-glass.
+# Domain / Entra accounts are never exempt (the domain must be this computer's name).
 function Test-LockExemptSession($Session) {
-  return [bool]($Session.Sid -and $Session.Sid -match '^S-1-5-21-\d+-\d+-\d+-500$' -and $Session.Domain -ieq $env:COMPUTERNAME)
+  if (-not $Session.Sid -or $Session.Domain -ine $env:COMPUTERNAME) { return $false }
+  if ($Session.Sid -notmatch '^S-1-5-21-\d+-\d+-\d+-(\d+)$') { return $false }
+  return [bool](@($LockExemptRids | ForEach-Object { [string]$_ }) -contains $Matches[1])
 }
 
 # ---- lock / unlock / enforce ----
@@ -880,7 +1032,8 @@ function New-LockReport([string]$Id, [string]$Status) {
 # Applies lock $Id. The previous legal notice is recorded before anything changes; when a lock
 # replaces another one the ORIGINAL values are kept. A failure rolls everything back (reported
 # "failed"); a break-glass failure does not stop the lock (reported break_glass "unavailable").
-function Enable-OrdinodeLock([string]$Id, [string]$Message, [string]$Code) {
+# Callers hold the lock mutex (Use-LockMutex).
+function Enable-OrdinodeLock([string]$Id, [string]$Message, [Security.SecureString]$UnlockSecret) {
   $previous = Get-OrdinodeLockState
   $oldAccountSid = ''
   if ((Test-OrdinodeLocked $previous) -and $previous.Restore) {
@@ -903,11 +1056,11 @@ function Enable-OrdinodeLock([string]$Id, [string]$Message, [string]$Code) {
   }
   $problem = ''
   if ($oldAccountSid) {
-    try { Remove-UnlockAccount $oldAccountSid } catch { Write-AgentLog ("Lock: removing the previous break-glass account failed: " + $_.Exception.Message) }
+    [void](Remove-UnlockAccountOrDefer $oldAccountSid)
     $state.UnlockAccountSid = ''
   }
-  if ($Code -match $UnlockCodePattern) {
-    try { $state.UnlockAccountSid = New-UnlockAccount $Code; $state.BreakGlass = 'ready' }
+  if ($UnlockSecret -and $UnlockSecret.Length -gt 0) {
+    try { $state.UnlockAccountSid = New-UnlockAccount $UnlockSecret; $state.BreakGlass = 'ready' }
     catch { $state.BreakGlass = 'unavailable'; $problem = 'break-glass account: ' + $_.Exception.Message }
   } else {
     $state.BreakGlass = 'unavailable'; $problem = 'break-glass account: no unlock code received'
@@ -924,7 +1077,8 @@ function Enable-OrdinodeLock([string]$Id, [string]$Message, [string]$Code) {
 
 # Restores normal sign-in: legal notice, break-glass account, then the task (last, so that a
 # break-glass unlock running inside that task finishes first). -NoReport (uninstall, reinstall)
-# forgets the lock; otherwise the result waits in the state until the server has it.
+# forgets the lock; otherwise the result waits in the state until the server has it. An account that
+# cannot be deleted is disabled and retried at the next checks. Callers hold the lock mutex.
 function Disable-OrdinodeLock([string]$Via, [string]$Status = 'unlocked', [string]$ErrorText = '', [switch]$NoReport) {
   $state = Get-OrdinodeLockState
   $problems = @()
@@ -933,7 +1087,7 @@ function Disable-OrdinodeLock([string]$Via, [string]$Status = 'unlocked', [strin
     try { Restore-LegalNotice $state.Restore } catch { $problems += 'legal notice: ' + $_.Exception.Message }
   }
   if ($state -and $state.UnlockAccountSid) {
-    try { Remove-UnlockAccount $state.UnlockAccountSid } catch { $problems += 'break-glass account: ' + $_.Exception.Message }
+    if (-not (Remove-UnlockAccountOrDefer $state.UnlockAccountSid)) { $problems += 'break-glass account not deleted yet (disabled, retried)' }
   }
   if ($state) {
     if ($NoReport) {
@@ -951,7 +1105,8 @@ function Disable-OrdinodeLock([string]$Via, [string]$Status = 'unlocked', [strin
 }
 
 # Signs out every session while locked; a sign-in with the break-glass account unlocks instead.
-# Runs at sign-in (task "Ordinode Lock") and at every agent check, also offline.
+# Runs at sign-in (task "Ordinode Lock") and at every agent check, also offline. Callers hold the
+# lock mutex, so the state read here is current (an unlock that just finished is seen).
 function Invoke-LockEnforcement {
   $state = Get-OrdinodeLockState
   if (-not (Test-OrdinodeLocked $state)) {
@@ -978,7 +1133,7 @@ function Invoke-LockEnforcement {
   $targets = @($sessions | Where-Object { -not (Test-LockExemptSession $_) })
   if (-not $targets.Count) { return }
   foreach ($s in $targets) { Send-SessionMessage $s.Id $LockCaption $state.Message }
-  Start-Sleep -Seconds 5
+  Start-Sleep -Seconds 3
   foreach ($s in $targets) {
     Invoke-SessionLogoff $s.Id
     Write-AgentLog ("Lock: signed out session {0} ({1}\{2})" -f $s.Id, $s.Domain, $s.User)
@@ -986,8 +1141,9 @@ function Invoke-LockEnforcement {
 }
 
 # Applies one instruction from GET /agent/v1/lock. Returns a report to send right away (an unlock
-# of a lock this computer does not apply), or $null; lasting results go to the state.
-function Invoke-LockInstruction($Instruction) {
+# of a lock this computer does not apply), or $null; lasting results go to the state. The unlock
+# code comes separately as a SecureString (ConvertFrom-UnlockCode). Callers hold the lock mutex.
+function Invoke-LockInstruction($Instruction, [Security.SecureString]$UnlockSecret) {
   $action = [string]$Instruction.action
   $id = [string]$Instruction.id
   $state = Get-OrdinodeLockState
@@ -1002,7 +1158,7 @@ function Invoke-LockInstruction($Instruction) {
       # Unlocked locally (break-glass) and not reported yet: a lock is never applied twice.
       if ($state.Status -eq 'unlocked') { return $null }
     }
-    Enable-OrdinodeLock $id (ConvertTo-LockMessage $Instruction.message) ([string]$Instruction.unlock_code)
+    Enable-OrdinodeLock $id (ConvertTo-LockMessage $Instruction.message) $UnlockSecret
     return $null
   }
   if ((Test-OrdinodeLocked $state) -and $state.LockId -eq $id) {
@@ -1024,12 +1180,13 @@ function Send-LockResult($Report, $Certificate) {
 }
 
 # Sends the stored result, if any; forgets an unlocked state once the server has it. A result the
-# server refuses (4xx other than 401/429) is dropped instead of retried forever.
+# server refuses (4xx other than 401/429) is dropped instead of retried forever. The request runs
+# without the mutex; the state is only cleared if it still holds the same report afterwards.
 function Send-PendingLockReport($Certificate) {
-  $state = Get-OrdinodeLockState
-  if (-not $state -or -not $state.PendingReport) { return }
+  $report = Use-LockMutex { $st = Get-OrdinodeLockState; if ($st -and $st.PendingReport) { $st.PendingReport } }
+  if (-not $report) { return }
   try {
-    Send-LockResult $state.PendingReport $Certificate
+    Send-LockResult $report $Certificate
   } catch {
     $code = Get-StatusCode $_
     if ($code -lt 400 -or $code -ge 500 -or $code -in @(401, 429)) {
@@ -1038,8 +1195,29 @@ function Send-PendingLockReport($Certificate) {
     }
     Write-AgentLog "Lock: the server refused the report ($code); dropping it"
   }
-  $state.PendingReport = $null
-  if ($state.Status -eq 'unlocked') { Remove-OrdinodeLockState } else { Save-OrdinodeLockState $state }
+  Use-LockMutex {
+    $state = Get-OrdinodeLockState
+    if (-not $state -or -not $state.PendingReport) { return }
+    $p = $state.PendingReport
+    if ($p.id -ne $report.id -or $p.status -ne $report.status -or $p.at -ne $report.at) { return }   # changed meanwhile: send that next
+    $state.PendingReport = $null
+    if ($state.Status -eq 'unlocked') { Remove-OrdinodeLockState } else { Save-OrdinodeLockState $state }
+  }
+}
+
+# The unlock code as a SecureString, built character by character: no cmdlet ever receives the code
+# as a parameter (module logging, event 4103, records cmdlet parameters). Removes it from the
+# instruction object. $null when absent or malformed.
+function ConvertFrom-UnlockCode($Instruction) {
+  if (-not $Instruction -or -not $Instruction.PSObject.Properties['unlock_code']) { return $null }
+  $plain = [string]$Instruction.unlock_code
+  $Instruction.PSObject.Properties.Remove('unlock_code')
+  if ($plain -cnotmatch $UnlockCodePattern) { return $null }
+  $secret = New-Object Security.SecureString
+  foreach ($ch in $plain.ToCharArray()) { $secret.AppendChar($ch) }
+  $plain = $null
+  $secret.MakeReadOnly()
+  return $secret
 }
 
 # One lock check: report, ask, apply, report. Offline or on errors the current lock is still enforced.
@@ -1054,10 +1232,12 @@ function Invoke-OrdinodeLockCheck($Certificate) {
   } catch {
     $code = Get-StatusCode $_
     if ($code -notin @(404, 501)) { Write-AgentLog ("Lock check failed: " + $_.Exception.Message) }
-    if (Test-OrdinodeLocked $state) { Invoke-LockEnforcement }
+    Use-LockMutex { Invoke-PendingAccountCleanup; Invoke-LockEnforcement }
     return
   }
-  $now = Invoke-LockInstruction $instruction
+  $secret = ConvertFrom-UnlockCode $instruction
+  $now = @(Use-LockMutex { Invoke-PendingAccountCleanup; Invoke-LockInstruction $instruction $secret }) |
+    Where-Object { $_ -and $_.PSObject.Properties['status'] } | Select-Object -Last 1
   if ($now) {
     try { Send-LockResult $now $Certificate } catch { Write-AgentLog ("Lock: reporting failed: " + $_.Exception.Message) }
   }
@@ -1146,14 +1326,14 @@ function Invoke-OrdinodePopups {
 
 if ($NoRun) { return }
 if ($EnforceLock) {
-  try { Invoke-LockEnforcement } catch { Write-AgentLog ("Lock enforcement: " + $_.Exception.Message); exit 1 }
+  try { Use-LockMutex { Invoke-LockEnforcement } } catch { Write-AgentLog ("Lock enforcement: " + $_.Exception.Message); exit 1 }
   return
 }
 if ($Popups) {
   $failed = $false
   try { Invoke-OrdinodePopups } catch { Write-AgentLog ("Popups: " + $_.Exception.Message); $failed = $true }
   # Not enrolled, settings unreadable, ...: a lock is still enforced.
-  if (-not $script:LockChecked) { try { Invoke-LockEnforcement } catch { Write-AgentLog ("Lock enforcement: " + $_.Exception.Message) } }
+  if (-not $script:LockChecked) { try { Use-LockMutex { Invoke-LockEnforcement } } catch { Write-AgentLog ("Lock enforcement: " + $_.Exception.Message) } }
   if ($failed) { exit 1 }
   return
 }
@@ -1162,6 +1342,6 @@ try {
   Invoke-OrdinodeCycle
 } catch {
   Write-AgentLog ("Error: " + $_.Exception.Message)
-  if (-not $script:LockChecked) { try { Invoke-LockEnforcement } catch { Write-AgentLog ("Lock enforcement: " + $_.Exception.Message) } }
+  if (-not $script:LockChecked) { try { Use-LockMutex { Invoke-LockEnforcement } } catch { Write-AgentLog ("Lock enforcement: " + $_.Exception.Message) } }
   exit 1
 }

@@ -75,6 +75,10 @@ Check 'DPAPI LocalMachine round trip' {
 Check 'local accounts cmdlets (remote lock break-glass)' {
   if (-not (Get-Command New-LocalUser -ErrorAction SilentlyContinue)) { throw 'Microsoft.PowerShell.LocalAccounts is missing (32-bit PowerShell?)' }
 }
+Check 'precompiled native helpers (shorter sign-out at sign-in)' {
+  if (-not [IO.File]::Exists($NativeApiDllPath)) { throw "$NativeApiDllPath missing: re-run Install-OrdinodeAgent.ps1 (helpers are compiled at each sign-in meanwhile)" }
+  $NativeApiDllPath
+}
 Check 'WTS session API (remote lock sign-out)' { $s = @(Get-InteractiveSessions); "$($s.Count) signed-in session(s): " + (($s | ForEach-Object { "$($_.Id) $($_.Domain)\$($_.User)" }) -join ', ') }
 Check 'session state triggers (remote lock task)' {
   [void](Get-CimClass -Namespace 'Root/Microsoft/Windows/TaskScheduler' -ClassName 'MSFT_TaskSessionStateChangeTrigger' -ErrorAction Stop)

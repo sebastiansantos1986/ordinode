@@ -14,7 +14,11 @@ $agentPath = Join-Path $env:ProgramFiles 'Ordinode\OrdinodeAgent.ps1'
 $lockKey = 'HKLM:\SOFTWARE\Ordinode\Lock'
 $unlocked = $false
 if (Test-Path -LiteralPath $agentPath) {
-  try { . $agentPath -NoRun; Disable-OrdinodeLock -Via 'local' -NoReport; $unlocked = $true }
+  try {
+    . $agentPath -NoRun
+    Use-LockMutex { Disable-OrdinodeLock -Via 'local' -NoReport; Invoke-PendingAccountCleanup }
+    $unlocked = $true
+  }
   catch { Write-Warning ("Remote lock cleanup with the agent failed: " + $_.Exception.Message) }
 }
 if (-not $unlocked) {
@@ -31,10 +35,13 @@ if (-not $unlocked) {
         }
       }
       if ($lock.UnlockAccountSid) { Remove-LocalUser -SID $lock.UnlockAccountSid -ErrorAction SilentlyContinue }
+      $pending = (Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Ordinode' -Name PendingAccountCleanup -ErrorAction SilentlyContinue).PendingAccountCleanup
+      foreach ($sid in @($pending)) { if ($sid) { Remove-LocalUser -SID $sid -ErrorAction SilentlyContinue } }
     } catch { Write-Warning ("Remote lock cleanup: " + $_.Exception.Message) }
     Remove-Item -LiteralPath $lockKey -Recurse -Force -ErrorAction SilentlyContinue
   }
   Remove-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon\SpecialAccounts\UserList' -Name 'OrdinodeUnlock' -ErrorAction SilentlyContinue
+  Remove-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Ordinode' -Name PendingAccountCleanup -ErrorAction SilentlyContinue
 }
 $ErrorActionPreference = 'Stop'
 $settingsPath = Join-Path $env:ProgramData 'Ordinode\agent.json'

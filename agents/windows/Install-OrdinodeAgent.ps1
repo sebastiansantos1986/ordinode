@@ -126,14 +126,20 @@ Initialize-OrdinodeDataDirectory $dataDirectory
 # old version is removed). The server still knows the lock, so the new agent re-applies it at its
 # next check unless it was unlocked meanwhile. A break-glass unlock waiting to be reported is kept.
 try {
-  $lockState = Get-OrdinodeLockState
-  if (Test-OrdinodeLocked $lockState) {
-    Disable-OrdinodeLock -Via 'local' -NoReport
-    Write-Warning "This computer was remote-locked (lock $($lockState.LockId)). Normal sign-in is restored; the agent locks it again within a few minutes if the Ordinode console still says locked."
-  } elseif (-not $lockState) {
-    Unregister-LockEnforcerTask
+  Use-LockMutex {
+    $lockState = Get-OrdinodeLockState
+    if (Test-OrdinodeLocked $lockState) {
+      Disable-OrdinodeLock -Via 'local' -NoReport
+      Write-Warning "This computer was remote-locked (lock $($lockState.LockId)). Normal sign-in is restored; the agent locks it again within a few minutes if the Ordinode console still says locked."
+    } elseif (-not $lockState) {
+      Unregister-LockEnforcerTask
+    }
+    Invoke-PendingAccountCleanup
   }
 } catch { Write-Warning ("Could not check the remote lock state: " + $_.Exception.Message) }
+# Precompiled session/LSA helpers: the sign-in task does not have to compile C# while a locked user
+# waits to be signed out.
+try { Install-NativeApi } catch { Write-Warning ("Could not precompile the native helpers (compiled on use instead): " + $_.Exception.Message) }
 
 $existing = $null
 if (Test-Path $SettingsPath) { $existing = Get-Content $SettingsPath -Raw | ConvertFrom-Json }

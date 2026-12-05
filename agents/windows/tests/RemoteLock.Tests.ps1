@@ -27,10 +27,17 @@ Describe 'Ordinode remote lock' {
     function global:New-TestSession([int]$Id, [string]$User, [string]$Domain, [string]$Sid) {
       [pscustomobject]@{ Id = $Id; User = $User; Domain = $Domain; Sid = $Sid }
     }
+    # What Invoke-OrdinodeLockCheck does with an instruction: the code becomes a SecureString first.
+    function Invoke-TestInstruction($Instruction) {
+      $secret = ConvertFrom-UnlockCode $Instruction
+      Invoke-LockInstruction $Instruction $secret
+    }
+    function global:ConvertFrom-TestSecret([Security.SecureString]$Secret) { [Net.NetworkCredential]::new('', $Secret).Password }
   }
 
   BeforeEach {
-    $global:LockTest = @{ reg = $null; notice = $global:OriginalNotice; task = $false; accounts = @{}; sessions = @(); log = @(); events = @(); saves = @() }
+    $global:LockTest = @{ reg = $null; notice = $global:OriginalNotice; task = $false; accounts = @{}; sessions = @(); log = @(); events = @(); saves = @(); cleanup = @() }
+    $script:LockExemptRids = @(500)
     # Registry state, as a JSON round trip (like the real registry values).
     Mock Get-OrdinodeLockState { if ($global:LockTest.reg) { $global:LockTest.reg | ConvertTo-Json -Depth 8 | ConvertFrom-Json } }
     Mock Save-OrdinodeLockState {
@@ -49,7 +56,9 @@ Describe 'Ordinode remote lock' {
     Mock Register-LockEnforcerTask { $global:LockTest.task = $true; $global:LockTest.events += 'register-task' }
     Mock Unregister-LockEnforcerTask { $global:LockTest.task = $false; $global:LockTest.events += 'unregister-task' }
     Mock Test-LockEnforcerTask { $global:LockTest.task }
-    Mock New-UnlockAccount { $sid = 'S-1-5-21-1-2-3-1050'; $global:LockTest.accounts[$sid] = $Code; $global:LockTest.events += 'new-account'; $sid }
+    Mock New-UnlockAccount { $sid = 'S-1-5-21-1-2-3-1050'; $global:LockTest.accounts[$sid] = (ConvertFrom-TestSecret $Password); $global:LockTest.events += 'new-account'; $sid }
+    Mock Get-PendingAccountCleanup { @($global:LockTest.cleanup) }
+    Mock Set-PendingAccountCleanup { $global:LockTest.cleanup = @($Sids) }
     Mock Remove-UnlockAccount { $global:LockTest.accounts.Remove($Sid); $global:LockTest.events += "remove-account:$Sid" }
     Mock Get-InteractiveSessions { $global:LockTest.sessions }
     Mock Invoke-SessionLogoff { $global:LockTest.events += "logoff:$Id"; $global:LockTest.sessions = @($global:LockTest.sessions | Where-Object { $_.Id -ne $Id }) }
@@ -68,7 +77,7 @@ Describe 'Ordinode remote lock' {
         (New-TestSession 3 'Administrator' 'PC-LAB-1' 'S-1-5-21-10-20-30-500'),
         (New-TestSession 4 'bob' 'CONTOSO' 'S-1-5-21-7-8-9-1104')
       )
-      $r = Invoke-LockInstruction ([pscustomobject]@{ action = 'lock'; id = 'L1'; message = "Call IT`nnow"; unlock_code = $global:LockCode })
+      $r = Invoke-TestInstruction ([pscustomobject]@{ action = 'lock'; id = 'L1'; message = "Call IT`nnow"; unlock_code = $global:LockCode })
       $r | Should -BeNullOrEmpty
 
       # The restore data is durable before the first change.
@@ -99,9 +108,9 @@ Describe 'Ordinode remote lock' {
     }
 
     It 'is idempotent: the same lock again only enforces' {
-      Invoke-LockInstruction ([pscustomobject]@{ action = 'lock'; id = 'L1'; message = 'm'; unlock_code = $global:LockCode }) | Out-Null
+      Invoke-TestInstruction ([pscustomobject]@{ action = 'lock'; id = 'L1'; message = 'm'; unlock_code = $global:LockCode }) | Out-Null
       $global:LockTest.sessions = @(New-TestSession 5 'carol' 'AzureAD' $null)
-      Invoke-LockInstruction ([pscustomobject]@{ action = 'lock'; id = 'L1'; message = 'm' }) | Out-Null
+      Invoke-TestInstruction ([pscustomobject]@{ action = 'lock'; id = 'L1'; message = 'm' }) | Out-Null
       Assert-MockCalled New-UnlockAccount -Times 1 -Exactly -Scope It
       $global:LockTest.events | Should -Contain 'logoff:5'
       $global:LockTest.reg.Status | Should -Be 'locked'
@@ -109,8 +118,8 @@ Describe 'Ordinode remote lock' {
     }
 
     It 'keeps the ORIGINAL legal notice when a new lock replaces an older one' {
-      Invoke-LockInstruction ([pscustomobject]@{ action = 'lock'; id = 'L1'; message = 'first'; unlock_code = $global:LockCode }) | Out-Null
-      Invoke-LockInstruction ([pscustomobject]@{ action = 'lock'; id = 'L2'; message = 'second'; unlock_code = 'WXYZ-2345-ABCD-6789' }) | Out-Null
+      Invoke-TestInstruction ([pscustomobject]@{ action = 'lock'; id = 'L1'; message = 'first'; unlock_code = $global:LockCode }) | Out-Null
+      Invoke-TestInstruction ([pscustomobject]@{ action = 'lock'; id = 'L2'; message = 'second'; unlock_code = 'WXYZ-2345-ABCD-6789' }) | Out-Null
       $global:LockTest.reg.LockId | Should -Be 'L2'
       $global:LockTest.reg.Restore.caption.value | Should -Be 'Company notice'
       $global:LockTest.events | Should -Contain 'remove-account:S-1-5-21-1-2-3-1050'
@@ -119,7 +128,7 @@ Describe 'Ordinode remote lock' {
 
     It 'rolls everything back and reports failed when the lock task cannot be registered' {
       Mock Register-LockEnforcerTask { throw 'Access is denied' }
-      Invoke-LockInstruction ([pscustomobject]@{ action = 'lock'; id = 'L1'; message = 'm'; unlock_code = $global:LockCode }) | Out-Null
+      Invoke-TestInstruction ([pscustomobject]@{ action = 'lock'; id = 'L1'; message = 'm'; unlock_code = $global:LockCode }) | Out-Null
       $global:LockTest.notice.caption.value | Should -Be 'Company notice'
       $global:LockTest.notice.text.exists | Should -Be $false
       $global:LockTest.reg.Status | Should -Be 'unlocked'
@@ -131,7 +140,7 @@ Describe 'Ordinode remote lock' {
 
     It 'still locks when the break-glass account cannot be created, and says so' {
       Mock New-UnlockAccount { throw 'The password does not meet the password policy requirements.' }
-      Invoke-LockInstruction ([pscustomobject]@{ action = 'lock'; id = 'L1'; message = 'm'; unlock_code = $global:LockCode }) | Out-Null
+      Invoke-TestInstruction ([pscustomobject]@{ action = 'lock'; id = 'L1'; message = 'm'; unlock_code = $global:LockCode }) | Out-Null
       $global:LockTest.reg.Status | Should -Be 'locked'
       $global:LockTest.reg.BreakGlass | Should -Be 'unavailable'
       $global:LockTest.reg.PendingReport.break_glass | Should -Be 'unavailable'
@@ -140,21 +149,21 @@ Describe 'Ordinode remote lock' {
     }
 
     It 'ignores a malformed unlock code (no account) and refuses a malformed lock id' {
-      Invoke-LockInstruction ([pscustomobject]@{ action = 'lock'; id = 'L1'; message = 'm'; unlock_code = 'abc; Remove-Item C:\' }) | Out-Null
+      Invoke-TestInstruction ([pscustomobject]@{ action = 'lock'; id = 'L1'; message = 'm'; unlock_code = 'abc; Remove-Item C:\' }) | Out-Null
       Assert-MockCalled New-UnlockAccount -Times 0 -Exactly -Scope It
       $global:LockTest.reg.BreakGlass | Should -Be 'unavailable'
-      { Invoke-LockInstruction ([pscustomobject]@{ action = 'lock'; id = '..\..\x'; message = 'm' }) } | Should -Throw
+      { Invoke-TestInstruction ([pscustomobject]@{ action = 'lock'; id = '..\..\x'; message = 'm' }) } | Should -Throw
     }
   }
 
   Context 'unlock' {
     BeforeEach {
-      Invoke-LockInstruction ([pscustomobject]@{ action = 'lock'; id = 'L1'; message = 'm'; unlock_code = $global:LockCode }) | Out-Null
+      Invoke-TestInstruction ([pscustomobject]@{ action = 'lock'; id = 'L1'; message = 'm'; unlock_code = $global:LockCode }) | Out-Null
       $global:LockTest.events = @()
     }
 
     It 'restores the legal notice, removes the account and then the task, and reports' {
-      $r = Invoke-LockInstruction ([pscustomobject]@{ action = 'unlock'; id = 'L1' })
+      $r = Invoke-TestInstruction ([pscustomobject]@{ action = 'unlock'; id = 'L1' })
       $r | Should -BeNullOrEmpty
       $global:LockTest.notice.caption.value | Should -Be 'Company notice'
       $global:LockTest.notice.text.exists | Should -Be $false
@@ -165,11 +174,11 @@ Describe 'Ordinode remote lock' {
       $global:LockTest.reg.PendingReport.status | Should -Be 'unlocked'
       $global:LockTest.reg.PendingReport.unlocked_via | Should -Be 'console'
       # Repeated unlock: the pending report covers it.
-      Invoke-LockInstruction ([pscustomobject]@{ action = 'unlock'; id = 'L1' }) | Should -BeNullOrEmpty
+      Invoke-TestInstruction ([pscustomobject]@{ action = 'unlock'; id = 'L1' }) | Should -BeNullOrEmpty
     }
 
     It 'answers an unlock of a lock it does not apply with an immediate report and changes nothing' {
-      $r = Invoke-LockInstruction ([pscustomobject]@{ action = 'unlock'; id = 'OTHER' })
+      $r = Invoke-TestInstruction ([pscustomobject]@{ action = 'unlock'; id = 'OTHER' })
       $r.id | Should -Be 'OTHER'
       $r.status | Should -Be 'unlocked'
       $global:LockTest.reg.Status | Should -Be 'locked'
@@ -186,7 +195,7 @@ Describe 'Ordinode remote lock' {
       $global:LockTest.task | Should -Be $false
       $global:LockTest.accounts.Count | Should -Be 0
       # The server has not heard of it yet and still says lock L1 (with the code): ignored.
-      Invoke-LockInstruction ([pscustomobject]@{ action = 'lock'; id = 'L1'; message = 'm'; unlock_code = $global:LockCode }) | Out-Null
+      Invoke-TestInstruction ([pscustomobject]@{ action = 'lock'; id = 'L1'; message = 'm'; unlock_code = $global:LockCode }) | Out-Null
       $global:LockTest.reg.Status | Should -Be 'unlocked'
       Assert-MockCalled New-UnlockAccount -Times 1 -Exactly -Scope It
     }
@@ -216,7 +225,7 @@ Describe 'Ordinode remote lock' {
     }
 
     It 're-creates a deleted lock task and re-sets an overwritten legal notice while locked' {
-      Invoke-LockInstruction ([pscustomobject]@{ action = 'lock'; id = 'L1'; message = 'locked!'; unlock_code = $global:LockCode }) | Out-Null
+      Invoke-TestInstruction ([pscustomobject]@{ action = 'lock'; id = 'L1'; message = 'locked!'; unlock_code = $global:LockCode }) | Out-Null
       $global:LockTest.task = $false
       $global:LockTest.notice = $global:OriginalNotice   # Group Policy rewrote it
       Invoke-LockEnforcement
@@ -230,6 +239,11 @@ Describe 'Ordinode remote lock' {
       Test-LockExemptSession (New-TestSession 1 'Administrator' 'CONTOSO' 'S-1-5-21-4-5-6-500') | Should -Be $false
       Test-LockExemptSession (New-TestSession 1 'admin2' 'PC-LAB-1' 'S-1-5-21-1-2-3-1001') | Should -Be $false
       Test-LockExemptSession (New-TestSession 1 'x' 'PC-LAB-1' $null) | Should -Be $false
+      # The rule is one setting ($LockExemptRids), pending Sebastian's decision.
+      $script:LockExemptRids = @(500, 1001)
+      Test-LockExemptSession (New-TestSession 1 'admin2' 'PC-LAB-1' 'S-1-5-21-1-2-3-1001') | Should -Be $true
+      $script:LockExemptRids = @()
+      Test-LockExemptSession (New-TestSession 1 'Administrator' 'PC-LAB-1' 'S-1-5-21-1-2-3-500') | Should -Be $false
     }
   }
 
@@ -239,12 +253,24 @@ Describe 'Ordinode remote lock' {
       ConvertTo-LockMessage '' | Should -Be $DefaultLockMessage
       ConvertTo-LockMessage $null | Should -Be $DefaultLockMessage
       (ConvertTo-LockMessage ('x' * 900)).Length | Should -Be 500
+      ConvertTo-LockMessage ("Call " + [char]0x202e + "TI" + [char]0x202c + " now" + [char]0x2066 + "!" + [char]0x2069) | Should -Be 'Call TI now!'
+    }
+
+    It 'turns the unlock code into a SecureString and removes it from the instruction' {
+      $i = [pscustomobject]@{ action = 'lock'; id = 'L1'; unlock_code = $global:LockCode }
+      $secret = ConvertFrom-UnlockCode $i
+      $secret | Should -BeOfType ([Security.SecureString])
+      ConvertFrom-TestSecret $secret | Should -Be $global:LockCode
+      $i.PSObject.Properties['unlock_code'] | Should -BeNullOrEmpty
+      ConvertFrom-UnlockCode ([pscustomobject]@{ unlock_code = $global:LockCode.ToLower() }) | Should -BeNullOrEmpty
+      ConvertFrom-UnlockCode ([pscustomobject]@{ unlock_code = 'x; calc' }) | Should -BeNullOrEmpty
+      ConvertFrom-UnlockCode ([pscustomobject]@{ action = 'none' }) | Should -BeNullOrEmpty
     }
   }
 
   Context 'talking to the server' {
     It 'asks with the applied lock id, enforces offline, and keeps the report for later' {
-      Invoke-LockInstruction ([pscustomobject]@{ action = 'lock'; id = 'L1'; message = 'm'; unlock_code = $global:LockCode }) | Out-Null
+      Invoke-TestInstruction ([pscustomobject]@{ action = 'lock'; id = 'L1'; message = 'm'; unlock_code = $global:LockCode }) | Out-Null
       $global:LockTest.sessions = @(New-TestSession 2 'alice' 'AzureAD' $null)
       Mock Get-StatusCode { 0 }
       Invoke-OrdinodeLockCheck 'cert'
@@ -254,8 +280,8 @@ Describe 'Ordinode remote lock' {
     }
 
     It 'sends the pending report, then forgets an unlocked state' {
-      Invoke-LockInstruction ([pscustomobject]@{ action = 'lock'; id = 'L1'; message = 'm'; unlock_code = $global:LockCode }) | Out-Null
-      Invoke-LockInstruction ([pscustomobject]@{ action = 'unlock'; id = 'L1' }) | Out-Null
+      Invoke-TestInstruction ([pscustomobject]@{ action = 'lock'; id = 'L1'; message = 'm'; unlock_code = $global:LockCode }) | Out-Null
+      Invoke-TestInstruction ([pscustomobject]@{ action = 'unlock'; id = 'L1' }) | Out-Null
       $global:LockTest.posts = @()
       Mock Invoke-Ordinode {
         if ($Method -eq 'Post') { $global:LockTest.posts += [pscustomobject]@{ Path = $Path; Body = $Body }; return $null }
@@ -270,7 +296,7 @@ Describe 'Ordinode remote lock' {
     }
 
     It 'retries a report after a server error and drops one the server refuses' {
-      Invoke-LockInstruction ([pscustomobject]@{ action = 'lock'; id = 'L1'; message = 'm'; unlock_code = $global:LockCode }) | Out-Null
+      Invoke-TestInstruction ([pscustomobject]@{ action = 'lock'; id = 'L1'; message = 'm'; unlock_code = $global:LockCode }) | Out-Null
       Mock Get-StatusCode { 503 }
       Send-PendingLockReport 'cert'
       $global:LockTest.reg.PendingReport.status | Should -Be 'locked'
@@ -292,6 +318,77 @@ Describe 'Ordinode remote lock' {
       $global:LockTest.posts[0].Body.status | Should -Be 'locked'
       $global:LockTest.posts[0].Body.break_glass | Should -Be 'ready'
       $global:LockTest.reg.PendingReport | Should -BeNullOrEmpty
+    }
+  }
+
+  Context 'concurrency (one process at a time, state re-read inside the mutex)' {
+    It 'an enforcer that waited for the mutex while an unlock ran does not re-apply the lock' {
+      Invoke-TestInstruction ([pscustomobject]@{ action = 'lock'; id = 'L1'; message = 'locked!'; unlock_code = $global:LockCode }) | Out-Null
+      $global:LockTest.sessions = @(New-TestSession 2 'alice' 'AzureAD' $null)
+      $global:LockTest.events = @()
+      $global:LockTest.raced = $false
+      # The other process (a console unlock) holds the mutex first and finishes; then we run.
+      Mock Use-LockMutex {
+        if (-not $global:LockTest.raced) { $global:LockTest.raced = $true; Invoke-TestInstruction ([pscustomobject]@{ action = 'unlock'; id = 'L1' }) | Out-Null }
+        & $Script
+      }
+      Use-LockMutex { Invoke-LockEnforcement }
+      $global:LockTest.notice.caption.value | Should -Be 'Company notice'
+      $global:LockTest.notice.text.exists | Should -Be $false
+      $global:LockTest.task | Should -Be $false
+      $global:LockTest.events | Should -Not -Contain 'set-notice'
+      $global:LockTest.events | Should -Not -Contain 'logoff:2'
+    }
+
+    It 'two processes applying the same lock create one account and keep the original notice' {
+      $instruction = { [pscustomobject]@{ action = 'lock'; id = 'L1'; message = 'locked!'; unlock_code = $global:LockCode } }
+      $global:LockTest.raced = $false
+      Mock Use-LockMutex {
+        if (-not $global:LockTest.raced) { $global:LockTest.raced = $true; Invoke-TestInstruction (& $instruction) | Out-Null }
+        & $Script
+      }
+      $secret = ConvertFrom-UnlockCode (& $instruction)
+      Use-LockMutex { Invoke-LockInstruction (& $instruction) $secret } | Out-Null
+      Assert-MockCalled New-UnlockAccount -Times 1 -Exactly -Scope It
+      Assert-MockCalled Remove-UnlockAccount -Times 0 -Exactly -Scope It
+      $global:LockTest.reg.Restore.caption.value | Should -Be 'Company notice'
+      $global:LockTest.reg.Restore.text.exists | Should -Be $false
+    }
+
+    It 'keeps a report that changed while the previous one was being sent' {
+      Mock Use-LockMutex { & $Script }
+      Invoke-TestInstruction ([pscustomobject]@{ action = 'lock'; id = 'L1'; message = 'm'; unlock_code = $global:LockCode }) | Out-Null
+      Mock Invoke-Ordinode {
+        # While "locked" is being reported, a break-glass unlock happens in another process.
+        $global:LockTest.sessions = @(New-TestSession 7 'OrdinodeUnlock' 'PC-LAB-1' 'S-1-5-21-1-2-3-1050')
+        Invoke-LockEnforcement
+        $null
+      }
+      Send-PendingLockReport 'cert'
+      $global:LockTest.reg.PendingReport.status | Should -Be 'unlocked'
+      $global:LockTest.reg.PendingReport.unlocked_via | Should -Be 'break_glass'
+    }
+  }
+
+  Context 'the real mutex' {
+    It 'runs the script block, returns its output and is re-entrant' {
+      (Use-LockMutex { 40 + 2 }) | Should -Be 42
+      (Use-LockMutex { Use-LockMutex { 'inner' } }) | Should -Be 'inner'
+    }
+  }
+
+  Context 'break-glass account cleanup' {
+    It 'keeps the SID of an account that could not be deleted and retries later' {
+      Invoke-TestInstruction ([pscustomobject]@{ action = 'lock'; id = 'L1'; message = 'm'; unlock_code = $global:LockCode }) | Out-Null
+      Mock Remove-UnlockAccount { throw 'The user is logged on' }
+      Invoke-TestInstruction ([pscustomobject]@{ action = 'unlock'; id = 'L1' }) | Out-Null
+      $global:LockTest.reg.Status | Should -Be 'unlocked'
+      $global:LockTest.reg.PendingReport.error | Should -Match 'not deleted yet'
+      $global:LockTest.cleanup | Should -Contain 'S-1-5-21-1-2-3-1050'
+      Mock Remove-UnlockAccount { $global:LockTest.events += "remove-account:$Sid" }
+      Invoke-PendingAccountCleanup
+      $global:LockTest.cleanup.Count | Should -Be 0
+      $global:LockTest.events | Should -Contain 'remove-account:S-1-5-21-1-2-3-1050'
     }
   }
 }
