@@ -1892,7 +1892,7 @@
       });
       ctx.mount(crumbs([['Settings'], ['Integrations & sources']]),
         pageHead('Integrations & sources', 'Read-only connections that add devices, apps and vulnerabilities to posture', [syncAll]),
-        h('p', { class: 'card-note', text: 'Sources are correlated by serial number and platform (host name as fallback). External systems are only read: nothing is written back to Intune, Jamf or CrowdStrike.' }),
+        h('p', { class: 'card-note', text: 'Sources are matched by serial number, or by host name when a record has no serial number. An Ordinode Agent joins another source’s record only when its token matches by serial number, is bound to that computer, or an admin approves the link. Intune and CrowdStrike are only read; Jamf is only read unless update plans deploy apps through Jamf (MDM_JAMF_DEPLOY).' }),
         list.length ? h('div', { class: 'grid-2' }, cards) : h('section', { class: 'card' }, h('p', { class: 'muted', text: 'No sources are known to this server.' })),
         tableCard('Public vulnerability feeds', table('tbl-min-720', 'Public vulnerability feeds', ['Feed', 'State', 'Records', 'Updated', 'Notes'], feedRows, 'Feeds are turned off on this server (cve_feeds).'),
           h('div', { class: 'table-foot' }, h('span', { class: 'muted', text: 'Checked daily with conditional requests.' }), refresh)));

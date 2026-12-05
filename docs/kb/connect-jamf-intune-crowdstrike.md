@@ -1,6 +1,6 @@
 # Connect Jamf, Intune and CrowdStrike
 
-**What you'll get:** your Jamf Pro, Microsoft Intune and CrowdStrike Falcon computers in Ordinode, merged with the Ordinode Agent's data, so Search, Dashboards, Vulnerabilities and popups see the whole fleet. Ordinode only **reads** from these systems; it never writes back.
+**What you'll get:** your Jamf Pro, Microsoft Intune and CrowdStrike Falcon computers in Ordinode, merged with the Ordinode Agent's data, so Search, Dashboards, Vulnerabilities and popups see the whole fleet. Ordinode only **reads** from Intune and CrowdStrike. It only reads from Jamf too, unless you turn on app deployments through Jamf (see step 2).
 
 ## Before you start
 
@@ -23,9 +23,9 @@ Click **Settings** in the sidebar. The **Integrations & sources** tab opens. Eac
 1. In Jamf Pro, open **Settings › System › API roles and clients**.
 2. Create an **API role** with the privilege **Read Computers**.
 3. Create an **API client** with that role, turn it on, and generate a **client secret**.
-4. Note the Jamf URL (for example `https://acme.jamfcloud.com`), the **client ID** and the **client secret**.
+4. Note the Jamf URL (for example `https://yourcompany.jamfcloud.com`), the **client ID** and the **client secret**.
 
-Only if you deploy apps with Ordinode update plans through Jamf App Installers: also add *Create, Read and Update* for **Static Computer Groups**, **Smart Computer Groups** and **App Installers**.
+Only if Ordinode update plans should deploy apps through Jamf App Installers: also add *Create, Read and Update* for **Static Computer Groups**, **Smart Computer Groups** and **App Installers**, and set `MDM_JAMF_DEPLOY=true` in step 5. This is the only case where Ordinode writes to Jamf: it creates groups and App Installers deployments named "Ordinode · …".
 
 ### 3. Microsoft Intune
 
@@ -36,7 +36,9 @@ Only if you deploy apps with Ordinode update plans through Jamf App Installers: 
 |---|---|
 | `DeviceManagementManagedDevices.Read.All` | Computers and their apps (required) |
 | `GroupMember.Read.All` and `User.Read.All` | The **User's Entra ID group** criteria (optional) |
-| `DeviceManagementConfiguration.Read.All` | Exact lists of installed Windows updates from an Intune Remediation (optional) |
+| `DeviceManagementConfiguration.Read.All` | Exact lists of installed Windows updates (optional, see below) |
+
+For exact lists of installed Windows updates, also deploy the Remediation script `contrib/intune/Detect-InstalledKBs.ps1` (from the Ordinode source) in Intune, and give its ID to the server as `MDM_INTUNE_KB_SCRIPT_ID` in step 5.
 
 3. Under **Certificates & secrets**, create a **client secret**.
 4. Note the **tenant ID**, the **application (client) ID** and the **client secret**.
@@ -62,14 +64,18 @@ Give the values to the Ordinode server as environment variables (or the matching
 
 ```
 # Jamf Pro
-MDM_JAMF_URL=https://acme.jamfcloud.com
+MDM_JAMF_URL=https://yourcompany.jamfcloud.com
 MDM_JAMF_CLIENT_ID=<client ID>
 MDM_JAMF_CLIENT_SECRET_FILE=/etc/ordinode/jamf-secret
+# optional: let update plans deploy apps through Jamf App Installers
+MDM_JAMF_DEPLOY=true
 
 # Microsoft Intune
 MDM_INTUNE_TENANT_ID=<tenant ID>
 MDM_INTUNE_CLIENT_ID=<application ID>
 MDM_INTUNE_CLIENT_SECRET_FILE=/etc/ordinode/intune-secret
+# optional: exact installed-update lists (ID of the Detect-InstalledKBs Remediation)
+MDM_INTUNE_KB_SCRIPT_ID=<remediation ID>
 
 # CrowdStrike Falcon
 MDM_CROWDSTRIKE_CLIENT_ID=<client ID>
@@ -109,7 +115,7 @@ CrowdStrike with hosts, applications and Spotlight vulnerabilities:
 
 ## Why the numbers look like this
 
-- **Each source counts its own devices.** The same laptop can be in Jamf, CrowdStrike and the Ordinode Agent. Ordinode merges them by **serial number and platform** (host name as a fallback), so Search and Dashboards count it once.
+- **Each source counts its own devices.** The same laptop can be in Jamf, CrowdStrike and the Ordinode Agent. Ordinode merges them by **serial number** (by host name when a record has no serial number), so Search and Dashboards count it once. An Ordinode Agent joins that record only when its token matches by serial number, is bound to the computer, or an admin approves the link.
 - **Intune 43 + Jamf 29 + CrowdStrike 66 is not the size of your fleet.** Most computers are in two or three sources.
 - When a sync fails, the card shows the error and **Last attempt**; **Last successful sync** tells you how old the data is.
 

@@ -543,6 +543,9 @@ html:not([data-theme="light"]) .stat-value { font-weight: 600; color: #FFFFFF; }
 html:not([data-theme="light"]) .page-head h1 { color: #FFFFFF; }
 html:not([data-theme="light"]) .notice { color: var(--blue); border-color: rgba(124, 140, 255, .35); }
 html:not([data-theme="light"]) .warn { color: var(--orange); border-color: rgba(253, 176, 34, .35); }
+html:not([data-theme="light"]) .reveal { background: var(--primary-soft); border-color: rgba(124, 140, 255, .45); color: var(--text-2); }
+html:not([data-theme="light"]) .reveal h2, html:not([data-theme="light"]) .reveal h3 { color: var(--text); }
+html:not([data-theme="light"]) .reveal .secret code { background: var(--surface-2); color: var(--text); }
 html:not([data-theme="light"]) .error-box { border-color: rgba(255, 61, 127, .35); }
 html:not([data-theme="light"]) .ver-row:hover,
 html:not([data-theme="light"]) .risk-row:hover,

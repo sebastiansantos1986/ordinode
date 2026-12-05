@@ -10,13 +10,16 @@
   if (!O) return;
   var h = O.h, clear = O.clear, crumbs = O.crumbs, pageHead = O.pageHead;
 
+  // KB is where the server serves docs/kb (web.KBPrefix). Absolute, because
+  // O.h turns relative hrefs into '#' (safeHref).
+  var KB = '/ui/kb/';
   var SLUG = /^[a-z0-9-]+$/;
   var IMAGE = /^images\/[a-z0-9-]+\/[a-z0-9-]+\.png$/;
 
   // fetchText reads a knowledge-base file (same origin, no credentials
   // needed: the articles are as public as the console itself).
   function fetchText(name) {
-    return window.fetch('kb/' + name, { credentials: 'same-origin', headers: { Accept: 'text/markdown' } }).then(function (r) {
+    return window.fetch(KB + name, { credentials: 'same-origin', headers: { Accept: 'text/markdown' } }).then(function (r) {
       if (!r.ok) { var e = new Error(r.status === 404 ? 'This article does not exist.' : 'Could not load the article (HTTP ' + r.status + ').'); e.status = r.status; throw e; }
       return r.text();
     });
@@ -69,7 +72,7 @@
       if ((m = /^!\[([^\]]*)\]\(([^)\s]+)\)$/.exec(t))) {
         flushPara(); endList();
         if (IMAGE.test(m[2])) {
-          var src = 'kb/' + m[2];
+          var src = KB + m[2];
           body.append(h('figure', { class: 'kb-fig' },
             h('a', { href: src, target: '_blank', rel: 'noopener', title: 'Open full size' }, h('img', { src: src, alt: m[1], loading: 'lazy' })),
             m[1] ? h('figcaption', { text: m[1] }) : null));

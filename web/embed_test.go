@@ -298,3 +298,24 @@ func TestKnowledgeBaseArticles(t *testing.T) {
 		}
 	}
 }
+
+// Help builds screenshot links ("Open full size") and fetches articles with
+// absolute /ui/kb/ paths: relative hrefs are turned into "#" by safeHref.
+func TestHelpUsesAbsoluteKBPaths(t *testing.T) {
+	b, err := fs.ReadFile(FS(), "help.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	js := string(b)
+	if !strings.Contains(js, "var KB = '"+KBPrefix+"';") {
+		t.Errorf("help.js does not define KB = %q", KBPrefix)
+	}
+	for _, bad := range []string{"'kb/' +", "\"kb/\" +"} {
+		if strings.Contains(js, bad) {
+			t.Errorf("help.js builds a relative knowledge-base path (%s)", bad)
+		}
+	}
+	if !strings.Contains(js, "var src = KB + m[2];") || !strings.Contains(js, "h('a', { href: src,") {
+		t.Error("help.js: the full-size screenshot link must use the absolute KB path")
+	}
+}

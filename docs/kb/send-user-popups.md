@@ -120,7 +120,7 @@ The agent reports the person's choice as a number (an exit code) and the console
 | **10** | The person clicked the main button | **OK**, **Opened link** or **Restarted**, depending on the button |
 | **11** | The person clicked **Later** (or closed the window) | **Later / ignored** |
 | **12** | Nobody answered in time | **Later / ignored** |
-| anything else | The popup could not be shown | stays **On screen** |
+| anything else | The popup could not be shown | **Mac:** nothing is reported, so it stays **On screen**. **Windows:** reported like Later, so it shows **Later / ignored** |
 
 The other states are:
 
