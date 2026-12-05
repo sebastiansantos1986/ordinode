@@ -104,6 +104,9 @@ type Service struct {
 	// summary caches the snapshot-derived part of Summary for summaryOf.
 	summary   *core.PostureSummaryView
 	summaryOf *core.PostureSnapshot
+	// compare caches compareScanners for compareOf.
+	compare   *core.ScannerComparison
+	compareOf *core.PostureSnapshot
 }
 
 var _ core.PostureService = (*Service)(nil)
@@ -906,6 +909,16 @@ func (s *Service) Vulnerabilities(ctx context.Context) (*core.VulnerabilityRepor
 	if r.Recommendations == nil {
 		r.Recommendations = []core.Recommendation{}
 	}
+	s.mu.Lock()
+	cmp, ok := s.compare, s.compareOf == snap
+	s.mu.Unlock()
+	if !ok {
+		cmp = compareScanners(snap.Devices)
+		s.mu.Lock()
+		s.compare, s.compareOf = cmp, snap
+		s.mu.Unlock()
+	}
+	r.Comparison = cmp
 	return r, nil
 }
 

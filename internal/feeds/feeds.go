@@ -715,7 +715,7 @@ func (s *Service) osVulnerabilitiesLocked(platform, osName, osVersion string) []
 			if e.Exploited {
 				sev = core.SeverityCritical
 			}
-			out = append(out, s.enrich(core.Vulnerability{CVE: e.CVE, Source: "apple", Severity: sev, Product: "macOS " + osVersion,
+			out = append(out, s.enrich(core.Vulnerability{CVE: e.CVE, Source: core.VulnSourceOrdinode, Feed: string(core.FeedApple), Severity: sev, Product: "macOS " + osVersion,
 				Status: "open", Remediation: []string{e.Fix}, KBs: []string{}, FixedIn: e.FixedIn, URL: e.URL}, e.Exploited))
 		}
 	case platform == string(core.PlatformWindows) && s.msrc != nil:
@@ -733,7 +733,7 @@ func (s *Service) osVulnerabilitiesLocked(platform, osName, osVersion string) []
 			if e.KB != "" {
 				kbs = []string{e.KB}
 			}
-			out = append(out, s.enrich(core.Vulnerability{CVE: e.CVE, Source: "microsoft", Severity: e.Severity, Score: e.Score,
+			out = append(out, s.enrich(core.Vulnerability{CVE: e.CVE, Source: core.VulnSourceOrdinode, Feed: string(core.FeedMicrosoft), Severity: e.Severity, Score: e.Score,
 				Product: name + " " + osVersion, Status: "open", Remediation: []string{e.Fix}, KBs: kbs, FixedIn: e.FixedIn,
 				Description: e.Title}, e.Exploited))
 		}

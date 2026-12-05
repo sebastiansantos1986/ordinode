@@ -426,7 +426,7 @@ func (s *Service) AppVulnerabilities(platform string, app core.SourceApp) []core
 	p := vulnscan.ByID(pid)
 	out := make([]core.Vulnerability, 0, len(list))
 	for _, m := range list {
-		v := core.Vulnerability{CVE: m.cve.ID, Source: "nvd", Severity: m.cve.Severity, Product: p.Name + " " + ver, App: p.Name, AppName: app.Name,
+		v := core.Vulnerability{CVE: m.cve.ID, Source: core.VulnSourceOrdinode, Feed: string(core.FeedNVD), Severity: m.cve.Severity, Product: p.Name + " " + ver, App: p.Name, AppName: app.Name,
 			Status: "open", FixedIn: m.fixed, KBs: []string{}, Description: m.cve.Desc,
 			URL: "https://nvd.nist.gov/vuln/detail/" + m.cve.ID}
 		if m.cve.Score > 0 {

@@ -467,7 +467,7 @@ func init() {
 			{name: "Severity", typ: typeString, get: func(r any) any { return patch(r).Severity }, desc: "Tracked update severity, or the highest CVE severity it fixes"},
 			{name: "Method", typ: typeString, get: func(r any) any { return patch(r).Method }, desc: "build (tracked update) or spotlight (CrowdStrike)"},
 		}},
-		{name: EntityVulnerability, desc: "An open vulnerability: OS CVEs from Apple and Microsoft's own security data (plus CISA KEV), and CVEs reported by CrowdStrike Spotlight.", fields: []fieldDef{
+		{name: EntityVulnerability, desc: "An open vulnerability: found by Ordinode's own scanner (OS CVEs from Apple and Microsoft security data, app CVEs from NIST NVD, plus CISA KEV) or reported by CrowdStrike Spotlight.", fields: []fieldDef{
 			{name: "CVE", typ: typeString, get: func(r any) any { return vuln(r).CVE }, desc: "CVE id, e.g. CVE-2025-21298"},
 			{name: "Severity", typ: typeString, get: func(r any) any { return vuln(r).Severity }, desc: "critical, high, medium or low"},
 			{name: "Score", typ: typeNumber, get: func(r any) any {
@@ -485,11 +485,19 @@ func init() {
 			{name: "FirstSeen", typ: typeDate, get: func(r any) any { return timeVal(vuln(r).FirstSeen) }, desc: "When Spotlight first saw it on this device"},
 			{name: "Source", typ: typeString, get: func(r any) any {
 				v := vuln(r)
-				if v.Sources != nil {
-					return strings.Join(v.Sources, ", ")
+				list := v.Sources
+				if list == nil {
+					list = []string{v.Source}
 				}
-				return v.Source
-			}, desc: "crowdstrike, apple and/or microsoft"},
+				// The feed is listed too: queries saved when the feeds
+				// were sources ("Source contains apple") keep working.
+				if v.Feed != "" {
+					list = append(append([]string(nil), list...), v.Feed)
+				}
+				return strings.Join(list, ", ")
+			}, desc: "crowdstrike and/or ordinode (plus the feed of Ordinode's finding: apple, microsoft or nvd)"},
+			{name: "Feed", typ: typeString, get: func(r any) any { return vuln(r).Feed }, desc: "Public data of an Ordinode finding: apple, microsoft or nvd"},
+			{name: "App", typ: typeString, get: func(r any) any { return vuln(r).App }, desc: "Affected app (Ordinode app findings), e.g. Google Chrome"},
 			{name: "FixedIn", typ: typeVersion, get: func(r any) any { return vuln(r).FixedIn }, desc: "OS version or build that fixes it (Apple / Microsoft feeds)"},
 		}},
 		{name: EntityUser, desc: "The device's primary user (from Intune, Jamf or the Ordinode Agent).", fields: []fieldDef{

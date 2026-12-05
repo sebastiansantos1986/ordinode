@@ -191,7 +191,8 @@ type FeedService interface {
 	Baselines() OSBaselines
 	// OSVulnerabilities returns the OS CVEs fixed in releases newer than
 	// osVersion (macOS: same major; Windows: same feature build, higher UBR),
-	// KEV-enriched; nil when no feed covers the platform/version.
+	// KEV-enriched; nil when no feed covers the platform/version. Source
+	// is VulnSourceOrdinode, Feed "apple" or "microsoft".
 	OSVulnerabilities(platform, osName, osVersion string) []Vulnerability
 	// KEV looks a CVE up in the CISA catalog.
 	KEV(cve string) (KEVEntry, bool)
@@ -208,7 +209,8 @@ type IntelService interface {
 	Statuses(ctx context.Context) ([]FeedStatus, error)
 	Ready() bool
 	// AppVulnerabilities returns the NVD CVEs affecting this installed app
-	// version (nil when the app is not in the catalog).
+	// version on this platform (nil when the app is not a curated product,
+	// internal/vulnscan). Source is VulnSourceOrdinode, Feed "nvd".
 	AppVulnerabilities(platform string, app SourceApp) []Vulnerability
 	EPSS(cve string) (EPSSScore, bool)
 	Products() []IntelProduct

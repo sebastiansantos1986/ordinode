@@ -74,6 +74,13 @@ deferred feature scripts can register their routes first.
   (`tone-*`), and widths use the existing `w0…w100` classes, so there are no inline
   styles and the CSP stays `style-src 'self'`. Dashboards print with browser print
   (`@media print` hides the chrome).
+* **Vulnerability sources.** A CVE's `sources` says who found it on a device:
+  `crowdstrike` and/or `ordinode` (Ordinode's own scanner); `feeds` says
+  which public data the Ordinode finding used (`nvd`, `apple`,
+  `microsoft`), shown as "Ordinode (NIST NVD)". The source filter also
+  offers "Only Ordinode / Only CrowdStrike found it", and the page ends
+  with a collapsed "Ordinode scanner compared with CrowdStrike" card
+  (`comparison`, only with CrowdStrike data).
 * **No vendor logos.** Sources are text labels (`SOURCE_LABELS` in app.js). Credentials
   only show as configured / not configured, with the config key names.
 * **Inventory "Seen by"** comes from `GET posture` (`devices[].device_id` →

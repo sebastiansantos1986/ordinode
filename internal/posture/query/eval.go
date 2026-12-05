@@ -488,7 +488,8 @@ var suggestions = map[string][]string{
 	"Device.Architecture":        {"arm64", "x86_64"}, "Device.OSRelease": {"11", "10", "27", "26", "15"},
 	"Vulnerability.Severity":      {"critical", "high", "medium", "low"},
 	"Vulnerability.ExploitStatus": {"Actively used", "Easily accessible", "Available", "Unproven"},
-	"Vulnerability.Source":        {"apple", "microsoft", "crowdstrike"}, "MissingPatch.Method": {"build", "spotlight"},
+	"Vulnerability.Source":        {"ordinode", "crowdstrike", "apple", "microsoft", "nvd"}, "Vulnerability.Feed": {"apple", "microsoft", "nvd"},
+	"MissingPatch.Method": {"build", "spotlight"},
 	"SoftwareRule.Status": {"installed", "missing", "unknown"}, "Issue.Severity": {"critical", "high", "medium", "low"},
 }
 

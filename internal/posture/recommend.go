@@ -27,6 +27,7 @@ type recAcc struct {
 	exploited map[string]bool
 	critical  map[string]bool
 	sources   map[string]bool
+	feeds     map[string]bool
 	appNames  map[string]int
 	remedies  map[string]int
 	devCVEs   map[string]int
@@ -35,21 +36,23 @@ type recAcc struct {
 }
 
 // recKey classifies one device vulnerability into the fix that clears it:
-// an app update (NVD app CVEs, or CrowdStrike product), or an OS update
-// (Apple / Microsoft feeds). ok false when it cannot be attributed.
+// an app update (Ordinode NVD app CVEs, or CrowdStrike product), or an OS
+// update (Ordinode Apple / Microsoft feed CVEs). ok false when it cannot
+// be attributed. Sources "apple" / "microsoft" are snapshots computed
+// before findings carried Feed.
 func recKey(d *core.FleetDevice, v core.Vulnerability) (kind, product string, ok bool) {
 	src := v.Sources
 	if len(src) == 0 {
-		src = []string{firstNonEmpty(v.Source, "crowdstrike")}
+		src = []string{firstNonEmpty(v.Source, core.VulnSourceCrowdStrike)}
 	}
 	switch {
-	case containsStr(src, "apple"):
+	case v.Feed == string(core.FeedApple) || containsStr(src, "apple"):
 		major := strings.SplitN(d.OS.Version, ".", 2)[0]
 		if major == "" {
 			return "os", "macOS", true
 		}
 		return "os", "macOS " + major, true
-	case containsStr(src, "microsoft"):
+	case v.Feed == string(core.FeedMicrosoft) || containsStr(src, "microsoft"):
 		parts := strings.Split(d.OS.Version, ".")
 		if len(parts) >= 3 {
 			return "os", "Windows build " + parts[2], true
@@ -107,7 +110,7 @@ func recommend(devices []core.FleetDevice) []core.Recommendation {
 			if a == nil {
 				a = &recAcc{Recommendation: core.Recommendation{Kind: kind, Platform: d.Platform, Product: product},
 					devices: map[string]bool{}, cves: map[string]int{}, exploited: map[string]bool{}, critical: map[string]bool{},
-					sources: map[string]bool{}, appNames: map[string]int{}, remedies: map[string]int{},
+					sources: map[string]bool{}, feeds: map[string]bool{}, appNames: map[string]int{}, remedies: map[string]int{},
 					devCVEs: map[string]int{}, devVer: map[string]string{}, devName: map[string][2]string{}}
 				acc[key] = a
 				order = append(order, key)
@@ -142,10 +145,13 @@ func recommend(devices []core.FleetDevice) []core.Recommendation {
 			}
 			srcs := v.Sources
 			if len(srcs) == 0 {
-				srcs = []string{firstNonEmpty(v.Source, "crowdstrike")}
+				srcs = []string{firstNonEmpty(v.Source, core.VulnSourceCrowdStrike)}
 			}
 			for _, s := range srcs {
 				a.sources[s] = true
+			}
+			if v.Feed != "" {
+				a.feeds[v.Feed] = true
 			}
 			if v.AppName != "" {
 				a.appNames[v.AppName]++
@@ -163,7 +169,7 @@ func recommend(devices []core.FleetDevice) []core.Recommendation {
 		r.Priority = recPriority(r)
 		r.Score = recScore(r)
 		r.WorstDevices, r.Outdated = worstDevices(a, r)
-		r.Sources = sortedKeys(a.sources)
+		r.Sources, r.Feeds = sortedKeys(a.sources), sortedKeys(a.feeds)
 		type cr struct {
 			id   string
 			risk int

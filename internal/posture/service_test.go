@@ -494,6 +494,12 @@ func TestStaleWhileRevalidate(t *testing.T) {
 		}()
 	}
 	wg.Wait()
+	// The rebuild runs in its own goroutine: wait until it reached the
+	// store, then check that no second one started.
+	for deadline := time.Now().Add(5 * time.Second); g.count() < 2 && time.Now().Before(deadline); {
+		time.Sleep(time.Millisecond)
+	}
+	time.Sleep(20 * time.Millisecond)
 	if n := g.count(); n != 2 {
 		t.Fatalf("%d builds started, want 2 (concurrent readers share one)", n)
 	}
