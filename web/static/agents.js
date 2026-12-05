@@ -317,7 +317,7 @@
           h('ol', { class: 'steps' },
             h('li', { text: 'Create an enrollment token above (tick "Match computers by serial number" to join your Jamf records) and copy its macOS command.' }),
             h('li', { text: 'Run it in Terminal and paste the token when asked. Nothing to build or sign: the agent is a script that uses tools every Mac has (curl, openssl, launchd).' }),
-            h('li', null, 'Or push it with Jamf: add the ', h('a', { href: '/agent/download/macos.sh', text: 'macOS agent script' }), ' to a policy with parameters: install --server <this server> --token <token>.'))),
+            h('li', null, 'Or push it with Jamf: add the ', h('a', { href: '/agent/download/macos.sh', text: 'macOS agent script' }), ' to a script in Jamf and run it from a policy with Parameter 4 = this server’s address (https://…) and Parameter 5 = the token (Parameter 6 = the CA fingerprint, only when the macOS command has --ca-sha256).'))),
         h('div', null, h('h3', { text: 'Windows' }),
           h('ol', { class: 'steps' },
             h('li', null, 'Download the ', h('a', { href: '/agent/download/windows.zip', text: 'Windows agent kit' }), ' and unzip it on the PC (or push it with Intune).'),
@@ -338,7 +338,7 @@
     }
     if (t.platform !== 'windows' && res.macos_command) {
       parts.push(h('div', null, h('h3', { text: 'macOS (Terminal)' }), O.secretBox(res.macos_command, 'macOS install command'),
-        h('p', { class: 'field-hint', text: 'Downloads the agent from this server, checks its fingerprint and installs it. When it asks for the token, paste the secret above (typing is hidden). For Jamf, run the same script in a policy with --token.' })));
+        h('p', { class: 'field-hint', text: 'Downloads the agent from this server, checks its fingerprint and installs it. When it asks for the token, paste the secret above (typing is hidden). For Jamf, run the macOS agent script in a policy with Parameter 4 = this server’s address, Parameter 5 = the secret above (and Parameter 6 = the --ca-sha256 value, if the command has one).' })));
     }
     if (t.trust_serial) parts.push(h('p', { class: 'notice', text: 'Agents enrolled with this token are matched to computers by serial number.' }));
     parts.push(h('p', { class: 'muted small', text: 'Valid until ' + fmtTime(t.expires_at) + (t.max_uses ? ' for ' + t.max_uses + ' enrollment' + (t.max_uses === 1 ? '' : 's') : ', unlimited enrollments') + (t.device_id ? ', bound to one computer.' : '.') }));

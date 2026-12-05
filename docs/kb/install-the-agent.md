@@ -57,13 +57,19 @@ When the installer asks for the token, paste the **secret**. What you type is hi
 
 ### 3. Deploy to many Macs with Jamf (optional)
 
-Add the macOS agent script (`https://ordinode.acme.example/agent/download/macos.sh`) to Jamf, and run it from a policy with these parameters:
+1. In Jamf Pro, open **Settings › Scripts**, add the macOS agent script (download it from `https://ordinode.acme.example/agent/download/macos.sh`) and name the parameters:
+   - **Parameter 4:** Ordinode server
+   - **Parameter 5:** Enrollment token
+   - **Parameter 6:** CA fingerprint (only when the console's macOS command ends with `--ca-sha256 …`)
+2. Create a policy with that script and fill in the values:
 
-```
-install --server https://ordinode.acme.example --token <secret>
-```
+| Parameter | Value |
+|---|---|
+| 4 | `https://ordinode.acme.example` |
+| 5 | the token's secret |
+| 6 | the value after `--ca-sha256` in the console's macOS command, or empty |
 
-Tick **Match computers by serial number** on the token so each agent joins the Mac's Jamf record.
+Tick **Match computers by serial number** on the token so each agent joins the Mac's Jamf record. The token is never written to the agent's log.
 
 ### Useful Mac commands
 
@@ -73,7 +79,7 @@ sudo zsh "/Library/Application Support/Ordinode/ordinode-agent.sh" run
 sudo zsh "/Library/Application Support/Ordinode/ordinode-agent.sh" uninstall
 ```
 
-The log is in `/Library/Logs/Ordinode/agent.log`. To upgrade, run the console's macOS command again and press Return at the token prompt: the agent is replaced and keeps its identity.
+The log is in `/Library/Logs/Ordinode/agent.log`. To upgrade, run the console's macOS command again on the Mac. A Mac already enrolled with the same server isn't asked for a token: the agent is replaced and keeps its identity. (Give a new token only to enroll the Mac again.)
 
 ## Install on Windows
 

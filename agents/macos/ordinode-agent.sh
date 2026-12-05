@@ -24,6 +24,8 @@
 #     (without --token or $ORDINODE_TOKEN it asks for the token, hidden;
 #     on a Mac already enrolled, installing again without a token upgrades
 #     the agent and keeps its identity)
+#   Jamf Pro policy: add this script with Parameter 4 = server URL,
+#     Parameter 5 = enrollment token (Parameter 6 = CA fingerprint, optional)
 #   ordinode-agent.sh run          check in now and show waiting popups
 #   ordinode-agent.sh tick         what launchd runs every --poll seconds:
 #                                  popups, and the check-in when it is due
@@ -596,6 +598,7 @@ cmd_install() {
       *) die "unknown option $1" ;;
     esac
   done
+  [[ -z "$server" && -n "${ORDINODE_SERVER:-}" ]] && server="${ORDINODE_SERVER%/}"
   [[ $EUID -eq 0 || -n "$ROOT" ]] || die "run as root (sudo)"
   # Token: --token (Jamf / MDM policies), $ORDINODE_TOKEN, or a hidden
   # prompt so it never lands in shell history or the process list.
@@ -679,11 +682,31 @@ cmd_status() {
   tail -n 5 "$LOG" 2>/dev/null
 }
 
+# Jamf Pro runs a policy script as: <script> <mount point> <computer name>
+# <user name> [parameter 4..11]. The mount point ("/") tells it apart from
+# a command line. Parameter 4 is the server URL, 5 the enrollment token, 6
+# the server CA fingerprint (optional); empty ones fall back to
+# $ORDINODE_SERVER / $ORDINODE_TOKEN. Parameter 4 may also hold a whole
+# command line ("install --server URL --token TOKEN"), as documented before.
+# The token is passed on, never logged.
+if [[ "${1:-}" == /* ]] && (( $# >= 3 )); then
+  jamf_p4="${4:-}" jamf_p5="${5:-}" jamf_p6="${6:-}"
+  if [[ "$jamf_p4" == install || "$jamf_p4" == install\ * ]]; then
+    set -- ${(z)jamf_p4}
+  else
+    set -- install
+    [[ -n "$jamf_p4" ]] && set -- "$@" --server "$jamf_p4"
+    [[ -n "$jamf_p5" ]] && set -- "$@" --token "$jamf_p5"
+    [[ -n "$jamf_p6" ]] && set -- "$@" --ca-sha256 "$jamf_p6"
+  fi
+  unset jamf_p4 jamf_p5 jamf_p6
+fi
+
 case "${1:-}" in
   install) shift; cmd_install "$@" ;;
   run) cmd_run run ;;
   tick) cmd_run tick ;;
   status) cmd_status ;;
   uninstall) cmd_uninstall ;;
-  *) print -r -- "usage: ordinode-agent.sh install --server URL [--token TOKEN] [--ca-sha256 HEX] [--interval SECONDS] [--poll SECONDS] | run | tick | status | uninstall"; exit 2 ;;
+  *) print -r -- "usage: ordinode-agent.sh install --server URL (or $ORDINODE_SERVER) [--token TOKEN] [--ca-sha256 HEX] [--interval SECONDS] [--poll SECONDS] | run | tick | status | uninstall"; exit 2 ;;
 esac

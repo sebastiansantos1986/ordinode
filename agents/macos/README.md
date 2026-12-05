@@ -62,10 +62,19 @@ Servers with their own Ordinode TLS certificate (`MDM_TLS_AUTO`) add
 `--ca-sha256 <hex>`: the agent downloads the CA, checks the fingerprint and
 pins it.
 
-**Jamf:** add the script to Jamf and run it from a policy with the
-parameters `install --server https://<server> --token <token>` (or set
-`ORDINODE_TOKEN`). Tick *Match computers by serial number* on the token so the
-agent joins the Mac's Jamf record.
+**Jamf:** add the script to Jamf (Settings › Scripts) and run it from a
+policy. Jamf calls a script with the mount point, computer name and user
+name first, so the agent reads its settings from the script parameters:
+**Parameter 4** = server URL (`https://<server>`), **Parameter 5** =
+enrollment token, **Parameter 6** = CA fingerprint (only for servers with
+their own Ordinode certificate, the `--ca-sha256` value of the console
+command). Name the parameter labels in Jamf accordingly. Empty parameters
+fall back to `ORDINODE_SERVER` / `ORDINODE_TOKEN`; a whole command line
+(`install --server … --token …`) in Parameter 4 still works. The token is
+never written to the log. Tick *Match computers by serial number* on the
+token so the agent joins the Mac's Jamf record.
+`zsh agents/macos/test-jamf-dispatch.sh` checks these calls (it also runs
+in `go test ./agents`).
 
 Files: `/Library/Application Support/Ordinode/` (root-only: key, certificate,
 state), `/Library/LaunchDaemons/com.ordinode.agent.plist`,
