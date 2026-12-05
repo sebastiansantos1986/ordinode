@@ -484,18 +484,21 @@ func init() {
 			{name: "KB", typ: typeString, get: func(r any) any { return strings.Join(vuln(r).KBs, ", ") }, desc: "KBs that fix it (Windows)"},
 			{name: "FirstSeen", typ: typeDate, get: func(r any) any { return timeVal(vuln(r).FirstSeen) }, desc: "When Spotlight first saw it on this device"},
 			{name: "Source", typ: typeString, get: func(r any) any {
+				// Several values: "Source = ordinode" matches a CVE that
+				// CrowdStrike reports too. The feed is one of them, so
+				// queries saved when the feeds were the sources
+				// ("Source = apple", "Source in microsoft, nvd") keep
+				// matching; feed and source names never overlap.
 				v := vuln(r)
-				list := v.Sources
-				if list == nil {
-					list = []string{v.Source}
+				list := append([]string(nil), v.Sources...)
+				if len(list) == 0 && v.Source != "" {
+					list = append(list, v.Source)
 				}
-				// The feed is listed too: queries saved when the feeds
-				// were sources ("Source contains apple") keep working.
 				if v.Feed != "" {
-					list = append(append([]string(nil), list...), v.Feed)
+					list = append(list, v.Feed)
 				}
-				return strings.Join(list, ", ")
-			}, desc: "crowdstrike and/or ordinode (plus the feed of Ordinode's finding: apple, microsoft or nvd)"},
+				return list
+			}, desc: "crowdstrike or ordinode (any of them matches); apple, microsoft or nvd also match the feed of an Ordinode finding (older queries)"},
 			{name: "Feed", typ: typeString, get: func(r any) any { return vuln(r).Feed }, desc: "Public data of an Ordinode finding: apple, microsoft or nvd"},
 			{name: "App", typ: typeString, get: func(r any) any { return vuln(r).App }, desc: "Affected app (Ordinode app findings), e.g. Google Chrome"},
 			{name: "FixedIn", typ: typeVersion, get: func(r any) any { return vuln(r).FixedIn }, desc: "OS version or build that fixes it (Apple / Microsoft feeds)"},

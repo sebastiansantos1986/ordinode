@@ -161,7 +161,10 @@ func compare(typ string, actual any, op string, expected []string, list bool, no
 	case "not_contains_any", "not_contains_all", "not_starts_with", "not_ends_with":
 		return !compare(typ, actual, strings.TrimPrefix(op, "not_"), expected, list, now)
 	}
-	if typ == typeList {
+	// A multi-valued string field (Vulnerability.Source) compares like a
+	// list: "=" matches any value, "!=" none; it keeps the string
+	// operators (starts_with, not_contains, exists).
+	if _, multi := actual.([]string); multi || typ == typeList {
 		items, _ := actual.([]string)
 		switch op {
 		case "exists":
