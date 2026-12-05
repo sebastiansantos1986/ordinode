@@ -1763,7 +1763,7 @@
     });
     panels.management = h('div', { role: 'tabpanel', id: 'panel-management', 'aria-labelledby': 'tab-management', class: 'mgmt' },
       notice,
-      !isMac && (data.agent || (data.lock && data.lock.status !== 'none')) ? remoteLockCard(d, name, data.lock, ctx) : null,
+      !isMac && (data.agent || (data.lock && (data.lock.status !== 'none' || data.lock.kept_code))) ? remoteLockCard(d, name, data.lock, ctx) : null,
       h('section', { class: 'card', 'aria-labelledby': 'mgmt-title' },
         h('h2', { id: 'mgmt-title', text: 'Management commands' }),
         h('div', { class: 'cmd-grid' }, cmdButtons),
@@ -1902,7 +1902,8 @@
       ['Unlocked at', l && l.unlocked_at ? timeEl(l.unlocked_at, false) : undefined],
       ['Unlocked through', l && l.unlocked_via ? unlockedViaLabel(l.unlocked_via) : undefined],
       ['Unlock code (break-glass)', active ? breakGlassLabel(l.break_glass) : undefined],
-      ['Error', l && l.error ? l.error : undefined]
+      ['Error', l && l.error ? l.error : undefined],
+      ['Forgotten lock', l && l.kept_code ? 'Unlock code kept until ' + fmtTime(l.kept_until) + ' (the computer may still be locked)' : undefined]
     ]);
     // Lock / Unlock of an active lock are in the Management commands grid; a failed request can be
     // unlocked (cleaned up) from here.
@@ -1917,6 +1918,17 @@
     }
     if (l && ((l.action === 'unlock' && l.status === 'sent') || l.status === 'failed')) {
       buttons.push(button('Forget lock', function () { openForgetDialog(slot, d, name, ctx); }, 'btn-danger-outline', { 'data-write': true }));
+    }
+    // A forgotten lock keeps its unlock code (the computer may come back still locked).
+    if (l && l.kept_code) {
+      buttons.push(actionButton('Show kept unlock code', 'btn-danger-outline', function () {
+        return api('POST', '/devices/' + enc(d.id) + '/remote-lock/unlock-code', {}).then(function (c) { showUnlockCode(codeSlot, c); });
+      }));
+      buttons.push(actionButton('Delete kept code', 'btn-danger-outline', function () {
+        var reason = window.prompt('Delete the kept unlock code of ' + name + '? If the computer comes back still locked, only its local Administrator account can unlock it then. Reason (audit log):');
+        if (!reason || !reason.trim()) return null;
+        return api('POST', '/devices/' + enc(d.id) + '/remote-lock/delete-kept-code', { reason: reason.trim() }).then(function () { toast('Kept code deleted'); ctx.reload(); });
+      }));
     }
     return h('section', { class: 'card', 'aria-labelledby': 'rlock-title' },
       h('h2', { id: 'rlock-title', text: 'Remote lock' }),
@@ -1990,7 +2002,8 @@
   }
 
   // Forget: a computer that will never come back keeps "Unlock queued" forever; forgetting the lock lets
-  // its record be deleted. If it ever checks in again it is told to unlock.
+  // its record be deleted. If it checks in again while its agent is still accepted it is told to
+  // unlock; otherwise it stays locked (it never unlocks itself) and needs the kept code.
   function openForgetDialog(slot, d, name, ctx) {
     clear(slot);
     var titleId = nextId('dlg');
@@ -2015,8 +2028,9 @@
     var panel = h('div', { class: 'confirm confirm-danger', role: 'dialog', 'aria-modal': 'false', 'aria-labelledby': titleId },
       h('h3', { id: titleId, text: 'Forget the lock of ' + name + '?' }),
       h('p', { text: 'Only for a computer that will not come back. Ordinode stops waiting for ' + name + ' to confirm the unlock, so its record and agent can be deleted. ' +
-        'The computer itself may stay locked: if it checks in again while its agent is still accepted it is told to unlock; once its record or agent is deleted it releases ' +
-        'the lock on its own only after 30 days of being refused by the server. The unlock code is shown next and stays available under this computer\'s ID; record it.' }),
+        'The computer itself may stay locked: if it checks in again while its agent is still accepted it is told to unlock; once its record or agent is deleted it stays ' +
+        'locked for good (it never unlocks itself) until someone uses the unlock code or the local Administrator account. The code is shown next and kept for a year ' +
+        '(or until you delete it) under this computer\'s ID; record it.' }),
       field('Reason (audit log)', reason),
       field('Type ' + name + ' to confirm', typed),
       errEl,
