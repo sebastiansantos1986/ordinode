@@ -196,8 +196,8 @@ Done:
    `CFBundleShortVersionString` + `Firefox ESR` channel from the agent to
    tell them apart.
 6. **Accuracy run on the live fleet.** The comparison card is ready; the
-   numbers need a review with CrowdStrike data from production (QA: Echo),
-   and agent tests for the inventory fields it relies on (Pilot).
+   numbers need a review with CrowdStrike data from production (QA),
+   and agent tests for the inventory fields it relies on.
 7. **NVD API key.** Without `MDM_NVD_API_KEY` the first full download of
    ~35 CPEs takes several minutes (NVD's public rate limit); set it on the
    live server.
