@@ -26,6 +26,8 @@ type fakeStore struct {
 	settings  map[string][]byte
 	metrics   map[string]map[string][]byte
 	puts      int
+	// settingErr fails GetSetting (a store outage during a build).
+	settingErr error
 }
 
 func newFakeStore() *fakeStore {
@@ -69,6 +71,9 @@ func (s *fakeStore) ListCatalogEntries(context.Context) ([]core.CatalogEntry, er
 func (s *fakeStore) GetSetting(_ context.Context, key string) ([]byte, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.settingErr != nil {
+		return nil, s.settingErr
+	}
 	b, ok := s.settings[key]
 	if !ok {
 		return nil, core.ErrNotFound
@@ -345,13 +350,26 @@ func TestCSVNeutralisesFormulas(t *testing.T) {
 	}
 }
 
+// waitIdle waits until no background build runs.
+func waitIdle(s *Service) {
+	for {
+		s.mu.Lock()
+		ch := s.building
+		s.mu.Unlock()
+		if ch == nil {
+			return
+		}
+		<-ch
+	}
+}
+
 func TestCacheInvalidation(t *testing.T) {
 	seen := now.Add(-time.Hour)
 	e := newEnv(t, win("WINCACHE01", "10.0.26100.7171", nil))
 	e.store.devices = []core.Device{{ID: "d1", Platform: core.PlatformWindows, Status: core.DeviceStatusEnrolled, SerialNumber: "WINMDM0001", LastSeenAt: &seen}}
 	a, _ := e.svc.Snapshot(e.ctx, false)
 	b, _ := e.svc.Snapshot(e.ctx, false)
-	if a != b {
+	if a == nil || a != b {
 		t.Fatal("cached snapshot expected")
 	}
 	if c, _ := e.svc.Snapshot(e.ctx, true); c == a {
@@ -359,23 +377,35 @@ func TestCacheInvalidation(t *testing.T) {
 	}
 	a, _ = e.svc.Snapshot(e.ctx, false)
 	later := seen.Add(time.Minute)
+	e.store.mu.Lock()
 	e.store.devices[0].LastSeenAt = &later
-	if b, _ = e.svc.Snapshot(e.ctx, false); b == a {
-		t.Fatal("a check-in invalidates")
+	e.store.mu.Unlock()
+	if b, _ = e.svc.Snapshot(e.ctx, false); b != a {
+		t.Fatal("a check-in alone does not rebuild (Run rebuilds every refreshEvery)")
 	}
+	waitIdle(e.svc)
+	e.store.mu.Lock()
 	e.store.catalog = []core.CatalogEntry{{Identity: "windows:x", ApprovedVersion: "1"}}
-	if a, _ = e.svc.Snapshot(e.ctx, false); a == b {
-		t.Fatal("catalog change invalidates")
+	e.store.mu.Unlock()
+	if b, _ = e.svc.Snapshot(e.ctx, false); b != a {
+		t.Fatal("a catalog change serves the cached snapshot while it rebuilds")
+	}
+	waitIdle(e.svc)
+	if b, _ = e.svc.Snapshot(e.ctx, false); b == a {
+		t.Fatal("catalog change rebuilds")
 	}
 	e.sources.records = append(e.sources.records, win("WINCACHE02", "10.0.26100.7171", nil))
-	if b, _ = e.svc.Snapshot(e.ctx, false); b != a || len(b.Devices) != 2 {
+	if a, _ = e.svc.Snapshot(e.ctx, false); a != b || len(a.Devices) != 2 {
 		t.Fatal("a source sync is only seen after Invalidate")
 	}
 	e.svc.Invalidate()
+	waitIdle(e.svc)
 	if b, _ = e.svc.Snapshot(e.ctx, false); b == a || len(b.Devices) != 3 {
 		t.Fatalf("Invalidate: %d devices", len(b.Devices))
 	}
 	e.clock.Advance(6 * time.Minute)
+	e.svc.Snapshot(e.ctx, false)
+	waitIdle(e.svc)
 	if a, _ = e.svc.Snapshot(e.ctx, false); a == b {
 		t.Fatal("5 minutes expire the cache")
 	}
@@ -383,7 +413,148 @@ func TestCacheInvalidation(t *testing.T) {
 		t.Fatal(err)
 	}
 	if b, _ = e.svc.Snapshot(e.ctx, false); b == a {
-		t.Fatal("saving configuration invalidates")
+		t.Fatal("a configuration save waits for its rebuild")
+	}
+}
+
+// gatedStore blocks ListDevices (the first store read of a build) while
+// gate is set, and counts builds.
+type gatedStore struct {
+	*fakeStore
+	gate   chan struct{}
+	builds int
+}
+
+func (g *gatedStore) ListDevices(ctx context.Context, f core.DeviceFilter) ([]core.Device, error) {
+	g.mu.Lock()
+	gate := g.gate
+	g.builds++
+	g.mu.Unlock()
+	if gate != nil {
+		<-gate
+	}
+	return g.fakeStore.ListDevices(ctx, f)
+}
+
+func (g *gatedStore) count() int {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.builds
+}
+
+// Issue #12: readers never wait for a rebuild once a snapshot exists;
+// concurrent readers share one rebuild; Invalidate is honoured by the
+// next rebuild, also when it comes during a rebuild.
+func TestStaleWhileRevalidate(t *testing.T) {
+	seen := now.Add(-time.Hour)
+	g := &gatedStore{fakeStore: newFakeStore()}
+	g.devices = []core.Device{{ID: "d1", Platform: core.PlatformWindows, Status: core.DeviceStatusEnrolled, SerialNumber: "WINMDM0001", LastSeenAt: &seen},
+		{ID: "d2", Platform: core.PlatformWindows, Status: core.DeviceStatusEnrolled, SerialNumber: "WINMDM0002", LastSeenAt: &seen}}
+	clock := core.NewFixedClock(now)
+	svc, err := NewService(Config{Store: g, Clock: clock, Location: time.UTC})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+
+	// The very first build is waited for.
+	first, err := svc.Summary(ctx)
+	if err != nil || first.Summary.Devices != 2 || g.count() != 1 {
+		t.Fatalf("first build: %v %+v, %d builds", err, first, g.count())
+	}
+	old := svc.snap
+
+	// The cache expires; a rebuild blocks in the store. Readers get the
+	// old snapshot at once, and all of them share the one rebuild.
+	g.mu.Lock()
+	g.gate = make(chan struct{})
+	g.devices = g.devices[:1] // d2 deleted
+	g.mu.Unlock()
+	clock.Advance(cacheTTL)
+	var wg sync.WaitGroup
+	for i := 0; i < 16; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				if snap, err := svc.Snapshot(ctx, false); err != nil || snap != old {
+					t.Errorf("reader got %p (%v), want the cached %p", snap, err, old)
+				}
+				if p, err := svc.Devices(ctx, core.FleetDeviceFilter{}); err != nil || p.Total != 2 {
+					t.Errorf("devices while rebuilding: %v %+v", err, p)
+				}
+			}()
+			select {
+			case <-done:
+			case <-time.After(5 * time.Second):
+				t.Error("a reader waited for the rebuild")
+			}
+		}()
+	}
+	wg.Wait()
+	if n := g.count(); n != 2 {
+		t.Fatalf("%d builds started, want 2 (concurrent readers share one)", n)
+	}
+	// Invalidate during the rebuild: that rebuild read the store before
+	// the invalidation, so another one follows.
+	svc.Invalidate()
+	g.mu.Lock()
+	close(g.gate)
+	g.gate = nil
+	g.mu.Unlock()
+	waitIdle(svc)
+	if n := g.count(); n != 3 {
+		t.Fatalf("%d builds, want 3 (one more after an Invalidate during a build)", n)
+	}
+	snap, _ := svc.Snapshot(ctx, false)
+	if snap == old || len(snap.Devices) != 1 || snap.Devices[0].DeviceID != "d1" {
+		t.Fatalf("after the rebuild: %+v", snap.Devices)
+	}
+	sum, _ := svc.Summary(ctx)
+	if sum.Summary.Devices != 1 {
+		t.Fatal("the summary follows the new snapshot")
+	}
+
+	// A failed rebuild keeps serving the previous snapshot.
+	g.mu.Lock()
+	g.settingErr = errors.New("store down")
+	g.mu.Unlock()
+	svc.Invalidate()
+	waitIdle(svc)
+	if again, err := svc.Snapshot(ctx, false); err != nil || again != snap {
+		t.Fatalf("after a failed rebuild: %v", err)
+	}
+}
+
+// Run warms the snapshot at once and stops with its context.
+func TestRunWarmsSnapshot(t *testing.T) {
+	e := newEnv(t, win("WINWARM001", "10.0.26100.7171", nil))
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		e.svc.Run(ctx)
+		close(done)
+	}()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		e.svc.mu.Lock()
+		warm := e.svc.snap != nil
+		e.svc.mu.Unlock()
+		if warm {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("Run did not build a snapshot")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Run did not return after its context ended")
 	}
 }
 

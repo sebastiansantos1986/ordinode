@@ -416,7 +416,8 @@ func (f *fleet) requestFeedRefresh() {
 }
 
 // start runs the background work until stop: the connector scheduler
-// (connectors.Service.Start) and the feeds refresher (due check at start
+// (connectors.Service.Start), the posture snapshot refresher
+// (posture.Service.Run) and the feeds refresher (due check at start
 // and every checkInterval, forced refreshes on request; each refresh
 // invalidates the posture cache).
 func (f *fleet) start() {
@@ -424,6 +425,15 @@ func (f *fleet) start() {
 	f.cancel = cancel
 	if f.sources != nil {
 		f.stopSync = f.sources.Start(ctx)
+	}
+	if f.posture != nil {
+		// Build the posture snapshot now and keep it fresh in the
+		// background, so no page load waits for a build (issue #12).
+		f.wg.Add(1)
+		go func() {
+			defer f.wg.Done()
+			f.posture.Run(ctx)
+		}()
 	}
 	if f.popups != nil && f.agents != nil {
 		f.wg.Add(1)

@@ -114,9 +114,10 @@ func (a *API) unenrollDevice(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// invalidatePosture drops the cached fleet snapshot after a device is
-// deleted or unenrolled, so Home and Posture (which may serve a snapshot up
-// to 5 minutes old) stop showing it right away.
+// invalidatePosture marks the cached fleet snapshot out of date after a
+// device is deleted or unenrolled and starts a background rebuild: Home
+// and Posture stop showing the device when that rebuild ends (seconds),
+// not after the 5-minute cache expiry.
 func (a *API) invalidatePosture() {
 	if p, ok := a.cfg.Services.Posture.(interface{ Invalidate() }); ok {
 		p.Invalidate()

@@ -20,20 +20,42 @@ and `fleet-config.mjs`; `posturetest` ports `sample-fleet.mjs`.
   the device in the last 7 days. No check for "MDM without agent".
 * **Value errors in queries** are parse errors (see query/NOTES.md).
 * **Service**: no sample mode, no sync/feeds triggering (the server wires
-  those, M6). Cache: fingerprint of device count + newest device LastSeenAt
-  + agent count + newest agent LastSeenAt + catalog + a generation bumped by
-  `Invalidate` and every save; 5 minutes max. History: one posture point per
-  day (series `posture`) and one `{"count":n}` per dashboard query per day
-  (series `query:<sha256 of Normalize(q)>`); unchanged points are not
-  rewritten; 180 kept.
+  those, M6). History: one posture point per day (series `posture`) and one
+  `{"count":n}` per dashboard query per day (series
+  `query:<sha256 of Normalize(q)>`); unchanged points are not rewritten;
+  180 kept.
+* **Snapshot cache (issue #12): stale-while-revalidate.** Every read
+  (`readSnapshot`: Summary, Devices, Overview, Explore, Vulnerabilities,
+  Dashboards, CSV, Config, the device page and other services'
+  `Snapshot(ctx, false)`) returns the cached snapshot at once. One
+  background build (single flight; concurrent readers share it) replaces
+  it when it is `cacheTTL` (5 min) old, the patch catalog changed, or a
+  generation bump happened (`Invalidate`: source sync, feed refresh,
+  device delete/unenroll; every configuration save). `Run` (started by
+  the server) builds at start and every 2 minutes, so check-ins appear
+  within ~2 minutes; they no longer trigger a build by themselves. Only
+  the very first build ever is waited for.
+  * After `Invalidate` readers may get the previous snapshot until the
+    rebuild it started ends (~1.5 s on 1,600 devices): a deleted device
+    can be listed that long. A rebuild already running when `Invalidate`
+    comes read the old data, so another build follows it (`runBuilds`).
+  * A configuration save waits (up to 10 s) for its rebuild, so the
+    saving admin's next page shows the change.
+  * `Snapshot(ctx, true)` (Sync now) and ad-hoc group queries build
+    synchronously. "Sync now" also works without external sources.
+  * `Device(id)` for a device missing from the cached snapshot (just
+    enrolled) builds once synchronously, at most every 30 s.
+  * A failed background build is logged and the previous snapshot kept.
+* **Build cost** (`BenchmarkServiceSnapshot`, 1,600 devices with live-size
+  feeds): 5.8 s -> 1.4 s. AppKey is memoized; inventory is read with one
+  `core.LatestInventoryLister` call (newest snapshot per device and
+  source) instead of one `ListInventorySnapshots` per device (MDMRecords
+  therefore no longer fills a field from an older snapshot of the same
+  source when the newest one lacks it).
 * **Summary / Devices** (`GET posture/summary`, `GET posture/devices`, the
-  Home and Posture pages): read the snapshot through `readSnapshot`, which
-  serves the cached snapshot for up to 5 minutes even when devices or agents
-  checked in since (the full fingerprint changes on nearly every request on
-  a large fleet, so `Snapshot` would recompute every time); a catalog
-  change, a save, `Invalidate` or `Snapshot(fresh)` (Sync now) is seen at
-  once. Concurrent callers share one recompute. `BuildSummary` (plus the
-  trend) is cached per snapshot; sources and sync state are live.
+  Home and Posture pages) read the snapshot through `readSnapshot`.
+  `BuildSummary` (plus the trend) is cached per snapshot; sources and
+  sync state are live.
   `FilterDevices` mirrors the Posture page's former client-side filter.
   1,600 synthetic devices: summary ≈ 7 KB vs ≈ 2.8 MB for `GET posture`
   (`TestSummaryPayloadSize`).

@@ -324,7 +324,7 @@ func TestSnapshotBuildTime(t *testing.T) {
 	ctx := context.Background()
 	var took []time.Duration
 	var snap *core.PostureSnapshot
-	for i := 0; i < 3; i++ {
+	for i := 0; i < 2; i++ {
 		start := time.Now()
 		var err error
 		if snap, err = svc.Snapshot(ctx, true); err != nil {
@@ -336,12 +336,29 @@ func TestSnapshotBuildTime(t *testing.T) {
 	for i := range snap.Devices {
 		vulns += len(snap.Devices[i].Vulnerabilities)
 	}
-	t.Logf("%d devices, %d device vulnerabilities, %d distinct CVEs: builds took %v", len(snap.Devices), vulns, snap.Vulnerabilities.Total, took)
+	t.Logf("%d devices, %d device vulnerabilities: builds took %v", len(snap.Devices), vulns, took)
 	if n := len(snap.Devices); n < 1500 || n > 1700 {
 		t.Fatalf("%d devices", n)
 	}
 	if took[len(took)-1] > 10*time.Second {
 		t.Fatalf("a snapshot build took %v", took[len(took)-1])
+	}
+	// Page loads while a rebuild runs get the cached snapshot.
+	svc.Invalidate()
+	start := time.Now()
+	if _, err := svc.Summary(ctx); err != nil {
+		t.Fatal(err)
+	}
+	summary := time.Since(start)
+	start = time.Now()
+	if _, err := svc.Devices(ctx, core.FleetDeviceFilter{Page: core.Page{Limit: 50}}); err != nil {
+		t.Fatal(err)
+	}
+	devices := time.Since(start)
+	waitIdle(svc)
+	t.Logf("during a rebuild: GET posture/summary %v, GET posture/devices %v", summary, devices)
+	if summary > time.Second || devices > time.Second {
+		t.Fatal("a page load waited for the rebuild")
 	}
 }
 

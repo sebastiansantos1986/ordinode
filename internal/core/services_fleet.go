@@ -218,8 +218,10 @@ type IntelService interface {
 // checks, and serves Posture, Explore, Dashboards, Vulnerabilities and
 // Device rules.
 type PostureService interface {
-	// Snapshot computes (or returns the cached) posture. fresh forces a
-	// recomputation. Also records the daily posture and query history.
+	// Snapshot returns the cached posture without waiting for a rebuild
+	// (it may be a few minutes old; see internal/posture readSnapshot).
+	// fresh builds a new one and waits for it. Builds also record the
+	// daily posture and query history.
 	Snapshot(ctx context.Context, fresh bool) (*PostureSnapshot, error)
 	Overview(ctx context.Context) (*PostureOverview, error)
 	// Summary is Overview without the device list (Home and Posture

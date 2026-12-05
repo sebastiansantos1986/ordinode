@@ -108,24 +108,37 @@ func TestSummaryCache(t *testing.T) {
 	}
 	// A check-in recomputes Snapshot but not the summary (until cacheTTL).
 	later := seen.Add(time.Minute)
+	e.store.mu.Lock()
 	e.store.devices[0].LastSeenAt = &later
+	e.store.mu.Unlock()
 	if _, _ = e.svc.Summary(e.ctx); e.svc.summaryOf != snap {
 		t.Fatal("a check-in alone does not recompute the summary")
 	}
 	if p, _ := e.svc.Devices(e.ctx, core.FleetDeviceFilter{}); !p.GeneratedAt.Equal(snap.GeneratedAt) || e.svc.snap != snap {
 		t.Fatal("devices read the same snapshot")
 	}
+	// Expiry, a catalog change and Invalidate serve the cached summary
+	// while one background rebuild runs, then the new one.
 	e.clock.Advance(cacheTTL)
+	if _, _ = e.svc.Summary(e.ctx); e.svc.summaryOf != snap {
+		t.Fatal("an expired snapshot is served while it rebuilds")
+	}
+	waitIdle(e.svc)
 	if _, _ = e.svc.Summary(e.ctx); e.svc.summaryOf == snap {
 		t.Fatal("cacheTTL expires the summary")
 	}
 	snap = e.svc.summaryOf
+	e.store.mu.Lock()
 	e.store.catalog = []core.CatalogEntry{{Identity: "windows:x", ApprovedVersion: "1"}}
+	e.store.mu.Unlock()
+	e.svc.Summary(e.ctx)
+	waitIdle(e.svc)
 	if _, _ = e.svc.Summary(e.ctx); e.svc.summaryOf == snap {
 		t.Fatal("a catalog change recomputes")
 	}
 	snap = e.svc.summaryOf
 	e.svc.Invalidate()
+	waitIdle(e.svc)
 	if _, _ = e.svc.Summary(e.ctx); e.svc.summaryOf == snap {
 		t.Fatal("Invalidate recomputes")
 	}
@@ -143,6 +156,7 @@ func TestSummaryCache(t *testing.T) {
 	}
 	// Concurrent page loads (go test -race).
 	e.svc.Invalidate()
+	defer waitIdle(e.svc)
 	var wg sync.WaitGroup
 	for i := 0; i < 8; i++ {
 		wg.Add(1)
