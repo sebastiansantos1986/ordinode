@@ -133,10 +133,10 @@ func TestSidebarRoutes(t *testing.T) {
 		b, _ := fs.ReadFile(FS(), name)
 		js.Write(b)
 	}
-	sidebar := []string{"#/dashboard", "#/fix-first", "#/devices", "#/apps", "#/groups", "#/posture",
+	sidebar := []string{"#/dashboard", "#/fix-first", "#/posture/dashboards", "#/devices", "#/apps", "#/groups", "#/posture",
 		"#/posture/vulnerabilities", "#/encryption", "#/compliance", "#/patch-tuesday", "#/update-plans",
 		"#/popups", "#/reports/evidence", "#/settings/sources"}
-	tabs := []string{"#/posture/dashboards", "#/posture/explore", "#/posture/rules", "#/findings", "#/catalog",
+	tabs := []string{"#/posture/explore", "#/posture/rules", "#/findings", "#/catalog",
 		"#/remediations", "#/notifications", "#/audit", "#/agents", "#/settings/agent", "#/enrollment",
 		"#/settings/users", "#/settings"}
 	visible := 0
@@ -147,7 +147,7 @@ func TestSidebarRoutes(t *testing.T) {
 		}
 		visible++
 	}
-	if visible > 14 {
+	if visible > 15 {
 		t.Errorf("sidebar has %d always-visible entries; keep it short", visible)
 	}
 	for _, href := range tabs {

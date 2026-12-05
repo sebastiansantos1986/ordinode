@@ -862,7 +862,7 @@
     return get('/posture/dashboards').then(function (r) {
       var list = items(r);
       if (list.length && !ctx.query.get('all')) { location.replace('#/posture/dashboards/' + enc(list[0].id)); return null; }
-      ctx.mount(crumbs([['Security posture'], ['Dashboards']]),
+      ctx.mount(crumbs([['Dashboards', '#/posture/dashboards?all=1'], ['All dashboards']]),
         pageHead('Dashboards', 'Saved reporting views built from fleet queries', [newDashboardButton()]),
         list.length ? tableCard(null, table('', 'Dashboards', ['Dashboard', 'Widgets'], list.map(function (d) {
           return h('tr', null, h('td', null, h('a', { class: 'name', href: '#/posture/dashboards/' + enc(d.id), text: d.name })), h('td', { text: String(d.widget_count) }));
@@ -884,8 +884,14 @@
       var dd = r[0], list = items(r[1]), cfg = r[2] || {};
       var body = dashboardBody(dd);
       function saveBody(msg) { return api('PUT', '/posture/dashboards/' + enc(id), body).then(function () { toast(msg); ctx.reload(); }); }
-      var dsel = select(list.map(function (d) { return [d.id, d.name]; }), id, { 'aria-label': 'Dashboard' });
-      dsel.addEventListener('change', function () { location.hash = '#/posture/dashboards/' + enc(dsel.value); });
+      // One tab per dashboard, like Settings; "All" lists them.
+      var tabs = h('nav', { class: 'tabs subnav', 'aria-label': 'Dashboards' });
+      list.forEach(function (d) {
+        var a = h('a', { class: 'tab', href: '#/posture/dashboards/' + enc(d.id), text: d.name });
+        if (d.id === id) a.setAttribute('aria-current', 'page');
+        tabs.append(a);
+      });
+      if (list.length > 6) tabs.append(h('a', { class: 'tab', href: '#/posture/dashboards?all=1', text: 'All (' + list.length + ')' }));
       var addSlot = h('div');
       var grid = h('div', { class: 'widget-grid' });
       var TYPES = [['donut', 'Pie'], ['bars', 'Bars'], ['meters', 'Meters'], ['number', 'Number'], ['trend', 'Trend'], ['breakdown', 'Breakdown'], ['table', 'Table']];
@@ -923,10 +929,9 @@
       if (!(dd.widgets || []).length) grid.append(h('section', { class: 'card span-all' }, h('div', { class: 'empty-state' }, h('p', { text: 'This dashboard has no widgets yet.' }), h('p', { class: 'small', text: 'Use Add widget, or save a query from Explore.' }))));
 
       var addBtn = button('Add widget', function () { widgetForm(addSlot, cfg, function (w) { body.widgets.push(w); return saveBody('Widget added'); }); }, 'btn-primary', { 'data-write': true });
-      ctx.mount(crumbs([['Security posture'], ['Dashboards', '#/posture/dashboards?all=1'], [dd.dashboard.name]]),
+      ctx.mount(tabs, crumbs([['Dashboards', '#/posture/dashboards?all=1'], [dd.dashboard.name]]),
         pageHead(dd.dashboard.name, null, [
           h('span', null, 'Updated ', timeEl(dd.generated_at, true)),
-          list.length > 1 ? h('label', { class: 'inline-field no-print' }, srOnly('Dashboard'), dsel) : null,
           actionButton('Rename', 'no-print', function () {
             var n = window.prompt('New name', dd.dashboard.name);
             if (!n || !n.trim()) return null;
@@ -2141,6 +2146,25 @@
         h('div', { class: 'stat-label', text: label }), h('div', { class: 'stat-value', text: value }), sub ? h('div', { class: 'stat-sub', text: sub }) : null);
       return el;
     }
+    function encSeries(c) {
+      c = c || { encrypted: 0, not_encrypted: 0, in_progress: 0, unknown: 0 };
+      return [{ key: 'encrypted', label: 'Encrypted', count: c.encrypted, tone: 'good' }, { key: 'not_encrypted', label: 'Not encrypted', count: c.not_encrypted, tone: 'bad' },
+        { key: 'in_progress', label: 'In progress', count: c.in_progress, tone: 'warn' }, { key: 'unknown', label: 'Unknown', count: c.unknown, tone: 'unknown' }].filter(function (x) { return x.count || x.key !== 'in_progress'; });
+    }
+    function encRing(c) {
+      if (!c || c.pct == null) return {};
+      var word = c.pct >= 95 ? ['Secure', 'good'] : c.pct >= 80 ? ['Watch', 'warn'] : ['At risk', 'bad'];
+      return { center: pct(c), word: word[0], wordTone: word[1] };
+    }
+    function pieCard(title, c, plat) {
+      var ser = encSeries(c);
+      return h('section', { class: 'card', 'aria-label': title },
+        h('div', { class: 'card-head' }, h('h2', { text: title }), h('span', { class: 'enc-pct', text: pct(c) + ' encrypted' })),
+        h('div', { class: 'chart-row' }, donut(ser, title, encRing(c)), legend(ser, function (x) {
+          var sq = new URLSearchParams({ status: x.key }); if (plat) sq.set('platform', plat);
+          return '#/encryption?' + sq.toString();
+        })));
+    }
     function sourceCard(r) {
       var bs = r.by_source || {};
       var names = { jamf: 'Jamf (FileVault)', intune: 'Intune', agent: 'Ordinode Agent', mdm: 'Ordinode MDM' };
@@ -2180,7 +2204,7 @@
       err.textContent = '';
       return get('/posture/encryption', params({ limit: shown })).then(function (r) {
         if (my !== seq || !ctx.alive()) return;
-        var a = r.all;
+        var a = r.all, bp = r.by_platform || {};
         // Nothing to fix: open on every computer instead of an empty table.
         if (defaulted && filt.status === 'not_encrypted' && !a.not_encrypted) {
           defaulted = false; filt.status = 'all'; statusSel.value = 'all'; load(); return;
@@ -2192,6 +2216,7 @@
             stat('Not encrypted', nf(a.not_encrypted), 'Need FileVault or BitLocker', function () { setFilter({ status: 'not_encrypted' }); }, a.not_encrypted ? 'bad' : null),
             stat('In progress', nf(a.in_progress), 'FileVault encrypting or decrypting', function () { setFilter({ status: 'in_progress' }); }),
             stat('Unknown', nf(a.unknown), 'No source reports encryption', function () { setFilter({ status: 'unknown' }); })),
+          h('div', { class: 'dash-grid enc-grid' }, pieCard('All computers', a, ''), pieCard('macOS · FileVault', bp.macos, 'macos'), pieCard('Windows · BitLocker', bp.windows, 'windows')),
           sourceCard(r));
         clear(refreshed);
         refreshed.append(O.svg([['circle', { cx: '12', cy: '12', r: '9' }], ['path', { d: 'M12 7v5l3 2' }]], 14), ' Data refreshed ',

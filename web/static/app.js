@@ -647,7 +647,7 @@
   // reached through tabs at the top of the page (SUBNAV). PARENT says which
   // sidebar entry stays highlighted.
   var SUBNAV = {
-    posture: [['posture', '#/posture', 'Overview'], ['dashboards', '#/posture/dashboards', 'Dashboards'], ['explore', '#/posture/explore', 'Explore'], ['rules', '#/posture/rules', 'Device rules']],
+    posture: [['posture', '#/posture', 'Overview'], ['explore', '#/posture/explore', 'Explore'], ['rules', '#/posture/rules', 'Device rules']],
     'patch-tuesday': [['patch-tuesday', '#/patch-tuesday', 'Patch Tuesday'], ['findings', '#/findings', 'Findings'], ['catalog', '#/catalog', 'Patch catalog'], ['remediations', '#/remediations', 'Remediation drafts']],
     popups: [['popups', '#/popups', 'User popups'], ['notifications', '#/notifications', 'Patch notifications']],
     evidence: [['evidence', '#/reports/evidence', 'Evidence reports'], ['audit', '#/audit', 'Audit log']],
