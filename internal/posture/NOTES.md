@@ -45,13 +45,23 @@ and `fleet-config.mjs`; `posturetest` ports `sample-fleet.mjs`.
     synchronously. "Sync now" also works without external sources.
   * `Device(id)` for a device missing from the cached snapshot (just
     enrolled) builds once synchronously, at most every 30 s.
-  * A failed background build is logged and the previous snapshot kept.
+  * A failed background build (error or panic, which is recovered) is
+    logged and the previous snapshot kept; the next background build
+    starts 30 s later at the earliest (`buildRetry`), not on every read.
+    Without any snapshot yet, reads return the error meanwhile.
+  * Background builds use the service's own context; when `Run` ends
+    (server shutdown) they are cancelled and waited for, also those a
+    reader or `Invalidate` started, and none starts afterwards.
 * **Build cost** (`BenchmarkServiceSnapshot`, 1,600 devices with live-size
   feeds): 5.8 s -> 1.4 s. AppKey is memoized; inventory is read with one
-  `core.LatestInventoryLister` call (newest snapshot per device and
-  source) instead of one `ListInventorySnapshots` per device (MDMRecords
-  therefore no longer fills a field from an older snapshot of the same
-  source when the newest one lacks it).
+  `core.PostureInventoryLister` call instead of one
+  `ListInventorySnapshots` per device: the same 100-snapshot window per
+  device, so MDMRecords still takes each field from the newest snapshot
+  that has it (partial DeviceInformation snapshots: Windows DevInfo,
+  macOS custom queries), but app lists only on the two snapshots posture
+  reads them from. `TestPostureInventoryMatchesPerDeviceReads` checks
+  that both paths give the same snapshot. Postgres, 1,600 devices /
+  32,000 snapshots of 140 apps: 5.8 s -> 0.84 s.
 * **Summary / Devices** (`GET posture/summary`, `GET posture/devices`, the
   Home and Posture pages) read the snapshot through `readSnapshot`.
   `BuildSummary` (plus the trend) is cached per snapshot; sources and

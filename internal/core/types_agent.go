@@ -495,17 +495,41 @@ type InventorySnapshotPruner interface {
 	PruneInventorySnapshots(ctx context.Context, deviceID string, source CommandType, keep int) (int, error)
 }
 
-// LatestInventoryLister is implemented by stores that can return the
-// newest inventory snapshot of every (device, source) pair in one call.
-// The posture snapshot build uses it instead of one
-// ListInventorySnapshots call per device (issue #12: 1,600 round trips,
-// each decoding up to 100 full snapshots). Optional: callers type-assert
-// the Store and fall back to ListInventorySnapshots.
-type LatestInventoryLister interface {
-	// LatestInventorySnapshots maps Device.ID to the newest snapshot of
-	// each source of that device (CollectedAt, then ID, as
-	// ListInventorySnapshots orders), newest first.
-	LatestInventorySnapshots(ctx context.Context) (map[string][]InventorySnapshot, error)
+// PostureInventoryLister is implemented by stores that can return the
+// inventory a posture snapshot build reads in one call instead of one
+// ListInventorySnapshots call per device (issue #12: 1,600 round trips).
+// Optional: callers type-assert the Store and fall back to
+// ListInventorySnapshots.
+type PostureInventoryLister interface {
+	// PostureInventory maps Device.ID to exactly the snapshots
+	// ListInventorySnapshots(ctx, id, Page{Limit: window}) returns (same
+	// order, same fields), for every device except unenrolled devices
+	// without an active agent (posture never reads those), with one
+	// difference: InstalledApps, the bulk of a snapshot, is kept only on
+	//   - the first snapshot with Source InventorySourceAgent, and
+	//   - the first other snapshot whose Source is
+	//     CommandInstalledApplicationList or that has apps,
+	// which are the only app lists posture reads (posture.MDMRecords,
+	// posture.AgentRecords); it is nil on the others.
+	PostureInventory(ctx context.Context, window int) (map[string][]InventorySnapshot, error)
+}
+
+// PostureAppsKept reports, for list in ListInventorySnapshots order, which
+// snapshots keep InstalledApps under PostureInventoryLister's rule.
+func PostureAppsKept(list []InventorySnapshot) []bool {
+	keep := make([]bool, len(list))
+	agent, other := false, false
+	for i := range list {
+		switch {
+		case list[i].Source == InventorySourceAgent:
+			if !agent {
+				keep[i], agent = true, true
+			}
+		case !other && (list[i].Source == CommandInstalledApplicationList || len(list[i].InstalledApps) > 0):
+			keep[i], other = true, true
+		}
+	}
+	return keep
 }
 
 // SortInventorySnapshots orders snapshots as ListInventorySnapshots does:

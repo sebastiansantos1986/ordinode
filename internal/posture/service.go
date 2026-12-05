@@ -11,6 +11,7 @@ import (
 	"io"
 	"log/slog"
 	"regexp"
+	"runtime/debug"
 	"sort"
 	"strconv"
 	"strings"
@@ -59,7 +60,12 @@ const (
 	refreshEvery = 2 * time.Minute
 	// saveWait bounds how long a configuration save waits for the
 	// rebuild it triggers (see putSetting).
-	saveWait         = 10 * time.Second
+	saveWait = 10 * time.Second
+	// buildRetry: after a failed background build, readers and
+	// Invalidate start the next one only this much later (each build
+	// reads the whole fleet; a store outage must not start one per page
+	// load).
+	buildRetry       = 30 * time.Second
 	historyKeep      = 180
 	maxRules         = 50
 	maxPatches       = 100
@@ -97,10 +103,18 @@ type Service struct {
 	knownGroups map[string]bool
 	snapStatic  string // staticKey of s.snap (see readSnapshot)
 	// building is closed when the running background build ends (nil =
-	// none runs); buildErr is the error of the last one.
+	// none runs); buildErr is the error of the last one, failedAt when
+	// it failed (see buildRetry).
 	building chan struct{}
 	buildErr error
-	bgCtx    context.Context // Run's context (nil -> context.Background())
+	failedAt time.Time
+	// Background builds run with bgCtx (cancelled when Run ends) and are
+	// counted in builds, so Run returns only after they stopped; stopped
+	// is set then and no new background build starts.
+	bgCtx    context.Context
+	bgCancel context.CancelFunc
+	builds   sync.WaitGroup
+	stopped  bool
 	// summary caches the snapshot-derived part of Summary for summaryOf.
 	summary   *core.PostureSummaryView
 	summaryOf *core.PostureSnapshot
@@ -140,7 +154,9 @@ func NewService(cfg Config) (*Service, error) {
 	if cfg.Log == nil {
 		cfg.Log = slog.New(slog.NewTextHandler(io.Discard, nil))
 	}
-	return &Service{cfg: cfg, knownGroups: map[string]bool{}}, nil
+	s := &Service{cfg: cfg, knownGroups: map[string]bool{}}
+	s.bgCtx, s.bgCancel = context.WithCancel(context.Background())
+	return s, nil
 }
 
 // Invalidate marks the cached snapshot out of date (called by the server
@@ -163,11 +179,11 @@ func (s *Service) Invalidate() {
 // Run keeps the snapshot warm until ctx ends: it starts a build at once,
 // so the first page load after a restart finds one (or waits only for
 // that build), then rebuilds every refreshEvery, before readers would find
-// the snapshot older than cacheTTL. Background builds use ctx. Run
-// returns after the build running when ctx ends has stopped.
+// the snapshot older than cacheTTL. When ctx ends it cancels every
+// background build (also those readers and Invalidate started), waits for
+// them and starts no more; call it once.
 func (s *Service) Run(ctx context.Context) {
 	s.mu.Lock()
-	s.bgCtx = ctx
 	s.rebuildLocked()
 	s.mu.Unlock()
 	t := time.NewTicker(refreshEvery)
@@ -176,11 +192,10 @@ func (s *Service) Run(ctx context.Context) {
 		select {
 		case <-ctx.Done():
 			s.mu.Lock()
-			ch := s.building
+			s.stopped = true
 			s.mu.Unlock()
-			if ch != nil {
-				<-ch
-			}
+			s.bgCancel()
+			s.builds.Wait()
 			return
 		case <-t.C:
 			s.mu.Lock()
@@ -193,36 +208,55 @@ func (s *Service) Run(ctx context.Context) {
 // rebuildLocked starts a background build unless one is running and
 // returns the channel closed when the build ends (s.mu held). This is the
 // single flight of readers: however many find the snapshot stale, one
-// build runs.
+// build runs. It returns nil (no build) within buildRetry of a failed
+// build and after Run ended.
 func (s *Service) rebuildLocked() chan struct{} {
 	if s.building != nil {
 		return s.building
 	}
-	ctx := s.bgCtx
-	if ctx == nil {
-		ctx = context.Background()
+	if s.stopped || s.buildErr != nil && s.now().Sub(s.failedAt) < buildRetry {
+		return nil
 	}
 	ch := make(chan struct{})
 	s.building = ch
-	go s.runBuilds(ctx, ch)
+	s.builds.Add(1)
+	go s.runBuilds(s.bgCtx, ch)
 	return ch
+}
+
+// build is snapshot(ctx, true) for background builds, with a panic
+// turned into an error: a bug in one build must not take the server
+// down; readers keep the previous snapshot.
+func (s *Service) build(ctx context.Context) (err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			err = fmt.Errorf("posture: snapshot build failed: internal error")
+			s.cfg.Log.Error("posture: snapshot build panicked", "panic", fmt.Sprint(r), "stack", string(debug.Stack()))
+		}
+	}()
+	_, err = s.snapshot(ctx, true)
+	return err
 }
 
 // runBuilds builds snapshots until one finishes with no Invalidate (or
 // save) during its run, so an invalidation is always followed by a build
 // that started after it.
 func (s *Service) runBuilds(ctx context.Context, done chan struct{}) {
+	defer s.builds.Done()
 	for {
 		s.mu.Lock()
 		gen := s.generation
 		s.mu.Unlock()
-		start := s.now()
-		_, err := s.snapshot(ctx, true)
+		start := time.Now()
+		err := s.build(ctx)
 		if err != nil && ctx.Err() == nil {
 			s.cfg.Log.Warn("posture: snapshot build failed; serving the previous one", "err", err)
 		}
 		s.mu.Lock()
 		s.buildErr = err
+		if err != nil {
+			s.failedAt = s.now()
+		}
 		if err == nil && s.generation != gen && ctx.Err() == nil {
 			s.mu.Unlock()
 			continue
@@ -365,18 +399,20 @@ func (s *Service) listAgents(ctx context.Context) ([]core.Agent, error) {
 	}
 }
 
-// latestInventory returns the newest inventory snapshot of each source of
-// every device in one store call, or nil when the store cannot (then the
-// caller lists each device's snapshots). MDMRecords reads fields from the
-// newest snapshot that has them, per source type (device information,
-// security info, app list), so the newest snapshot of each source is
-// what it needs; older ones only filled fields the newest left empty.
+// latestInventory returns every device's inventory window in one store
+// call (core.PostureInventoryLister: the same snapshots as one
+// ListInventorySnapshots(id, inventoryPerDev) per device, app lists only
+// where MDMRecords / AgentRecords read them), or nil when the store
+// cannot (then the caller lists each device's snapshots). MDMRecords
+// takes each field from the newest snapshot that has it, so it needs the
+// whole window, not only the newest snapshot per source: DeviceInformation
+// snapshots can be partial (Windows DevInfo-only, macOS custom queries).
 func (s *Service) latestInventory(ctx context.Context) (map[string][]core.InventorySnapshot, error) {
-	l, ok := s.cfg.Store.(core.LatestInventoryLister)
+	l, ok := s.cfg.Store.(core.PostureInventoryLister)
 	if !ok {
 		return nil, nil
 	}
-	m, err := l.LatestInventorySnapshots(ctx)
+	m, err := l.PostureInventory(ctx, inventoryPerDev)
 	if m == nil && err == nil {
 		m = map[string][]core.InventorySnapshot{}
 	}

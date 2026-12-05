@@ -71,31 +71,51 @@ func (s *Store) ListInventorySnapshots(ctx context.Context, deviceID string, p c
 	return out, mapErr(rows.Err(), "list inventory snapshots")
 }
 
-var _ core.LatestInventoryLister = (*Store)(nil)
+var _ core.PostureInventoryLister = (*Store)(nil)
 
-// LatestInventorySnapshots implements core.LatestInventoryLister: one
-// query that returns (and decodes) only the newest snapshot of each
-// (device, source) pair. The IDs are picked first so that only the chosen
-// rows' documents are converted to text (DISTINCT ON over the full rows
-// converted every snapshot: ~1 s instead of ~0.15 s for 32,000 snapshots).
-func (s *Store) LatestInventorySnapshots(ctx context.Context) (map[string][]core.InventorySnapshot, error) {
-	q := sqlSelectSnapshot + ` WHERE id IN (SELECT DISTINCT ON (device_id, source) id FROM inventory_snapshots
-		ORDER BY device_id, source, collected_at DESC, id COLLATE "C" ASC)`
-	rows, err := s.db.QueryContext(ctx, q)
+// sqlPostureInventory: the newest $1 snapshots of each device (the
+// ListInventorySnapshots order, served by inventory_device_collected_idx),
+// skipping unenrolled devices without an active agent. The app list is
+// sent only for the rows core.PostureAppsKept names (picked in "apps" with
+// the same rule); the other rows' documents are sent without it, so only
+// small documents cross the wire and get decoded.
+const sqlPostureInventory = `
+WITH w AS (
+	SELECT s.id, s.device_id, s.source,
+		ROW_NUMBER() OVER (PARTITION BY s.device_id ORDER BY s.collected_at DESC, s.id COLLATE "C" ASC) AS rn
+	FROM inventory_snapshots s
+	WHERE s.device_id NOT IN (SELECT d.id FROM devices d WHERE d.status = 'unenrolled'
+		AND NOT EXISTS (SELECT 1 FROM agents a WHERE a.device_id = d.id AND a.status = 'active'))
+), r AS (
+	SELECT * FROM w WHERE rn <= $1
+), apps AS (
+	SELECT DISTINCT ON (r.device_id, r.source = 'Agent') r.id
+	FROM r JOIN inventory_snapshots s ON s.id = r.id
+	WHERE r.source IN ('Agent', 'InstalledApplicationList')
+		OR (jsonb_typeof(s.data->'installed_apps') = 'array' AND jsonb_array_length(s.data->'installed_apps') > 0)
+	ORDER BY r.device_id, r.source = 'Agent', r.rn
+)
+SELECT s.id, s.device_id, s.command_id, s.source, s.collected_at,
+	CASE WHEN s.id IN (SELECT id FROM apps) THEN s.data::text ELSE (s.data - 'installed_apps')::text END
+FROM r JOIN inventory_snapshots s ON s.id = r.id`
+
+// PostureInventory implements core.PostureInventoryLister in one query.
+func (s *Store) PostureInventory(ctx context.Context, window int) (map[string][]core.InventorySnapshot, error) {
+	rows, err := s.db.QueryContext(ctx, sqlPostureInventory, core.Page{Limit: window}.Normalize().Limit)
 	if err != nil {
-		return nil, mapErr(err, "latest inventory snapshots")
+		return nil, mapErr(err, "posture inventory")
 	}
 	defer rows.Close()
 	out := map[string][]core.InventorySnapshot{}
 	for rows.Next() {
 		sn, err := scanSnapshot(rows)
 		if err != nil {
-			return nil, fmt.Errorf("latest inventory snapshots: %w", err)
+			return nil, fmt.Errorf("posture inventory: %w", err)
 		}
 		out[sn.DeviceID] = append(out[sn.DeviceID], sn)
 	}
 	if err := rows.Err(); err != nil {
-		return nil, mapErr(err, "latest inventory snapshots")
+		return nil, mapErr(err, "posture inventory")
 	}
 	for _, list := range out {
 		core.SortInventorySnapshots(list)

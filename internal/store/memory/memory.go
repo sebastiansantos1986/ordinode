@@ -968,33 +968,48 @@ func (s *Store) ListInventorySnapshots(ctx context.Context, deviceID string, p c
 	return out, nil
 }
 
-var _ core.LatestInventoryLister = (*Store)(nil)
+var _ core.PostureInventoryLister = (*Store)(nil)
 
-// LatestInventorySnapshots implements core.LatestInventoryLister in one
-// pass over the snapshots.
-func (s *Store) LatestInventorySnapshots(ctx context.Context) (map[string][]core.InventorySnapshot, error) {
+// PostureInventory implements core.PostureInventoryLister in one pass
+// over the snapshots.
+func (s *Store) PostureInventory(ctx context.Context, window int) (map[string][]core.InventorySnapshot, error) {
 	if err := ctxErr(ctx); err != nil {
 		return nil, err
 	}
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	type key struct {
-		device string
-		source core.CommandType
-	}
-	newest := map[key]*core.InventorySnapshot{}
-	for _, sn := range s.snapshots {
-		k := key{sn.DeviceID, sn.Source}
-		if b := newest[k]; b == nil || sn.CollectedAt.After(b.CollectedAt) || sn.CollectedAt.Equal(b.CollectedAt) && sn.ID < b.ID {
-			newest[k] = sn
+	skip := map[string]bool{}
+	for id, d := range s.devices {
+		if d.Status == core.DeviceStatusUnenrolled {
+			skip[id] = true
 		}
 	}
-	out := map[string][]core.InventorySnapshot{}
-	for k, sn := range newest {
-		out[k.device] = append(out[k.device], *cloneSnapshot(sn))
+	for _, a := range s.fleet.agents {
+		if a.Status == core.AgentStatusActive {
+			delete(skip, a.DeviceID)
+		}
 	}
-	for _, list := range out {
+	byDevice := map[string][]core.InventorySnapshot{}
+	for _, sn := range s.snapshots {
+		if !skip[sn.DeviceID] {
+			byDevice[sn.DeviceID] = append(byDevice[sn.DeviceID], *sn) // shallow: cloned below
+		}
+	}
+	out := make(map[string][]core.InventorySnapshot, len(byDevice))
+	for id, list := range byDevice {
 		core.SortInventorySnapshots(list)
+		lo, hi := page(core.Page{Limit: window}, len(list))
+		list = list[lo:hi]
+		keep := core.PostureAppsKept(list)
+		res := make([]core.InventorySnapshot, len(list))
+		for i := range list {
+			sn := list[i]
+			if !keep[i] {
+				sn.InstalledApps = nil // not cloned: posture does not read it
+			}
+			res[i] = *cloneSnapshot(&sn)
+		}
+		out[id] = res
 	}
 	return out, nil
 }

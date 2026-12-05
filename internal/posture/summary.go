@@ -263,7 +263,15 @@ func (s *Service) readSnapshot(ctx context.Context) (*core.PostureSnapshot, erro
 		return snap, nil
 	}
 	ch := s.rebuildLocked()
+	err := s.buildErr
 	s.mu.Unlock()
+	if ch == nil {
+		// Within buildRetry of a failed first build, or shut down.
+		if err == nil {
+			err = errors.New("posture: no snapshot")
+		}
+		return nil, err
+	}
 	select {
 	case <-ch:
 	case <-ctx.Done():

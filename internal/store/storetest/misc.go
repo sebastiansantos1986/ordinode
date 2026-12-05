@@ -52,33 +52,70 @@ var inventoryTests = []test{
 		l, _ = s.ListInventorySnapshots(ctx, "nobody", core.Page{})
 		wantIDs(t, snapIDs(l), nil, "unknown device")
 	}},
-	{"LatestPerSource", func(t *testing.T, s core.Store) {
-		l, ok := s.(core.LatestInventoryLister)
+	{"PostureInventory", func(t *testing.T, s core.Store) {
+		l, ok := s.(core.PostureInventoryLister)
 		if !ok {
-			t.Skip("store does not implement core.LatestInventoryLister")
+			t.Skip("store does not implement core.PostureInventoryLister")
 		}
 		createDevice(t, s, macDevice("d1", "U1"))
 		createDevice(t, s, macDevice("d2", "U2"))
-		add := func(id, dev string, src core.CommandType, at time.Time) {
+		gone := macDevice("d3", "U3")
+		gone.Status = core.DeviceStatusUnenrolled
+		createDevice(t, s, gone)
+		add := func(id, dev string, src core.CommandType, at time.Time, apps bool) {
 			sn := snapshot(id, dev, at)
 			sn.Source = src
+			if !apps {
+				sn.InstalledApps = nil
+			}
 			must(t, s.AddInventorySnapshot(ctx, sn))
 		}
-		add("a", "d1", core.CommandDeviceInformation, at(time.Hour))
-		add("b", "d1", core.CommandDeviceInformation, at(2*time.Hour))
-		add("c", "d1", core.CommandInstalledApplicationList, at(0))
-		add("e", "d1", core.InventorySourceAgent, at(3*time.Hour))
-		add("d", "d1", core.InventorySourceAgent, at(3*time.Hour)) // same time: lower ID wins
-		add("x", "d2", core.CommandSecurityInfo, at(time.Hour))
-		got, err := l.LatestInventorySnapshots(ctx)
+		// d1, newest first: a partial DeviceInformation (no apps), an
+		// agent snapshot, an app list, an older app list, an older agent
+		// snapshot and a full DeviceInformation with apps.
+		add("a6", "d1", core.CommandDeviceInformation, at(6*time.Hour), false)
+		add("a5", "d1", core.InventorySourceAgent, at(5*time.Hour), true)
+		add("a4", "d1", core.CommandInstalledApplicationList, at(4*time.Hour), true)
+		add("a3", "d1", core.CommandInstalledApplicationList, at(3*time.Hour), true)
+		add("a2", "d1", core.InventorySourceAgent, at(2*time.Hour), true)
+		add("a1", "d1", core.CommandDeviceInformation, at(time.Hour), true)
+		add("b2", "d2", core.CommandSecurityInfo, at(time.Hour), true) // apps on another source: the first non-agent with apps
+		add("b1", "d2", core.CommandSecurityInfo, at(time.Hour), true) // same time: lower ID first
+		add("c1", "d3", core.CommandDeviceInformation, at(time.Hour), true)
+		got, err := l.PostureInventory(ctx, 5)
 		must(t, err)
-		if len(got) != 2 {
-			t.Fatalf("got %d devices", len(got))
+		if _, ok := got["d3"]; ok || len(got) != 2 {
+			t.Fatalf("devices %v (unenrolled d3 without an agent is skipped)", len(got))
 		}
-		wantIDs(t, snapIDs(got["d1"]), []string{"d", "b", "c"}, "d1 newest per source, newest first")
-		wantIDs(t, snapIDs(got["d2"]), []string{"x"}, "d2")
-		want := snapshot("b", "d1", at(2*time.Hour))
-		wantEqual(t, &got["d1"][1], want, "full snapshot")
+		// Equivalent to ListInventorySnapshots with the window, apps
+		// only where core.PostureAppsKept says.
+		for _, dev := range []string{"d1", "d2"} {
+			want, err := s.ListInventorySnapshots(ctx, dev, core.Page{Limit: 5})
+			must(t, err)
+			keep := core.PostureAppsKept(want)
+			for i := range want {
+				if !keep[i] {
+					want[i].InstalledApps = nil
+				}
+			}
+			wantEqual(t, got[dev], want, dev+" window")
+		}
+		wantIDs(t, snapIDs(got["d1"]), []string{"a6", "a5", "a4", "a3", "a2"}, "d1 window of 5")
+		for i, withApps := range []bool{false, true, true, false, false} {
+			if (len(got["d1"][i].InstalledApps) > 0) != withApps {
+				t.Errorf("d1 %s: apps kept %v", got["d1"][i].ID, !withApps)
+			}
+		}
+		if len(got["d2"][0].InstalledApps) == 0 || got["d2"][0].ID != "b1" || len(got["d2"][1].InstalledApps) != 0 {
+			t.Fatalf("d2: %+v", got["d2"])
+		}
+		// An unenrolled device with an active agent is read (its agent).
+		if fs, ok := s.(core.FullStore); ok {
+			must(t, fs.CreateAgent(ctx, &core.Agent{ID: "ag3", DeviceID: "d3", Platform: core.PlatformMacOS, Status: core.AgentStatusActive, EnrolledAt: t0, CreatedAt: t0, UpdatedAt: t0}))
+			got, err = l.PostureInventory(ctx, 5)
+			must(t, err)
+			wantIDs(t, snapIDs(got["d3"]), []string{"c1"}, "unenrolled device with an agent")
+		}
 	}},
 	{"Errors", func(t *testing.T, s core.Store) {
 		wantErr(t, s.AddInventorySnapshot(ctx, snapshot("s1", "missing", t0)), core.ErrNotFound, "missing device")

@@ -423,15 +423,23 @@ type gatedStore struct {
 	*fakeStore
 	gate   chan struct{}
 	builds int
+	panics bool // ListDevices panics (a bug in a build)
 }
 
 func (g *gatedStore) ListDevices(ctx context.Context, f core.DeviceFilter) ([]core.Device, error) {
 	g.mu.Lock()
-	gate := g.gate
+	gate, boom := g.gate, g.panics
 	g.builds++
 	g.mu.Unlock()
+	if boom {
+		panic("posture test: store bug")
+	}
 	if gate != nil {
-		<-gate
+		select {
+		case <-gate:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
 	}
 	return g.fakeStore.ListDevices(ctx, f)
 }
@@ -847,5 +855,109 @@ func TestDeviceRedactsSecretExtensionAttributes(t *testing.T) {
 	}
 	if snap.Devices[0].ExtensionAttributes[0].Value != "hunter2" && snap.Devices[0].ExtensionAttributes[1].Value != "hunter2" {
 		t.Fatal("redaction must not modify the cached snapshot")
+	}
+}
+
+func newGated(t *testing.T) (*gatedStore, *Service, *core.FixedClock) {
+	t.Helper()
+	seen := now.Add(-time.Hour)
+	g := &gatedStore{fakeStore: newFakeStore()}
+	g.devices = []core.Device{{ID: "d1", Platform: core.PlatformWindows, Status: core.DeviceStatusEnrolled, SerialNumber: "WINMDM0001", LastSeenAt: &seen}}
+	clock := core.NewFixedClock(now)
+	svc, err := NewService(Config{Store: g, Clock: clock, Location: time.UTC})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return g, svc, clock
+}
+
+// A panic in a background build is logged and reported as an error; it
+// does not crash the server, and the next build after buildRetry works.
+// Failed builds are retried at most every buildRetry, not on every read.
+func TestBackgroundBuildPanicAndRetry(t *testing.T) {
+	g, svc, clock := newGated(t)
+	ctx := context.Background()
+	g.mu.Lock()
+	g.panics = true
+	g.mu.Unlock()
+	if _, err := svc.Summary(ctx); err == nil || !strings.Contains(err.Error(), "internal error") {
+		t.Fatalf("first build panicked: %v", err)
+	}
+	waitIdle(svc)
+	g.mu.Lock()
+	g.panics = false
+	g.mu.Unlock()
+	if _, err := svc.Summary(ctx); err == nil || g.count() != 1 {
+		t.Fatalf("within buildRetry: no new build (%d builds), the error is returned (%v)", g.count(), err)
+	}
+	clock.Advance(buildRetry)
+	first, err := svc.Snapshot(ctx, false)
+	if err != nil || first == nil || g.count() != 2 {
+		t.Fatalf("after buildRetry: %v, %d builds", err, g.count())
+	}
+	// With a snapshot: a panicking rebuild keeps serving it, and reads
+	// within buildRetry start no further builds.
+	g.mu.Lock()
+	g.panics = true
+	g.mu.Unlock()
+	svc.Invalidate()
+	waitIdle(svc)
+	for i := 0; i < 5; i++ {
+		if snap, err := svc.Snapshot(ctx, false); err != nil || snap != first {
+			t.Fatalf("read %d after a failed rebuild: %v", i, err)
+		}
+		svc.Invalidate()
+		waitIdle(svc)
+	}
+	if n := g.count(); n != 3 {
+		t.Fatalf("%d builds, want 3 (no retry within buildRetry)", n)
+	}
+	g.mu.Lock()
+	g.panics = false
+	g.mu.Unlock()
+	clock.Advance(buildRetry)
+	svc.Snapshot(ctx, false)
+	waitIdle(svc)
+	if snap, _ := svc.Snapshot(ctx, false); snap == first {
+		t.Fatal("rebuilt after buildRetry")
+	}
+}
+
+// Run's end cancels and waits for every background build, also one a
+// reader started before Run, and no build starts afterwards.
+func TestRunStopsAllBuilds(t *testing.T) {
+	g, svc, _ := newGated(t)
+	g.mu.Lock()
+	g.gate = make(chan struct{}) // never opened: builds only end when cancelled
+	g.mu.Unlock()
+	readerDone := make(chan error, 1)
+	go func() {
+		_, err := svc.Summary(context.Background())
+		readerDone <- err
+	}()
+	for deadline := time.Now().Add(5 * time.Second); g.count() < 1 && time.Now().Before(deadline); {
+		time.Sleep(time.Millisecond)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	runDone := make(chan struct{})
+	go func() {
+		svc.Run(ctx)
+		close(runDone)
+	}()
+	cancel()
+	select {
+	case <-runDone:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Run did not stop the reader's build")
+	}
+	if err := <-readerDone; err == nil {
+		t.Fatal("the cancelled first build reports an error")
+	}
+	svc.Invalidate()
+	svc.mu.Lock()
+	building := svc.building
+	svc.mu.Unlock()
+	if building != nil || g.count() != 1 {
+		t.Fatalf("a build started after Run ended (%d builds)", g.count())
 	}
 }
