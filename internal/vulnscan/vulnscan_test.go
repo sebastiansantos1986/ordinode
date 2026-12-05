@@ -17,7 +17,11 @@ var identifyCases = []struct {
 }{
 	// macOS: bundle IDs.
 	{core.SourceApp{Name: "Google Chrome", Version: "142.0.7444.135", BundleID: "com.google.Chrome"}, "chrome", "142.0.7444.135"},
-	{core.SourceApp{Name: "Chrome Beta", Version: "143.0.7499.4", BundleID: "com.google.Chrome"}, "chrome", "143.0.7499.4"},
+	{core.SourceApp{Name: "Google Chrome Beta", Version: "143.0.7499.4", BundleID: "com.google.Chrome.beta"}, "", ""},
+	{core.SourceApp{Name: "Google Chrome Beta", Version: "143.0.7499.4", Publisher: "Google LLC"}, "", ""},
+	{core.SourceApp{Name: "Visual Studio Code - Insiders", Version: "1.96.0-insider", BundleID: "com.microsoft.VSCodeInsiders"}, "", ""},
+	{core.SourceApp{Name: "Visual Studio Code - Insiders", Version: "1.96.0-insider", Publisher: "Microsoft Corporation"}, "", ""},
+	{core.SourceApp{Name: "Node.js", Version: "23.0.0-rc.1", Publisher: "Node.js Foundation"}, "nodejs", "23.0.0-rc.1"},
 	{core.SourceApp{Name: "zoom.us", Version: "6.6.6 (66925)", BundleID: "us.zoom.xos"}, "zoom", "6.6.6"},
 	{core.SourceApp{Name: "Microsoft Teams", Version: "25290.205.4069", BundleID: "com.microsoft.teams2"}, "teams", "25290.205.4069"},
 	{core.SourceApp{Name: "OneDrive", Version: "25.194.1005", BundleID: "com.microsoft.OneDrive"}, "onedrive", "25.194.1005"},
@@ -145,10 +149,24 @@ func TestVersions(t *testing.T) {
 			t.Errorf("Compare(%q, %q) = %d, want %d", c.a, c.b, got, c.want)
 		}
 	}
-	for in, want := range map[string]string{"6.2.11 (45591)": "6.2.11", "v1.2": "1.2", "Version 4.10.08029": "4.10.08029", "beta": ""} {
+	for in, want := range map[string]string{"6.2.11 (45591)": "6.2.11", "v1.2": "1.2", "Version 4.10.08029": "4.10.08029", "beta": "",
+		"1.2.0-rc.1": "1.2.0-rc.1", "1.2.0-RC1": "1.2.0-rc.1", "8.6b2": "8.6-b.2", "2.0.0-beta": "2.0.0-beta", "4.0 Preview 3": "4.0-preview.3",
+		"1.96.0-insider": "1.96.0", "140.4.0esr": "140.4.0", "1.0 build 5": "1.0", "3.0.21 (Intel)": "3.0.21", "5.0.0a": "5.0.0-a", "25.001.20844": "25.001.20844"} {
 		if got := CleanVersion(in); got != want {
 			t.Errorf("CleanVersion(%q) = %q", in, got)
 		}
+	}
+	// A release candidate is not fixed by the release (no false negative).
+	for _, c := range []struct {
+		v    string
+		want bool
+	}{{"1.2.0-rc.1", true}, {"1.2.0", false}, {"1.2.0-beta", true}, {"1.1.9", true}, {"1.2.1-rc.1", false}} {
+		if got := (Range{EE: "1.2.0"}).Contains(CleanVersion(c.v)); got != c.want {
+			t.Errorf("EE 1.2.0 contains %q: %v", c.v, got)
+		}
+	}
+	if !(Range{EE: "8.6"}).Contains(CleanVersion("8.6b2")) {
+		t.Error("8.6b2 is before 8.6")
 	}
 	r := Range{SI: "120", EE: "133.0.6943.53"}
 	for v, want := range map[string]bool{"119.9": false, "120": true, "133.0.6943.52": true, "133.0.6943.53": false, "134": false, "": false} {

@@ -83,7 +83,8 @@ func javaVersion(app core.SourceApp) string {
 // wrong data. All names, bundle IDs, keys and publishers are lower-case.
 var Products = []Product{
 	{ID: "chrome", Name: "Google Chrome", CPEs: []string{"google:chrome"}, Winget: "Google.Chrome",
-		Names: []string{"google chrome"}, BundleIDs: []string{"com.google.chrome"}, Keys: []string{"google chrome"}, Publishers: []string{"google"}},
+		Names: []string{"google chrome"}, Exclude: []string{"google chrome beta", "google chrome dev", "google chrome canary"},
+		BundleIDs: []string{"com.google.chrome"}, Keys: []string{"google chrome"}, Publishers: []string{"google"}},
 	{ID: "edge", Name: "Microsoft Edge", CPEs: []string{"microsoft:edge_chromium"}, Winget: "Microsoft.Edge",
 		Names: []string{"microsoft edge"}, Exclude: []string{"microsoft edge webview2", "microsoft edge webview", "microsoft edge update"},
 		BundleIDs: []string{"com.microsoft.edgemac"}, Keys: []string{"microsoft edge"}, Publishers: []string{"microsoft"}},
@@ -118,7 +119,9 @@ var Products = []Product{
 	{ID: "acrobat", Name: "Adobe Acrobat", CPEs: []string{"adobe:acrobat_dc", "adobe:acrobat"},
 		Names: []string{"adobe acrobat", "adobe acrobat dc", "adobe acrobat pro"}, BundleIDs: []string{"com.adobe.acrobat.pro"}, Publishers: []string{"adobe"}},
 	{ID: "vscode", Name: "Visual Studio Code", CPEs: []string{"microsoft:visual_studio_code"}, Winget: "Microsoft.VisualStudioCode",
-		Names: []string{"visual studio code", "microsoft visual studio code"}, BundleIDs: []string{"com.microsoft.vscode"}, Publishers: []string{"microsoft"}},
+		Names: []string{"visual studio code", "microsoft visual studio code"}, Exclude: []string{"visual studio code - insiders", "visual studio code insiders", "microsoft visual studio code insiders"},
+		BundleIDs: []string{"com.microsoft.vscode"}, Publishers: []string{"microsoft"},
+		Note: "Insiders builds (own name and bundle ID, versions like 1.96.0-insider) are not matched: NVD ranges are for releases."},
 	{ID: "vlc", Name: "VLC media player", CPEs: []string{"videolan:vlc_media_player"}, Winget: "VideoLAN.VLC",
 		Names: []string{"vlc media player", "vlc"}, BundleIDs: []string{"org.videolan.vlc"}, Keys: []string{"vlc media player"}, Publishers: []string{"videolan"}},
 	{ID: "7zip", Name: "7-Zip", CPEs: []string{"7-zip:7-zip"}, Winget: "7zip.7zip",

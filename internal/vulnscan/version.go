@@ -7,21 +7,42 @@ import (
 	"github.com/sebastiansantos1986/ordinode/internal/core"
 )
 
-var leadingVersion = regexp.MustCompile(`\d+(?:\.\d+)*`)
+var (
+	leadingVersion = regexp.MustCompile(`\d+(?:\.\d+)*`)
+	// preReleaseTag: a pre-release tag right after the version (the tags
+	// core.CompareVersions ranks below a release) with its number; the tag
+	// must end the word ("1.0 build 5" has none).
+	preReleaseTag = regexp.MustCompile(`(?i)^[-._~ ]?(alpha|beta|preview|pre|rc|dev|snapshot|nightly|canary|ea|a|b)(?:[ .-]?(\d+))?(?:[^a-z0-9]|$)`)
+)
 
 // CleanVersion returns the first dotted number of an inventory version
-// ("6.2.11 (45591)" -> "6.2.11", "v1.106.2" -> "1.106.2"); "" when there
-// is none. Inventories put build numbers, channels and architectures
-// after the version; NVD ranges never contain them.
+// and its pre-release tag ("6.2.11 (45591)" -> "6.2.11", "v1.106.2" ->
+// "1.106.2", "1.2.0-rc.1" -> "1.2.0-rc.1", "8.6b2" -> "8.6-b.2"); "" when
+// there is none. Inventories put build numbers, channels and
+// architectures after the version, which NVD ranges never contain. The
+// pre-release tag is kept so a release candidate compares below the
+// release that fixes a CVE (otherwise "1.2.0-rc.1" would count as fixed
+// by "1.2.0"); other words ("1.96.0-insider", "140.4.0esr") are dropped.
 func CleanVersion(v string) string {
-	return leadingVersion.FindString(v)
+	loc := leadingVersion.FindStringIndex(v)
+	if loc == nil {
+		return ""
+	}
+	out := v[loc[0]:loc[1]]
+	if m := preReleaseTag.FindStringSubmatch(v[loc[1]:]); m != nil {
+		out += "-" + strings.ToLower(m[1])
+		if m[2] != "" {
+			out += "." + m[2]
+		}
+	}
+	return out
 }
 
-// Normalize returns the comparable form of a version from NVD or an
-// inventory: surrounding space and a leading "v" removed, semver build
-// metadata ("+build.5") dropped (it has no precedence), and NVD's
-// escaping ("1.0\-beta") undone. Pre-release parts ("-rc.1", "beta") are
-// kept: Compare ranks them below the release.
+// Normalize returns the comparable form of a version from NVD (or one
+// CleanVersion returned): surrounding space and a leading "v" removed,
+// semver build metadata ("+build.5") dropped (it has no precedence), and
+// NVD's escaping ("1.0\-beta") undone. Pre-release parts ("-rc.1",
+// "beta") are kept: Compare ranks them below the release.
 func Normalize(v string) string {
 	v = strings.TrimSpace(strings.ReplaceAll(v, `\`, ""))
 	if len(v) > 1 && (v[0] == 'v' || v[0] == 'V') && v[1] >= '0' && v[1] <= '9' {

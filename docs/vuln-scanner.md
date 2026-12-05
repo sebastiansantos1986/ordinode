@@ -45,6 +45,26 @@ public data they come from (`nvd`, `apple`, `microsoft`). After the merge
 Vulnerabilities page can show "CrowdStrike, Ordinode" and filter on
 either.
 
+## API change (release notes)
+
+`core.Vulnerability` (device page, `GET /api/v1/posture/devices/{id}`,
+the full snapshot) and the CVE summaries / recommendations of
+`GET /api/v1/posture/vulnerabilities`:
+
+* `source` is now who found the CVE: `crowdstrike` or `ordinode`. Before
+  sprint 2 the OS and NVD findings had `source` `apple`, `microsoft` or
+  `nvd`; that value is now in the new field `feed`.
+* `sources` (after the merge) lists `crowdstrike` and/or `ordinode`
+  (before: `crowdstrike`, `apple`, `microsoft`, `nvd`). CVE summaries and
+  recommendations have a new `feeds` list.
+* New `comparison` on `GET /api/v1/posture/vulnerabilities` (see below).
+* Explore / saved queries: `Vulnerability.Source` matches any of the
+  CVE's sources and, for older queries, its feed: `Source = apple`,
+  `Source = nvd` and `Source = ordinode` all work. New fields
+  `Vulnerability.Feed` and `Vulnerability.App`.
+* Scripts or Power BI reports that read `source` = `apple` /
+  `microsoft` / `nvd` from the JSON must read `feed` instead.
+
 ## Inventory normalization (internal/vulnscan)
 
 `vulnscan.Products` is a curated table (about 30 products: browsers,
@@ -71,7 +91,10 @@ The product key is its first NVD CPE `vendor:product`
 products identified without NVD data (Java, Office).
 
 Version: the first dotted number of the inventory version ("6.6.6
-(66925)" -> "6.6.6"), except where the inventory's version is not the
+(66925)" -> "6.6.6") with a pre-release tag kept ("1.2.0-rc.1", "8.6b2"
+-> "8.6-b.2", so a release candidate is not taken as fixed by the
+release); Insiders, Beta, Dev and Canary builds of VS Code and Chrome are
+not matched (own names); except where the inventory's version is not the
 product version: Python on Windows ("Python 3.12.1 (64-bit)" has
 DisplayVersion 3.12.1150.0 -> 3.12.1) and Java ("Java 8 Update 471" ->
 8u471).

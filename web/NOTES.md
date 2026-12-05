@@ -80,7 +80,10 @@ deferred feature scripts can register their routes first.
   `microsoft`), shown as "Ordinode (NIST NVD)". The source filter also
   offers "Only Ordinode / Only CrowdStrike found it", and the page ends
   with a collapsed "Ordinode scanner compared with CrowdStrike" card
-  (`comparison`, only with CrowdStrike data).
+  (`comparison`, only with CrowdStrike data). API change for release
+  notes: `source` used to be `apple` / `microsoft` / `nvd` for those
+  findings; it is now `ordinode` and the old value is in `feed`
+  (details: docs/vuln-scanner.md, "API change").
 * **No vendor logos.** Sources are text labels (`SOURCE_LABELS` in app.js). Credentials
   only show as configured / not configured, with the config key names.
 * **Inventory "Seen by"** comes from `GET posture` (`devices[].device_id` →
