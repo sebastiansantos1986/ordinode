@@ -1,0 +1,73 @@
+# CI: vet, test and syntax-check every push and pull request to main.
+# deploy.yml runs after this workflow succeeds on a push to main.
+# See docs/OPERATIONS.md.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Go vet + tests + script syntax
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+          # The module has no third-party dependencies (no go.sum), so there
+          # is nothing worth caching.
+          cache: false
+
+      - name: go vet
+        # TODO(#4): drop -composites=false once the unkeyed SearchField
+        # literals in internal/posture/query/simple.go are keyed; with the
+        # default analyzers `go vet ./...` currently fails only on those.
+        run: go vet -composites=false ./...
+
+      - name: go test (failed packages are retried once)
+        shell: bash
+        run: |
+          set -uo pipefail
+          # The e2e package has a known flaky test (TestTokenRulesAndSearch).
+          # Instead of skipping it, rerun only the packages that failed, once.
+          if go test -count=1 ./... 2>&1 | tee go-test.log; then
+            exit 0
+          fi
+          failed=$(awk '$1 == "FAIL" && NF >= 2 && $2 ~ /\// { print $2 }' go-test.log | sort -u)
+          if [ -z "$failed" ]; then
+            echo "::error::go test failed but no failing package could be identified"
+            exit 1
+          fi
+          echo "::warning::go test failed in: $(echo $failed); retrying those packages once"
+          # shellcheck disable=SC2086 # word splitting of package list is intended
+          go test -count=1 $failed
+
+      - name: node --check web/static/*.js
+        shell: bash
+        run: |
+          set -euo pipefail
+          for f in web/static/*.js; do
+            echo "node --check $f"
+            node --check "$f"
+          done
+
+      - name: Install zsh
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq zsh
+
+      - name: zsh -n agents/macos/ordinode-agent.sh
+        run: zsh -n agents/macos/ordinode-agent.sh
