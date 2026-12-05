@@ -336,7 +336,8 @@ a password, or disabling the user, signs that user out everywhere.
   lock action answers 400 for Windows): the agent signs users out and blocks
   sign-in until unlocked, with a one-time break-glass code; see
   [docs/remote-lock-windows.md](docs/remote-lock-windows.md). It is not data
-  protection (BitLocker is). PCs without the agent: use Erase. macOS lock
+  protection (BitLocker is). Set `MDM_SECRETS_KEYS` (`id:base64 32 bytes`) so
+  unlock codes are stored encrypted. PCs without the agent: use Erase. macOS lock
   requires a 6-digit PIN; erasing a Mac asks you to type the device name.
 - **Limits**: request bodies ≤ 32 MiB; profile payloads (decoded
   `.mobileconfig` or Windows settings) ≤ 1 MiB (413 `request_too_large`).
