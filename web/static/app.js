@@ -1677,6 +1677,9 @@
       if (!data.agent) {
         return button('Lock computer', null, '', { disabled: true, title: 'Install the Ordinode Agent on this PC to lock it.', 'aria-describedby': 'winlock-note' });
       }
+      if (!agentCanLock(data.agent) && !remoteLockActive(data.lock)) {
+        return button('Lock computer', null, '', { disabled: true, title: 'The Ordinode Agent on this PC is too old for remote lock: update it to ' + MIN_LOCK_AGENT + ' or later.', 'aria-describedby': 'winlock-note' });
+      }
       if (remoteLockActive(data.lock)) {
         return button('Unlock computer', function () { openUnlockDialog(confirmSlot, d, name, ctx); }, '', { 'data-write': true });
       }
@@ -1763,11 +1766,13 @@
     });
     panels.management = h('div', { role: 'tabpanel', id: 'panel-management', 'aria-labelledby': 'tab-management', class: 'mgmt' },
       notice,
-      !isMac && (data.agent || (data.lock && (data.lock.status !== 'none' || data.lock.kept_code))) ? remoteLockCard(d, name, data.lock, ctx) : null,
+      !isMac && (data.agent || (data.lock && (data.lock.status !== 'none' || data.lock.kept_code))) ? remoteLockCard(d, name, data.lock, ctx, data.agent) : null,
       h('section', { class: 'card', 'aria-labelledby': 'mgmt-title' },
         h('h2', { id: 'mgmt-title', text: 'Management commands' }),
         h('div', { class: 'cmd-grid' }, cmdButtons),
         !isMac && !data.agent ? h('p', { class: 'cmd-note', id: 'winlock-note', text: 'Windows PCs are locked through the Ordinode Agent (Windows MDM has no remote lock). Install the agent on this PC to lock it; use Wipe computer for a lost PC without the agent.' }) : null,
+        !isMac && data.agent && !agentCanLock(data.agent) ? h('p', { class: 'cmd-note', id: 'winlock-note', text: 'Lock computer needs Ordinode Agent ' + MIN_LOCK_AGENT +
+          ' or later; this PC runs ' + (data.agent.agent_version || 'an unknown version') + '. Reinstall the agent (Computers › Agents) to use remote lock.' }) : null,
         h('p', { class: 'cmd-note', text: 'A computer that is still enrolled cannot enroll again (for example after reinstalling macOS or resetting Windows) ' +
           'until you allow re-enrollment, so a leaked enrollment secret cannot take over an existing computer.' }),
         d.reenroll_allowed_until ? h('p', { class: 'notice', text: 'Re-enrollment allowed until ' + fmtTime(d.reenroll_allowed_until) + '.' }) : null,
@@ -1857,6 +1862,18 @@
   // is deliberately not offered until the security review (Shield) has
   // looked at it — do not add it to the mass actions menu before that.
 
+  // Remote lock needs Ordinode Agent 2.3.0 or later (the server answers 409 otherwise).
+  var MIN_LOCK_AGENT = '2.3.0';
+  function agentCanLock(a) {
+    var v = String((a && a.agent_version) || '').split('.'), m = MIN_LOCK_AGENT.split('.');
+    for (var i = 0; i < Math.max(v.length, m.length); i++) {
+      var x = parseInt(v[i] || '0', 10), y = parseInt(m[i] || '0', 10);
+      if (isNaN(x)) return false;
+      if (x !== y) return x > y;
+    }
+    return true;
+  }
+
   // remoteLockActive: locked, or a lock waiting for the agent.
   function remoteLockActive(l) { return !!(l && l.action === 'lock' && (l.status === 'sent' || l.status === 'locked')); }
   // remoteLockEngaged: the PC is (or may still be) locked; the server refuses to delete the computer or
@@ -1887,12 +1904,13 @@
     return v === 'ready' ? 'Ready' : v === 'unavailable' ? 'Not available on this PC (see the error)' : v === 'used' ? 'Used' : 'Waiting for the agent';
   }
 
-  function remoteLockCard(d, name, l, ctx) {
+  function remoteLockCard(d, name, l, ctx, agent) {
     var slot = h('div', { 'aria-live': 'polite' });
     var codeSlot = h('div', { 'aria-live': 'polite' });
     var active = remoteLockActive(l);
     var rows = present([
       ['Status', remoteLockStatus(l)],
+      ['Ordinode Agent', agent ? (agent.agent_version || 'unknown version') + (agentCanLock(agent) ? '' : ' (too old for remote lock: ' + MIN_LOCK_AGENT + ' or later needed)') : undefined],
       ['Message on the sign-in screen', l && l.status !== 'none' ? l.message : undefined],
       ['Locked by', l && l.locked_by ? actorLabel(l.locked_by) : undefined],
       ['Reason', l && l.lock_reason ? l.lock_reason : undefined],
@@ -1911,7 +1929,8 @@
     if (l && l.status === 'failed') {
       buttons.push(button('Unlock computer', function () { openUnlockDialog(slot, d, name, ctx); }, '', { 'data-write': true }));
     }
-    if (l && l.code_available) {
+    // Break-glass could not be set up on this PC: its code would not work there, so it is not offered.
+    if (l && l.code_available && l.break_glass !== 'unavailable') {
       buttons.push(actionButton('Show unlock code', 'btn-danger-outline', function () {
         return api('POST', '/devices/' + enc(d.id) + '/remote-lock/unlock-code', {}).then(function (c) { showUnlockCode(codeSlot, c); });
       }, { 'aria-describedby': 'unlock-code-note' }));
@@ -1937,7 +1956,8 @@
         'It does not protect the data on the disk: Safe Mode, the recovery environment or booting from USB get around it. BitLocker is the real protection.' }),
       kvGrid(rows),
       buttons.length ? h('div', { class: 'actions' }, buttons) : null,
-      l && l.code_available ? h('p', { class: 'cmd-note', id: 'unlock-code-note', text: 'The unlock code lets the user unlock the PC once, even offline. Only read it to a user you have verified. Showing it is recorded in the audit log.' }) : null,
+      l && l.code_available && l.break_glass === 'unavailable' ? h('p', { class: 'cmd-note', text: 'The unlock code could not be set up on this PC (see Error), so there is no code to read to the user. Unlock it here, or use its local Administrator account.' }) : null,
+      l && l.code_available && l.break_glass !== 'unavailable' ? h('p', { class: 'cmd-note', id: 'unlock-code-note', text: 'The unlock code lets the user unlock the PC once, even offline. Only read it to a user you have verified. Showing it is recorded in the audit log.' }) : null,
       codeSlot, slot);
   }
 
@@ -2899,7 +2919,7 @@
     newToggle: newToggle, kvGrid: kvGrid, present: present, csvCell: csvCell, short: short, statTile: statTile,
     sevColor: sevColor, notAvailable: notAvailable, isUnavailable: isUnavailable, download: download, saveBlob: saveBlob,
     render: render, setQuery: setQuery, currentPath: currentPath, nextId: nextId, rovingKeys: rovingKeys,
-    managedState: managedState, deviceName: deviceName, loadInfo: loadInfo,
+    managedState: managedState, deviceName: deviceName, loadInfo: loadInfo, showUnlockCode: showUnlockCode,
     SOURCE_LABELS: SOURCE_LABELS, SOURCE_SHORT: SOURCE_SHORT, sourceList: sourceList,
     // route registers a hash route: re matches the path after "#",
     // section is the sidebar entry (data-section) to highlight, title names

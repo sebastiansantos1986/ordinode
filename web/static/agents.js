@@ -573,10 +573,48 @@
     return slot;
   }
 
+  // Kept unlock codes: forgotten remote locks (docs/remote-lock-windows.md) keep their unlock code
+  // for a computer that may come back still locked; this lists them, also for deleted computers.
+  // Admins only (the server answers 403 to everyone else; the card then says so). Showing or
+  // deleting a code is audited and needs a reason for the delete.
+  function keptCodesCard() {
+    var slot = card('kept-h', 'Kept unlock codes (remote lock)', h('p', { class: 'loading', text: 'Loading…' }));
+    function load() {
+      get('/agents/kept-unlock-codes').then(function (r) {
+        var list = items(r);
+        var codeSlot = h('div', { 'aria-live': 'polite' });
+        var rows = list.map(function (k) {
+          var label = k.device_deleted ? 'Deleted computer ' + O.short(k.device_id) : (k.device_name || k.device_id);
+          var show = actionButton('Show code', 'btn-link', function () {
+            return api('POST', '/devices/' + enc(k.device_id) + '/remote-lock/unlock-code', {}).then(function (c) { O.showUnlockCode(codeSlot, c); });
+          }, { 'aria-label': 'Show the kept unlock code of ' + label });
+          var del = actionButton('Delete', 'btn-link', function () {
+            var reason = window.prompt('Delete the kept unlock code of ' + label + '? If that computer comes back still locked, only its local Administrator account can unlock it. Reason (audit log):');
+            if (!reason || !reason.trim()) return null;
+            return api('POST', '/devices/' + enc(k.device_id) + '/remote-lock/delete-kept-code', { reason: reason.trim() }).then(function () { toast('Kept code deleted'); load(); });
+          }, { 'aria-label': 'Delete the kept unlock code of ' + label });
+          return h('tr', null,
+            h('td', null, k.device_deleted ? h('span', { text: label }) : h('a', { href: '#/devices/' + enc(k.device_id), text: label })),
+            h('td', null, timeEl(k.forgotten_at, false)), h('td', null, timeEl(k.kept_until, false)),
+            h('td', { class: 'right' }, show, ' ', del));
+        });
+        replaceBody(slot, [
+          h('p', { class: 'card-note', text: 'A forgotten remote lock keeps its unlock code in case the computer comes back still locked (it never unlocks itself). Showing a code is recorded in the audit log.' }),
+          table('tbl-min-560', 'Kept unlock codes', ['Computer', 'Forgotten', 'Kept until', srOnly('Actions')], rows, 'No kept unlock codes.'),
+          codeSlot]);
+      }, function (e) {
+        if (e && e.status === 403) { replaceBody(slot, h('p', { class: 'muted', text: 'Only admins can see kept unlock codes.' })); return; }
+        replaceBody(slot, unavailableNote(e));
+      });
+    }
+    load();
+    return slot;
+  }
+
   function viewAgentSettings(ctx) {
     ctx.mount(crumbs([['Settings'], ['Agent settings']]),
       pageHead('Agent settings', 'How the Ordinode Agent behaves, looks and is deployed', [h('a', { class: 'btn', href: '#/agents' }, 'Agents')]),
-      policyCard(), appearanceCard(), deploymentCard());
+      policyCard(), appearanceCard(), deploymentCard(), keptCodesCard());
     return null;
   }
 
