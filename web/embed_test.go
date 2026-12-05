@@ -104,7 +104,7 @@ func TestHandler(t *testing.T) {
 
 // scripts are the console's JavaScript files, in load order (plain script
 // tags, no build step).
-var scripts = []string{"app.js", "criteria.js", "fleet.js", "patching.js", "agents.js", "popups.js", "kbsynonyms.js", "kbsearch.js", "help.js"}
+var scripts = []string{"app.js", "criteria.js", "dashlayout.js", "fleet.js", "patching.js", "agents.js", "popups.js", "kbsynonyms.js", "kbsearch.js", "help.js"}
 
 // Every script is loaded by index.html, deferred, after app.js (the feature
 // scripts register on window.Ordinode, which app.js defines).
