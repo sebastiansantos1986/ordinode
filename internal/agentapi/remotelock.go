@@ -52,15 +52,36 @@ type storedLock struct {
 	CodeUsed   bool               `json:"code_used,omitempty"`
 	// CodeAgentID is the agent the code was delivered to.
 	CodeAgentID string `json:"code_agent_id,omitempty"`
+	// PreviousCodes: codes of agents replaced while the lock was active
+	// (newest first, at most maxPreviousCodes); revealed with the current one.
+	PreviousCodes []previousCode `json:"previous_codes,omitempty"`
+	// CodeUnreadable: the code could not be decrypted (key removed); the
+	// lock is delivered without it. Audited once.
+	CodeUnreadable bool `json:"code_unreadable,omitempty"`
+	// Forgotten marks a tombstone (Forget): no lock for every purpose but
+	// RevealUnlockCode, which still returns the kept code.
+	Forgotten   bool       `json:"forgotten,omitempty"`
+	ForgottenAt *time.Time `json:"forgotten_at,omitempty"`
 }
+
+// previousCode is a code delivered to an agent that was replaced.
+type previousCode struct {
+	Code       string             `json:"code,omitempty"`
+	SealedCode *core.SealedSecret `json:"sealed_code,omitempty"`
+	AgentID    string             `json:"agent_id"`
+	RotatedAt  time.Time          `json:"rotated_at"`
+}
+
+const maxPreviousCodes = 3
 
 func (l *storedLock) hasCode() bool { return l.Code != "" || l.SealedCode != nil }
 
-func (l *storedLock) clearCode() { l.Code, l.SealedCode = "", nil }
+func (l *storedLock) clearCode() { l.Code, l.SealedCode, l.PreviousCodes = "", nil, nil }
 
-func (l *storedLock) codeAAD() []byte {
-	return []byte("remote-lock-code\x00" + l.DeviceID + "\x00" + l.ID)
-}
+// codeAAD binds a sealed code to its lock (lock IDs are unique; the device
+// ID is not part of it because a lock moves with its agent between device
+// records, core.MoveRemoteLock).
+func (l *storedLock) codeAAD() []byte { return []byte("remote-lock-code\x00" + l.ID) }
 
 // Unlock code: 16 characters in 4 groups (XXXX-XXXX-XXXX-XXXX) from an
 // alphabet without look-alikes (no 0/O, 1/I/L), about 79 bits. It contains
@@ -99,12 +120,23 @@ func newUnlockCode() (string, error) {
 }
 
 // setNewCode generates a code for l and stores it (sealed when possible).
-func (s *Service) setNewCode(l *storedLock) error {
+// A code already delivered to an agent is kept in PreviousCodes: that agent's
+// computer may still need it.
+func (s *Service) setNewCode(l *storedLock, now time.Time) error {
 	code, err := newUnlockCode()
 	if err != nil {
 		return err
 	}
-	l.clearCode()
+	if l.hasCode() && l.CodeAgentID != "" {
+		prev := append([]previousCode{{Code: l.Code, SealedCode: l.SealedCode, AgentID: l.CodeAgentID, RotatedAt: now}}, l.PreviousCodes...)
+		if len(prev) > maxPreviousCodes {
+			prev = prev[:maxPreviousCodes]
+		}
+		l.PreviousCodes = prev
+	}
+	l.Code, l.SealedCode = "", nil
+	l.CodeAgentID = ""
+	l.CodeUnreadable = false
 	l.CodeUsed = false
 	if s.cfg.Secrets == nil {
 		l.Code = code
@@ -120,13 +152,36 @@ func (s *Service) setNewCode(l *storedLock) error {
 
 // code returns l's code in clear text. changed=true when l was re-sealed
 // (older key, or a clear-text code now that a key is configured): save it.
-func (s *Service) code(l *storedLock) (code string, changed bool, err error) {
+func (s *Service) code(l *storedLock) (string, bool, error) {
+	return s.openCode(&l.Code, &l.SealedCode, l.codeAAD())
+}
+
+// previous returns the previous codes in clear text (unreadable ones skipped).
+func (s *Service) previous(l *storedLock) ([]core.RemoteLockPreviousCode, bool) {
+	var out []core.RemoteLockPreviousCode
+	changed := false
+	for i := range l.PreviousCodes {
+		p := &l.PreviousCodes[i]
+		c, ch, err := s.openCode(&p.Code, &p.SealedCode, l.codeAAD())
+		if err != nil {
+			continue
+		}
+		changed = changed || ch
+		out = append(out, core.RemoteLockPreviousCode{Code: c, AgentID: p.AgentID, RotatedAt: p.RotatedAt})
+	}
+	return out, changed
+}
+
+// openCode opens one stored code (clear text or sealed), re-sealing it with
+// the current key when needed (changed=true).
+func (s *Service) openCode(plain *string, sealedP **core.SealedSecret, aad []byte) (code string, changed bool, err error) {
+	sealed := *sealedP
 	switch {
-	case l.SealedCode != nil:
+	case sealed != nil:
 		if s.cfg.Secrets == nil {
 			return "", false, errConflict("the unlock code is encrypted but no secrets key is configured (MDM_SECRETS_KEYS)")
 		}
-		p, reseal, err := s.cfg.Secrets.Open(l.SealedCode, l.codeAAD())
+		p, reseal, err := s.cfg.Secrets.Open(sealed, aad)
 		if err != nil {
 			if errors.Is(err, core.ErrSecretKeyUnknown) {
 				return "", false, errConflict("the unlock code is encrypted with a key that is no longer configured (MDM_SECRETS_KEYS)")
@@ -135,30 +190,41 @@ func (s *Service) code(l *storedLock) (code string, changed bool, err error) {
 		}
 		code = string(p)
 		if reseal {
-			if l.SealedCode, err = s.cfg.Secrets.Seal(p, l.codeAAD()); err != nil {
+			if *sealedP, err = s.cfg.Secrets.Seal(p, aad); err != nil {
 				return "", false, err
 			}
 			changed = true
 		}
 		return code, changed, nil
-	case l.Code != "":
-		code = l.Code
+	case *plain != "":
+		code = *plain
 		if s.cfg.Secrets != nil {
-			sealed, err := s.cfg.Secrets.Seal([]byte(code), l.codeAAD())
+			ns, err := s.cfg.Secrets.Seal([]byte(code), aad)
 			if err != nil {
 				return "", false, err
 			}
-			l.Code, l.SealedCode, changed = "", sealed, true
+			*plain, *sealedP, changed = "", ns, true
 		}
 		return code, changed, nil
 	}
 	return "", false, errConflict("there is no unlock code")
 }
 
+// loadLock returns deviceID's lock, nil when none ("null" after a device
+// delete) or forgotten (tombstone, see loadRecord).
 func (s *Service) loadLock(ctx context.Context, deviceID string) (*storedLock, error) {
+	l, err := s.loadRecord(ctx, deviceID)
+	if err != nil || l == nil || l.Forgotten {
+		return nil, err
+	}
+	return l, nil
+}
+
+// loadRecord returns the record including a Forget tombstone.
+func (s *Service) loadRecord(ctx context.Context, deviceID string) (*storedLock, error) {
 	var l storedLock
 	found, err := s.getSetting(ctx, remoteLockSettingPrefix+deviceID, &l)
-	if err != nil || !found || l.ID == "" { // "null": cleared by a device delete or Forget
+	if err != nil || !found || l.ID == "" {
 		return nil, err
 	}
 	return &l, nil
@@ -339,6 +405,7 @@ func (s *Service) Lock(ctx context.Context, deviceID string, req core.RemoteLock
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	defer core.LockRemoteLocks()()
 	d, a, err := s.lockableDevice(ctx, deviceID)
 	if err != nil {
 		return nil, false, err
@@ -368,7 +435,7 @@ func (s *Service) Lock(ctx context.Context, deviceID string, req core.RemoteLock
 		Action: core.RemoteLockActionLock, Status: core.RemoteLockSent,
 		Message: message, LockedBy: actor, LockReason: reason, RequestedAt: now,
 	}}
-	if err := s.setNewCode(l); err != nil {
+	if err := s.setNewCode(l, now); err != nil {
 		return nil, false, err
 	}
 	l.event(now, "lock_requested", actor, reason)
@@ -391,6 +458,7 @@ func (s *Service) Unlock(ctx context.Context, deviceID string, req core.RemoteUn
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	defer core.LockRemoteLocks()()
 	d, err := s.cfg.Store.GetDevice(ctx, deviceID)
 	if err != nil {
 		return nil, err
@@ -433,69 +501,115 @@ func (s *Service) Unlock(ctx context.Context, deviceID string, req core.RemoteUn
 	return s.view(l), nil
 }
 
-// Forget implements core.RemoteLockService: it drops the lock
-// record of a computer that will not come back (lost for good), so that its
+// Forget implements core.RemoteLockService: for a computer that will not
+// come back (lost for good) it stops waiting for the unlock so that the
 // device record and agent can be deleted. Allowed only after an unlock was
-// requested (or a failed lock). If the computer ever checks in again it is
-// told to unlock (Instruction: untracked lock). Audited remote_lock.forgotten.
-func (s *Service) Forget(ctx context.Context, deviceID string, req core.RemoteUnlockRequest) error {
+// requested (or a failed lock) and with the computer name typed. The record
+// becomes a tombstone that keeps the (sealed) codes: they are returned now
+// (audited as revealed) and stay revealable through RevealUnlockCode, even
+// after the device record is deleted. If the PC checks in again while its
+// agent is still accepted it is told to unlock; after a device delete its
+// agent is refused (401) and the PC releases the lock itself after 30 days
+// of continuous 401 (docs/remote-lock-windows.md). Audited
+// remote_lock.forgotten.
+func (s *Service) Forget(ctx context.Context, deviceID string, req core.RemoteLockForgetRequest) (*core.RemoteLockCode, error) {
 	reason, err := lockText("reason", req.Reason, core.MaxRemoteLockReason, false)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if reason == "" {
-		return invalidf("a reason is required")
+		return nil, invalidf("a reason is required")
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	defer core.LockRemoteLocks()()
 	d, err := s.cfg.Store.GetDevice(ctx, deviceID)
 	if err != nil {
-		return err
+		return nil, err
+	}
+	if want := lockConfirmName(d); !strings.EqualFold(strings.TrimSpace(req.ConfirmName), want) {
+		return nil, invalidf("type the computer name (%s) to confirm", want)
 	}
 	l, err := s.loadLock(ctx, d.ID)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if l == nil {
-		return nil
+		return nil, errConflict("%s has no lock to forget", lockConfirmName(d))
 	}
 	if l.Action != core.RemoteLockActionUnlock && l.Status != core.RemoteLockFailed {
-		return errConflict("request an unlock of %s first", lockConfirmName(d))
+		return nil, errConflict("request an unlock of %s first", lockConfirmName(d))
 	}
-	if err := s.cfg.Store.PutSetting(ctx, remoteLockSettingPrefix+d.ID, []byte("null"), s.now()); err != nil {
-		return err
+	now := s.now()
+	l.Forgotten, l.ForgottenAt = true, &now
+	codes := s.codesOf(l)
+	l.event(now, "forgotten", core.ActorFromContext(ctx), reason)
+	if err := s.saveLock(ctx, l); err != nil {
+		return nil, err
 	}
 	s.audit(ctx, "remote_lock.forgotten", "device", d.ID, map[string]string{"lock_id": l.ID, "reason": reason, "status": string(l.Status)})
-	return nil
+	if codes != nil {
+		s.audit(ctx, "remote_lock.code_revealed", "device", d.ID, map[string]string{"lock_id": l.ID, "when": "forget"})
+	}
+	return codes, nil
 }
 
-// RevealUnlockCode implements core.RemoteLockService.
+// codesOf returns l's current and previous codes (nil when there is none
+// or none can be read). Saving l afterwards stores re-sealed values.
+func (s *Service) codesOf(l *storedLock) *core.RemoteLockCode {
+	out := &core.RemoteLockCode{LockID: l.ID, Account: core.RemoteLockAccount, CodeAgentID: l.CodeAgentID, Forgotten: l.Forgotten}
+	if l.hasCode() && !l.CodeUsed {
+		if c, _, err := s.code(l); err == nil {
+			out.Code = c
+		}
+	}
+	out.Previous, _ = s.previous(l)
+	if out.Code == "" && len(out.Previous) == 0 {
+		return nil
+	}
+	return out
+}
+
+// RevealUnlockCode implements core.RemoteLockService. It also answers for
+// a forgotten lock, even when the device record was deleted meanwhile.
 func (s *Service) RevealUnlockCode(ctx context.Context, deviceID string) (*core.RemoteLockCode, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	d, err := s.cfg.Store.GetDevice(ctx, deviceID)
+	defer core.LockRemoteLocks()()
+	d, derr := s.cfg.Store.GetDevice(ctx, deviceID)
+	if derr != nil && !errors.Is(derr, core.ErrNotFound) {
+		return nil, derr
+	}
+	l, err := s.loadRecord(ctx, deviceID)
 	if err != nil {
 		return nil, err
 	}
-	l, err := s.loadLock(ctx, d.ID)
-	if err != nil {
-		return nil, err
+	if derr != nil && (l == nil || !l.Forgotten) {
+		return nil, derr // unknown device and no tombstone
 	}
-	if l == nil || !l.codeUsable() {
-		return nil, errConflict("there is no usable unlock code for %s", lockConfirmName(d))
+	name := deviceID
+	if d != nil {
+		name = lockConfirmName(d)
 	}
-	code, _, err := s.code(l)
-	if err != nil {
-		return nil, err
+	if l == nil || (!l.Forgotten && !l.codeUsable()) {
+		return nil, errConflict("there is no usable unlock code for %s", name)
+	}
+	if !l.Forgotten && l.hasCode() {
+		if _, _, err := s.code(l); err != nil {
+			return nil, err // unreadable (key removed): say why
+		}
+	}
+	out := s.codesOf(l)
+	if out == nil {
+		return nil, errConflict("there is no usable unlock code for %s", name)
 	}
 	now := s.now()
-	actor := core.ActorFromContext(ctx)
-	l.event(now, "code_revealed", actor, "")
-	if err := s.saveLock(ctx, l); err != nil { // also stores a re-sealed code
+	l.event(now, "code_revealed", core.ActorFromContext(ctx), "")
+	if err := s.saveLock(ctx, l); err != nil { // also stores re-sealed codes
 		return nil, err
 	}
-	s.audit(ctx, "remote_lock.code_revealed", "device", d.ID, map[string]string{"lock_id": l.ID})
-	return &core.RemoteLockCode{LockID: l.ID, Code: code, Account: core.RemoteLockAccount}, nil
+	s.audit(ctx, "remote_lock.code_revealed", "device", deviceID, map[string]string{"lock_id": l.ID})
+	return out, nil
 }
 
 // lockEngagedFor returns core.ErrRemoteLockEngaged when deviceID's lock is
@@ -533,12 +647,16 @@ func (s *Service) Instruction(ctx context.Context, agentID, applied string) (*co
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	defer core.LockRemoteLocks()()
 	l, err := s.loadLock(ctx, a.DeviceID)
 	if err != nil {
 		return nil, err
 	}
 	if l == nil {
 		if applied != "" {
+			s.cfg.Log.Warn("agentapi: agent applies a lock this server does not track: telling it to unlock",
+				"agent", a.ID, "device", a.DeviceID, "lock", applied)
+			s.audit(ctx, "remote_lock.untracked_unlock", "device", a.DeviceID, map[string]string{"lock_id": applied, "agent_id": a.ID})
 			// The computer applied a lock this server does not track (the
 			// device record was deleted and re-created, the lock was
 			// forgotten or replaced): release it rather than lock it forever.
@@ -554,11 +672,13 @@ func (s *Service) Instruction(ctx context.Context, agentID, applied string) (*co
 		out = &core.AgentLockInstruction{Action: "lock", ID: l.ID, Message: l.Message}
 		if applied != l.ID && l.hasCode() {
 			if l.CodeAgentID != "" && l.CodeAgentID != a.ID {
-				// Another agent (reinstall, a new enrollment linked to this
-				// device) asks for the code: it gets a new one, so a code is
-				// only ever known to one agent.
+				// Another agent (reinstall, a device-bound enrollment) asks
+				// for the code: it gets a new one, so a code is only ever
+				// known to one agent. The old code stays revealable (labelled
+				// "previous"): the replaced agent's computer may still be
+				// locked with it.
 				prevAgent := l.CodeAgentID
-				if err := s.setNewCode(l); err != nil {
+				if err := s.setNewCode(l, now); err != nil {
 					return nil, err
 				}
 				l.BreakGlass = ""
@@ -568,15 +688,25 @@ func (s *Service) Instruction(ctx context.Context, agentID, applied string) (*co
 				dirty = true
 			}
 			code, changed, err := s.code(l)
-			if err != nil {
-				return nil, err
+			switch {
+			case err != nil:
+				// Unreadable (key removed or wrong): deliver the lock without
+				// break-glass rather than not at all.
+				if !l.CodeUnreadable {
+					l.CodeUnreadable = true
+					l.event(now, "code_unreadable", agentActor(a.ID), err.Error())
+					s.audit(ctx, "remote_lock.code_unreadable", "device", l.DeviceID, map[string]string{"lock_id": l.ID, "error": err.Error()})
+					dirty = true
+				}
+				s.cfg.Log.Warn("agentapi: remote lock delivered without its unlock code", "lock", l.ID, "err", err)
+			default:
+				out.UnlockCode = code
+				if l.CodeAgentID != a.ID {
+					l.CodeAgentID = a.ID
+					dirty = true
+				}
+				dirty = dirty || changed
 			}
-			out.UnlockCode = code
-			if l.CodeAgentID != a.ID {
-				l.CodeAgentID = a.ID
-				dirty = true
-			}
-			dirty = dirty || changed
 		}
 	case applied != "" && applied != l.ID:
 		// The computer still applies an older lock: release that one first.
@@ -616,6 +746,7 @@ func (s *Service) Report(ctx context.Context, agentID, lockID string, r core.Age
 	errText := cleanString(r.Error, 500)
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	defer core.LockRemoteLocks()()
 	l, err := s.loadLock(ctx, a.DeviceID)
 	if err != nil {
 		return nil, err
@@ -682,4 +813,62 @@ func (s *Service) Report(ctx context.Context, agentID, lockID string, r core.Age
 	}
 	s.audit(ctx, "remote_lock.reported", "device", l.DeviceID, details)
 	return s.view(l), nil
+}
+
+// SealStoredCodes is a one-time pass at server start: with a secrets key
+// configured, it seals unlock codes still stored in clear text (locks
+// created before the key existed) and re-seals codes of older keys with the
+// current one, including tombstones of forgotten locks. Returns how many
+// records it rewrote. Keep an old key in MDM_SECRETS_KEYS until this pass
+// has run once with the new key first (and no "unknown key" warning is
+// logged): codes sealed with a removed key cannot be read any more.
+func (s *Service) SealStoredCodes(ctx context.Context) (int, error) {
+	if s.cfg.Secrets == nil {
+		return 0, nil
+	}
+	rewritten := 0
+	for off := 0; ; off += core.MaxPageLimit {
+		devs, err := s.cfg.Store.ListDevices(ctx, core.DeviceFilter{Platform: core.PlatformWindows, Page: core.Page{Limit: core.MaxPageLimit, Offset: off}})
+		if err != nil {
+			return rewritten, err
+		}
+		for i := range devs {
+			changed, err := s.sealRecord(ctx, devs[i].ID)
+			if err != nil {
+				s.cfg.Log.Warn("agentapi: sealing the unlock codes of a lock failed", "device", devs[i].ID, "err", err)
+				continue
+			}
+			if changed {
+				rewritten++
+			}
+		}
+		if len(devs) < core.MaxPageLimit {
+			return rewritten, nil
+		}
+	}
+}
+
+func (s *Service) sealRecord(ctx context.Context, deviceID string) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	defer core.LockRemoteLocks()()
+	l, err := s.loadRecord(ctx, deviceID)
+	if err != nil || l == nil {
+		return false, err
+	}
+	changed := false
+	if l.hasCode() {
+		_, ch, err := s.code(l)
+		if err != nil {
+			return false, err
+		}
+		changed = ch
+	}
+	if _, ch := s.previous(l); ch {
+		changed = true
+	}
+	if !changed {
+		return false, nil
+	}
+	return true, s.saveLock(ctx, l)
 }

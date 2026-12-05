@@ -169,6 +169,29 @@ type RemoteLockCode struct {
 	LockID  string `json:"lock_id"`
 	Code    string `json:"code"`
 	Account string `json:"account"` // sign in as .\<Account> with Code as the password
+	// CodeAgentID is the agent the current code was delivered to ("" not yet).
+	CodeAgentID string `json:"code_agent_id,omitempty"`
+	// Previous are the codes of agents this lock was delivered to before
+	// (another agent of the device asked: reinstall, device-bound enrollment).
+	// The computer may still have one of them: the replaced agent keeps
+	// enforcing until it is unlocked, so try these too. Newest first.
+	Previous []RemoteLockPreviousCode `json:"previous,omitempty"`
+	// Forgotten: the lock was forgotten (Forget); the code is kept for a PC
+	// that may still be locked.
+	Forgotten bool `json:"forgotten,omitempty"`
+}
+
+// RemoteLockPreviousCode is a code delivered to an agent that was replaced.
+type RemoteLockPreviousCode struct {
+	Code      string    `json:"code"`
+	AgentID   string    `json:"agent_id"`
+	RotatedAt time.Time `json:"rotated_at"`
+}
+
+// RemoteLockForgetRequest is the body of POST .../remote-lock/forget.
+type RemoteLockForgetRequest struct {
+	Reason      string `json:"reason"`       // required
+	ConfirmName string `json:"confirm_name"` // the computer name, typed by the admin
 }
 
 // AgentLockInstruction is GET PathAgentLock: what the agent must do.
@@ -210,7 +233,9 @@ type RemoteLockService interface {
 	// Forget drops the lock record of a computer that will not come back,
 	// after an unlock was requested (ErrConflict otherwise), so that the
 	// device and its agent can be deleted. Audited.
-	Forget(ctx context.Context, deviceID string, req RemoteUnlockRequest) error
+	// The response carries the unlock code(s) (audited as revealed): the
+	// admin keeps them for a PC that comes back still locked.
+	Forget(ctx context.Context, deviceID string, req RemoteLockForgetRequest) (*RemoteLockCode, error)
 	// RevealUnlockCode returns the break-glass code (audited).
 	// ErrConflict when there is no usable code.
 	RevealUnlockCode(ctx context.Context, deviceID string) (*RemoteLockCode, error)

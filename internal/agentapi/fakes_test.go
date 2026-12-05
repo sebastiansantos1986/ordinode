@@ -79,6 +79,26 @@ func (s *fakeStore) CreateDevice(_ context.Context, d *core.Device) error {
 	return nil
 }
 
+func (s *fakeStore) ListDevices(_ context.Context, f core.DeviceFilter) ([]core.Device, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	ids := make([]string, 0, len(s.devices))
+	for id, d := range s.devices {
+		if f.Platform == "" || d.Platform == f.Platform {
+			ids = append(ids, id)
+		}
+	}
+	sort.Strings(ids)
+	var out []core.Device
+	for i, id := range ids {
+		if i < f.Page.Offset || (f.Page.Limit > 0 && len(out) >= f.Page.Limit) {
+			continue
+		}
+		out = append(out, *clone(s.devices[id]))
+	}
+	return out, nil
+}
+
 func (s *fakeStore) GetDevice(_ context.Context, id string) (*core.Device, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()

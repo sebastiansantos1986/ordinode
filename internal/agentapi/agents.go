@@ -237,6 +237,7 @@ func (s *Service) List(ctx context.Context, f core.AgentFilter) ([]core.Agent, e
 func (s *Service) Revoke(ctx context.Context, id string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	defer core.LockRemoteLocks()() // the lock check and the revoke are one step
 	a, err := s.cfg.Store.GetAgent(ctx, id)
 	if err != nil {
 		return err
@@ -258,6 +259,7 @@ func (s *Service) Revoke(ctx context.Context, id string) error {
 func (s *Service) Delete(ctx context.Context, id string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	defer core.LockRemoteLocks()() // the lock check and the revoke are one step
 	a, err := s.cfg.Store.GetAgent(ctx, id)
 	if err != nil {
 		return err

@@ -46,9 +46,15 @@ func (f *fakeRemoteLocks) Unlock(_ context.Context, id string, req core.RemoteUn
 	return &core.RemoteLock{ID: "l1", DeviceID: id, Action: core.RemoteLockActionUnlock, Status: core.RemoteLockSent}, nil
 }
 
-func (f *fakeRemoteLocks) Forget(_ context.Context, id string, req core.RemoteUnlockRequest) error {
-	f.rec("forget " + id + " " + req.Reason)
-	return f.err
+func (f *fakeRemoteLocks) Forget(_ context.Context, id string, req core.RemoteLockForgetRequest) (*core.RemoteLockCode, error) {
+	f.rec("forget " + id + " " + req.Reason + "|" + req.ConfirmName)
+	if f.err != nil {
+		return nil, f.err
+	}
+	if req.ConfirmName == "with-code" {
+		return &core.RemoteLockCode{LockID: "l1", Code: "ABCD-EFGH-JK23-4567", Forgotten: true}, nil
+	}
+	return nil, nil
 }
 
 func (f *fakeRemoteLocks) RevealUnlockCode(_ context.Context, id string) (*core.RemoteLockCode, error) {
@@ -84,7 +90,11 @@ func TestRemoteLockRoutes(t *testing.T) {
 	f.created = false
 	wantStatus(t, h.do("POST", "/api/v1/devices/d1/remote-lock", `{"reason":"again","confirm_name":"PC-1"}`), http.StatusOK)
 	wantStatus(t, h.do("POST", "/api/v1/devices/d1/remote-lock/unlock", `{"reason":"found"}`), http.StatusOK)
-	wantStatus(t, h.do("POST", "/api/v1/devices/d1/remote-lock/forget", `{"reason":"lost for good"}`), http.StatusNoContent)
+	wantStatus(t, h.do("POST", "/api/v1/devices/d1/remote-lock/forget", `{"reason":"lost for good","confirm_name":"PC-1"}`), http.StatusNoContent)
+	if w := h.do("POST", "/api/v1/devices/d1/remote-lock/forget", `{"reason":"lost","confirm_name":"with-code"}`); w.Code != 200 ||
+		!strings.Contains(w.Body.String(), "ABCD-EFGH") || w.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("forget with code: %d %s", w.Code, w.Body.String())
+	}
 	w = h.do("POST", "/api/v1/devices/d1/remote-lock/unlock-code", nil)
 	wantStatus(t, w, http.StatusOK)
 	if w.Header().Get("Cache-Control") != "no-store" || !strings.Contains(w.Body.String(), "ABCD-EFGH-JK23-4567") {

@@ -7414,24 +7414,34 @@
       ],
       "post": {
         "operationId": "forgetRemoteLock",
-        "summary": "Drop the lock record of a computer that will not come back",
+        "summary": "Stop waiting for a computer that will not come back",
         "tags": [
           "agents"
         ],
-        "description": "Admin users and the bootstrap token only. Allowed after an unlock was requested (or a failed lock); 409 otherwise. Afterwards the device and its agent can be deleted; if the computer ever checks in again it is told to unlock. Audited remote_lock.forgotten.",
+        "description": "Admin users and the bootstrap token only. For a computer that will not come back: allowed after an unlock was requested (or a failed lock) and with confirm_name = the computer name; 409 otherwise. The lock record becomes a tombstone that keeps the (encrypted) unlock codes; they are returned here (200, audited remote_lock.code_revealed) and stay available through unlock-code even after the device is deleted. Afterwards the device and its agent can be deleted. Audited remote_lock.forgotten.",
         "requestBody": {
           "required": true,
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/RemoteUnlockRequest"
+                "$ref": "#/components/schemas/RemoteLockForgetRequest"
               }
             }
           }
         },
         "responses": {
+          "200": {
+            "description": "Forgotten; the kept unlock code(s)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteLockCode"
+                }
+              }
+            }
+          },
           "204": {
-            "description": "Forgotten"
+            "description": "Forgotten; there was no code"
           },
           "400": {
             "$ref": "#/components/responses/BadRequest"
@@ -8882,7 +8892,6 @@
         "type": "object",
         "required": [
           "lock_id",
-          "code",
           "account"
         ],
         "properties": {
@@ -8896,6 +8905,49 @@
           "account": {
             "type": "string",
             "example": "OrdinodeUnlock"
+          },
+          "code_agent_id": {
+            "type": "string",
+            "description": "Agent the current code was delivered to"
+          },
+          "previous": {
+            "type": "array",
+            "description": "Codes of agents of this device that were replaced while it was locked (newest first); the computer may still have one of them",
+            "items": {
+              "type": "object",
+              "properties": {
+                "code": {
+                  "type": "string"
+                },
+                "agent_id": {
+                  "type": "string"
+                },
+                "rotated_at": {
+                  "type": "string",
+                  "format": "date-time"
+                }
+              }
+            }
+          },
+          "forgotten": {
+            "type": "boolean"
+          }
+        }
+      },
+      "RemoteLockForgetRequest": {
+        "type": "object",
+        "required": [
+          "reason",
+          "confirm_name"
+        ],
+        "properties": {
+          "reason": {
+            "type": "string",
+            "maxLength": 500
+          },
+          "confirm_name": {
+            "type": "string",
+            "description": "The computer name, typed by the admin"
           }
         }
       }

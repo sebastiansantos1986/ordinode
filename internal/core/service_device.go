@@ -2,7 +2,6 @@ package core
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -39,24 +38,16 @@ func (s *deviceService) Delete(ctx context.Context, id string) error {
 	}
 	// A remote-locked computer keeps its record until it reports unlocked
 	// (issue #19): without the record its agent can never get the unlock.
-	lockKey := RemoteLockSettingPrefix + dev.ID
-	settings, _ := s.store.(remoteLockSettings) // every real store (FullStore) has settings
-	lockRaw, lockErr := []byte(nil), error(ErrNotFound)
-	if settings != nil {
-		lockRaw, lockErr = settings.GetSetting(ctx, lockKey)
+	// Held until the record is cleared, so a lock cannot start in between.
+	settings, _ := s.store.(RemoteLockSettings) // every real store (FullStore) has settings
+	unlockRL := LockRemoteLocks()
+	defer unlockRL()
+	name := dev.DeviceName
+	if name == "" {
+		name = dev.ID
 	}
-	switch {
-	case lockErr == nil:
-		var l RemoteLock
-		if json.Unmarshal(lockRaw, &l) == nil && l.Engaged() {
-			name := dev.DeviceName
-			if name == "" {
-				name = dev.ID
-			}
-			return ErrRemoteLockEngaged(name)
-		}
-	case !errors.Is(lockErr, ErrNotFound):
-		return fmt.Errorf("device: read remote lock: %w", lockErr)
+	if err := RemoteLockEngagedOn(ctx, settings, dev.ID, name); err != nil {
+		return err
 	}
 	now := s.now()
 	if err := s.store.EndActiveEnrollments(ctx, id, now, "deleted"); err != nil {
@@ -70,21 +61,14 @@ func (s *deviceService) Delete(ctx context.Context, id string) error {
 	}
 	// Forget the lock record (history and unlock code). The store has no
 	// setting delete, so it is overwritten with JSON null (= no lock).
-	if lockErr == nil {
-		if err := settings.PutSetting(ctx, lockKey, []byte("null"), now); err != nil {
-			s.log.Warn("device: clear remote lock record", "device", id, "err", err)
-		}
+	if err := clearRemoteLockOnDelete(ctx, settings, id, now); err != nil {
+		s.log.Warn("device: clear remote lock record", "device", id, "err", err)
 	}
+
 	s.audit(ctx, "device.deleted", "device", id, map[string]string{
 		"platform": string(dev.Platform), "identifier": dev.Identifier,
 	})
 	return nil
-}
-
-// remoteLockSettings is the part of FullStore that holds remote lock records.
-type remoteLockSettings interface {
-	GetSetting(ctx context.Context, key string) ([]byte, error)
-	PutSetting(ctx context.Context, key string, value []byte, at time.Time) error
 }
 
 // revokeCertificates revokes every unrevoked certificate bound to deviceID.

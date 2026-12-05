@@ -355,6 +355,14 @@ func newFleet(ctx context.Context, d fleetDeps) (*fleet, error) {
 		switch {
 		case err == nil:
 			f.agents = asvc
+			if sealer != nil {
+				// One-time pass: seal clear-text codes, re-seal old-key codes.
+				if n, serr := asvc.SealStoredCodes(context.Background()); serr != nil {
+					log.Warn("sealing stored unlock codes failed", "err", serr, "rewritten", n)
+				} else if n > 0 {
+					log.Info("sealed stored unlock codes with the current secrets key", "locks", n, "key_id", sealer.CurrentKeyID())
+				}
+			}
 			if d.hook != nil {
 				d.hook.set(asvc)
 			}

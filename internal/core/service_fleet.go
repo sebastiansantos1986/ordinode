@@ -139,6 +139,22 @@ func (b *base) mergeUnmanaged(ctx context.Context, dev *Device) {
 	if err != nil || u.Status != DeviceStatusUnmanaged {
 		return // gone or adopted meanwhile
 	}
+	// The remote lock (issue #19) follows the agents to the MDM record. Held
+	// until the agent-only record is gone.
+	settings, _ := b.store.(RemoteLockSettings)
+	unlockRL := LockRemoteLocks()
+	defer unlockRL()
+	movedLock, err := MoveRemoteLock(ctx, settings, u.ID, dev.ID, b.now())
+	if err != nil {
+		// Both records locked (should not happen): keep them apart rather
+		// than drop a lock.
+		b.log.Warn("merge of agent-only device skipped: remote lock", "device_id", dev.ID, "merged_device_id", u.ID, "err", err)
+		return
+	}
+	if movedLock != nil {
+		b.audit(ctx, "remote_lock.moved", "device", dev.ID, map[string]string{
+			"lock_id": movedLock.ID, "from_device_id": u.ID, "reason": "agent-only device adopted by MDM"})
+	}
 	var moved int
 	for {
 		agents, err := fs.ListAgents(ctx, AgentFilter{DeviceID: u.ID, Page: Page{Limit: MaxPageLimit}})
@@ -175,6 +191,10 @@ func (b *base) mergeUnmanaged(ctx context.Context, dev *Device) {
 			}
 			break
 		}
+	}
+	if err := RemoteLockEngagedOn(ctx, settings, u.ID, u.DeviceName); err != nil {
+		b.log.Warn("merge of agent-only device: device kept (remote lock)", "device_id", u.ID, "err", err)
+		return
 	}
 	if err := b.store.DeleteDevice(ctx, u.ID); err != nil {
 		b.log.Warn("merge of agent-only device: device not deleted", "device_id", u.ID, "err", err)
@@ -280,11 +300,29 @@ func (s *deviceService) LinkAgent(ctx context.Context, agentID, deviceID string)
 	}
 	from := a.DeviceID
 	pending := a.PendingLink
+	// The remote lock (issue #19) follows the agent that enforces it; a
+	// target with its own engaged lock refuses the move (409).
+	settings, _ := s.store.(RemoteLockSettings)
+	unlockRL := LockRemoteLocks()
+	defer unlockRL()
+	movedLock, err := MoveRemoteLock(ctx, settings, from, dev.ID, s.now())
+	if err != nil {
+		return nil, fmt.Errorf("link agent: %w", err)
+	}
 	a.DeviceID = dev.ID
 	a.PendingLink = nil // an admin decided where the agent belongs
 	a.UpdatedAt = s.now()
 	if err := fs.UpdateAgent(ctx, a); err != nil {
+		if movedLock != nil { // put the lock back with the agent
+			if _, merr := MoveRemoteLock(ctx, settings, dev.ID, from, s.now()); merr != nil {
+				s.log.Error("link agent: remote lock not moved back", "lock_id", movedLock.ID, "err", merr)
+			}
+		}
 		return nil, fmt.Errorf("link agent: %w", err)
+	}
+	if movedLock != nil {
+		s.audit(ctx, "remote_lock.moved", "device", dev.ID, map[string]string{
+			"lock_id": movedLock.ID, "from_device_id": from, "agent_id": a.ID, "reason": "agent linked to another device"})
 	}
 	details := map[string]string{
 		"device_id": dev.ID, "from_device_id": from, "platform": string(dev.Platform),
@@ -308,9 +346,12 @@ func (s *deviceService) LinkAgent(ctx context.Context, agentID, deviceID string)
 					}
 				}
 			}
-			if err := s.store.DeleteDevice(ctx, from); err != nil {
+			if err := RemoteLockEngagedOn(ctx, settings, from, old.DeviceName); err != nil {
+				s.log.Warn("link agent: agent-only device kept (remote lock)", "device_id", from, "err", err)
+			} else if err := s.store.DeleteDevice(ctx, from); err != nil {
 				s.log.Warn("link agent: agent-only device not deleted", "device_id", from, "err", err)
 			} else {
+				_ = clearRemoteLockOnDelete(ctx, settings, from, s.now())
 				details["deleted_device_id"] = from
 			}
 		}

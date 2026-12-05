@@ -119,6 +119,7 @@ func (s *Service) PendingLinks(ctx context.Context) ([]PendingLink, error) {
 func (s *Service) RejectLink(ctx context.Context, agentID string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	defer core.LockRemoteLocks()()
 	a, err := s.cfg.Store.GetAgent(ctx, agentID)
 	if err != nil {
 		return err
@@ -145,6 +146,7 @@ func (s *Service) ApproveLink(ctx context.Context, agentID, deviceID string) (*c
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	defer core.LockRemoteLocks()()
 	a, err := s.cfg.Store.GetAgent(ctx, agentID)
 	if err != nil {
 		return nil, err
@@ -169,7 +171,22 @@ func (s *Service) ApproveLink(ctx context.Context, agentID, deviceID string) (*c
 	if target.ID == a.DeviceID {
 		return nil, invalidf("the agent already reports to device %s", target.ID)
 	}
+	// Remote lock (issue #19): approving would revoke the target's current
+	// agent (replaceOthers) — if that computer is locked it would never get
+	// its unlock. Unlock it first.
+	if err := core.RemoteLockEngagedOn(ctx, s.cfg.Store, target.ID, lockConfirmName(target)); err != nil {
+		return nil, err
+	}
 	placeholder := a.DeviceID
+	// A lock applied through the placeholder follows the agent.
+	movedLock, err := core.MoveRemoteLock(ctx, s.cfg.Store, placeholder, target.ID, s.now())
+	if err != nil {
+		return nil, err
+	}
+	if movedLock != nil {
+		s.audit(ctx, "remote_lock.moved", "device", target.ID, map[string]string{
+			"lock_id": movedLock.ID, "from_device_id": placeholder, "agent_id": a.ID, "reason": "agent link approved"})
+	}
 	a.DeviceID = target.ID
 	a.PendingLink = nil
 	a.UpdatedAt = s.now()
@@ -184,10 +201,15 @@ func (s *Service) ApproveLink(ctx context.Context, agentID, deviceID string) (*c
 }
 
 // deleteOrphanPlaceholder deletes an agent-only device that no agent
-// references any more.
+// references any more — never one with an engaged remote lock. Callers hold
+// s.mu and core.LockRemoteLocks.
 func (s *Service) deleteOrphanPlaceholder(ctx context.Context, deviceID string) {
 	d, err := s.cfg.Store.GetDevice(ctx, deviceID)
 	if err != nil || d.Status != core.DeviceStatusUnmanaged {
+		return
+	}
+	if err := core.RemoteLockEngagedOn(ctx, s.cfg.Store, deviceID, lockConfirmName(d)); err != nil {
+		s.cfg.Log.Warn("agentapi: agent-only device kept (remote lock)", "device", deviceID, "err", err)
 		return
 	}
 	left, err := s.cfg.Store.ListAgents(ctx, core.AgentFilter{DeviceID: deviceID, Page: core.Page{Limit: 1}})
@@ -196,5 +218,9 @@ func (s *Service) deleteOrphanPlaceholder(ctx context.Context, deviceID string) 
 	}
 	if err := s.cfg.Store.DeleteDevice(ctx, deviceID); err != nil && !errors.Is(err, core.ErrNotFound) {
 		s.cfg.Log.Warn("agentapi: delete agent-only device", "device", deviceID, "err", err)
+		return
+	}
+	if l, _ := s.loadRecord(ctx, deviceID); l != nil && !l.Forgotten {
+		_ = s.cfg.Store.PutSetting(ctx, remoteLockSettingPrefix+deviceID, []byte("null"), s.now())
 	}
 }

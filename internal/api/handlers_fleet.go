@@ -1793,23 +1793,30 @@ func (a *API) remoteUnlock(w http.ResponseWriter, r *http.Request) {
 	a.writeJSON(w, http.StatusOK, l)
 }
 
-// remoteLockForget drops the lock record of a computer that will not come
-// back (after an unlock request), so the device can be deleted.
+// remoteLockForget stops waiting for a computer that will not come back
+// (after an unlock request; computer name typed) so the device can be
+// deleted. Answers the kept unlock code(s) (200) or 204 when there is none.
 func (a *API) remoteLockForget(w http.ResponseWriter, r *http.Request) {
 	s := a.cfg.Services.RemoteLocks
 	if !a.available(w, r, s) {
 		return
 	}
-	var req core.RemoteUnlockRequest
+	var req core.RemoteLockForgetRequest
 	if err := decodeJSON(w, r, &req, false); err != nil {
 		a.fail(w, r, err)
 		return
 	}
-	if err := s.Forget(r.Context(), r.PathValue("id"), req); err != nil {
+	codes, err := s.Forget(r.Context(), r.PathValue("id"), req)
+	if err != nil {
 		a.fail(w, r, err)
 		return
 	}
-	w.WriteHeader(http.StatusNoContent)
+	w.Header().Set("Cache-Control", "no-store")
+	if codes == nil {
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	a.writeJSON(w, http.StatusOK, codes)
 }
 
 // remoteLockCode reveals the break-glass unlock code (POST: never cached,

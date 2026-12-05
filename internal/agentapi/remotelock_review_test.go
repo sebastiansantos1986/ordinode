@@ -63,25 +63,30 @@ func TestReviewRevokeOrDeleteAgentWhileLocked(t *testing.T) {
 	}
 }
 
-// H1: a PC that will never come back: unlock, then forget the lock; the
-// agent may then be removed, and if the PC ever returns it is told to unlock.
+// H1 / re-review M-a: a PC that will never come back: unlock, then forget
+// (computer name typed). The codes are returned and kept in a tombstone that
+// stays revealable even after the device record is deleted.
 func TestReviewForgetLostComputer(t *testing.T) {
-	l, id, _ := lockedEnv(t)
+	l, id, code := lockedEnv(t)
 	ctx := adminCtx()
-	if err := l.svc.Forget(ctx, l.deviceID, core.RemoteUnlockRequest{Reason: "gone"}); !errors.Is(err, core.ErrConflict) {
-		t.Fatalf("forget while locked: %v", err)
+	fr := func(reason, name string) (*core.RemoteLockCode, error) {
+		return l.svc.Forget(ctx, l.deviceID, core.RemoteLockForgetRequest{Reason: reason, ConfirmName: name})
 	}
-	if err := l.svc.Forget(ctx, l.deviceID, core.RemoteUnlockRequest{}); !errors.Is(err, core.ErrInvalid) {
-		t.Fatalf("forget without reason: %v", err)
+	if _, err := fr("gone", l.host); !errors.Is(err, core.ErrConflict) {
+		t.Fatalf("forget while locked: %v", err)
 	}
 	if _, err := l.svc.Unlock(ctx, l.deviceID, core.RemoteUnlockRequest{Reason: "stolen, never back"}); err != nil {
 		t.Fatal(err)
 	}
-	if err := l.svc.Forget(ctx, l.deviceID, core.RemoteUnlockRequest{Reason: "gone"}); err != nil {
-		t.Fatal(err)
+	if _, err := fr("", l.host); !errors.Is(err, core.ErrInvalid) {
+		t.Fatalf("forget without reason: %v", err)
 	}
-	if raw := l.store.settings[remoteLockSettingPrefix+l.deviceID]; string(raw) != "null" {
-		t.Fatalf("record after forget = %s (the code must be gone)", raw)
+	if _, err := fr("gone", "PC-Other"); !errors.Is(err, core.ErrInvalid) {
+		t.Fatalf("forget with the wrong name: %v", err)
+	}
+	got, err := fr("gone", strings.ToLower(l.host))
+	if err != nil || got == nil || got.Code != code || !got.Forgotten {
+		t.Fatalf("forget = %+v %v", got, err)
 	}
 	if st := l.state(); st.Status != core.RemoteLockNone {
 		t.Fatalf("state after forget = %+v", st)
@@ -89,11 +94,26 @@ func TestReviewForgetLostComputer(t *testing.T) {
 	if len(l.audit.find("remote_lock.forgotten")) != 1 {
 		t.Fatal("forget not audited")
 	}
+	// Still accepted agent: told to unlock (audited).
 	if in := l.instruction(id); in.Action != "unlock" || in.ID != id {
 		t.Fatalf("returning PC = %+v", in)
 	}
+	if len(l.audit.find("remote_lock.untracked_unlock")) == 0 {
+		t.Fatal("untracked unlock not audited")
+	}
 	if err := l.svc.Revoke(ctx, l.agentID); err != nil {
 		t.Fatalf("revoke after forget: %v", err)
+	}
+	// The device record goes away; the tombstone (and the code) stays.
+	if err := l.store.DeleteDevice(context.Background(), l.deviceID); err != nil {
+		t.Fatal(err)
+	}
+	again, err := l.svc.RevealUnlockCode(ctx, l.deviceID)
+	if err != nil || again.Code != code || !again.Forgotten {
+		t.Fatalf("reveal after delete = %+v %v", again, err)
+	}
+	if _, err := l.svc.RevealUnlockCode(ctx, "never-existed"); !errors.Is(err, core.ErrNotFound) {
+		t.Fatalf("unknown device: %v", err)
 	}
 }
 
@@ -140,8 +160,13 @@ func TestReviewCodeRotatesForAnotherAgent(t *testing.T) {
 		t.Fatalf("rotation audit = %+v", ev)
 	}
 	c, err := l.svc.RevealUnlockCode(adminCtx(), l.deviceID)
-	if err != nil || c.Code != in.UnlockCode {
+	if err != nil || c.Code != in.UnlockCode || c.CodeAgentID != res.Agent.ID {
 		t.Fatalf("revealed %v %v, want the new code", c, err)
+	}
+	// Re-review H1(a): the replaced agent's computer may still be locked with
+	// the first code: it stays revealable, labelled with that agent.
+	if len(c.Previous) != 1 || c.Previous[0].Code != first || c.Previous[0].AgentID != l.agentID {
+		t.Fatalf("previous codes = %+v", c.Previous)
 	}
 	// The same (new) agent asking again gets the same code: no rotation.
 	if again := l2.instruction(""); again.UnlockCode != in.UnlockCode {
@@ -206,7 +231,7 @@ func TestReviewSealedCodes(t *testing.T) {
 	if bytes.Contains(raw, []byte(c.Code)) || !bytes.Contains(raw, []byte(`"key_id":"k1"`)) {
 		t.Fatalf("stored record: %s", raw)
 	}
-	// A sealed record moved to another lock id does not open (AAD).
+	// A sealed code copied to another lock id does not open (AAD).
 	st, _ := l.svc.loadLock(ctx, l.deviceID)
 	moved := *st
 	moved.ID = "other"
@@ -288,5 +313,134 @@ func TestReviewInputLimitsAndVersion(t *testing.T) {
 	_, _, err = old.svc.Lock(ctx, old.deviceID, core.RemoteLockRequest{Reason: "r", ConfirmName: old.host})
 	if !errors.Is(err, core.ErrConflict) || !strings.Contains(err.Error(), "2.3.0") {
 		t.Fatalf("old agent: %v", err)
+	}
+}
+
+// Re-review H1(a) (Shield2 TestShield2ApproveLinkWhileLocked): approving a
+// pending link onto a locked computer would revoke its agent: refused.
+func TestReviewApproveLinkWhileLocked(t *testing.T) {
+	l, id, _ := lockedEnv(t)
+	tok := l.token(core.CreateAgentTokenRequest{Description: "unbound"})
+	k := newAgentKey(t)
+	var res core.AgentEnrollResult
+	req := enrollReq(tok, k, core.PlatformWindows, "WIN-SERIAL-1")
+	req.AgentVersion = core.MinRemoteLockAgentVersion
+	if c := do(t, l.client(nil), http.MethodPost, l.server.URL+core.PathAgentEnroll, req, &res); c != http.StatusCreated {
+		t.Fatalf("enroll %d", c)
+	}
+	if res.DeviceID == l.deviceID {
+		t.Fatal("expected a pending link on a placeholder")
+	}
+	if _, err := l.svc.ApproveLink(adminCtx(), res.Agent.ID, l.deviceID); !errors.Is(err, core.ErrConflict) {
+		t.Fatalf("approve while locked: %v", err)
+	}
+	if in := l.instruction(id); in.Action != "lock" {
+		t.Fatalf("the locked PC's agent lost the lock: %+v", in)
+	}
+	// After the unlock is confirmed, approval works.
+	if _, err := l.svc.Unlock(adminCtx(), l.deviceID, core.RemoteUnlockRequest{Reason: "ok"}); err != nil {
+		t.Fatal(err)
+	}
+	l.instruction(id)
+	l.report(id, core.AgentLockReport{Status: core.RemoteLockUnlocked})
+	if _, err := l.svc.ApproveLink(adminCtx(), res.Agent.ID, l.deviceID); err != nil {
+		t.Fatalf("approve after unlock: %v", err)
+	}
+}
+
+// Re-review H1(b): a lock applied through a placeholder device follows the
+// agent when its link is approved (audited), instead of being dropped.
+func TestReviewApproveLinkMovesLock(t *testing.T) {
+	l := newLockEnv(t, core.PlatformWindows)
+	ctx := adminCtx()
+	// A second agent claims the serial: it reports to a placeholder.
+	tok := l.token(core.CreateAgentTokenRequest{Description: "unbound"})
+	k := newAgentKey(t)
+	var res core.AgentEnrollResult
+	req := enrollReq(tok, k, core.PlatformWindows, "WIN-SERIAL-1")
+	req.Hostname = "PC-Lab-2"
+	req.AgentVersion = core.MinRemoteLockAgentVersion
+	if c := do(t, l.client(nil), http.MethodPost, l.server.URL+core.PathAgentEnroll, req, &res); c != http.StatusCreated {
+		t.Fatalf("enroll %d", c)
+	}
+	ph := &lockEnv{env: l.env, agent: l.client(k.tlsCert(res.Certificate)), deviceID: res.DeviceID, agentID: res.Agent.ID, host: "PC-Lab-2"}
+	lock, _, err := ph.svc.Lock(ctx, ph.deviceID, core.RemoteLockRequest{Reason: "r", ConfirmName: ph.host})
+	if err != nil {
+		t.Fatal(err)
+	}
+	code := ph.instruction("").UnlockCode
+	ph.report(lock.ID, core.AgentLockReport{Status: core.RemoteLockLocked})
+	// The real device's own agent is unlocked: approve the placeholder agent onto it.
+	if _, err := l.svc.ApproveLink(ctx, res.Agent.ID, l.deviceID); err != nil {
+		t.Fatalf("approve: %v", err)
+	}
+	moved := l.state()
+	if moved.ID != lock.ID || moved.Status != core.RemoteLockLocked {
+		t.Fatalf("lock on the target = %+v", moved)
+	}
+	if len(l.audit.find("remote_lock.moved")) != 1 {
+		t.Fatal("move not audited")
+	}
+	// The agent keeps its lock (no unlock), the code still opens (AAD = lock ID).
+	if in := ph.instruction(lock.ID); in.Action != "lock" || in.ID != lock.ID {
+		t.Fatalf("instruction after the move = %+v", in)
+	}
+	if c, err := l.svc.RevealUnlockCode(ctx, l.deviceID); err != nil || c.Code != code {
+		t.Fatalf("code after the move: %+v %v", c, err)
+	}
+	if n := len(l.audit.find("remote_lock.untracked_unlock")); n != 0 {
+		t.Fatalf("untracked unlocks = %d", n)
+	}
+}
+
+// Re-review M-b: a code that cannot be decrypted no longer blocks the lock:
+// it is delivered without the code (break-glass unavailable), audited once.
+func TestReviewUnreadableCodeStillLocks(t *testing.T) {
+	l := newLockEnv(t, core.PlatformWindows)
+	ctx := adminCtx()
+	l.svc.cfg.Secrets = sealerFor(t, "k1:"+key(1))
+	lock, _, err := l.svc.Lock(ctx, l.deviceID, core.RemoteLockRequest{Reason: "r", ConfirmName: l.host})
+	if err != nil {
+		t.Fatal(err)
+	}
+	l.svc.cfg.Secrets = sealerFor(t, "k2:"+key(2)) // k1 removed
+	for i := 0; i < 2; i++ {
+		in := l.instruction("")
+		if in.Action != "lock" || in.ID != lock.ID || in.UnlockCode != "" {
+			t.Fatalf("instruction = %+v", in)
+		}
+	}
+	if n := len(l.audit.find("remote_lock.code_unreadable")); n != 1 {
+		t.Fatalf("code_unreadable audits = %d", n)
+	}
+}
+
+// LOW: the startup pass seals clear-text codes and re-seals old-key codes.
+func TestReviewSealStoredCodes(t *testing.T) {
+	l := newLockEnv(t, core.PlatformWindows)
+	ctx := adminCtx()
+	if _, _, err := l.svc.Lock(ctx, l.deviceID, core.RemoteLockRequest{Reason: "r", ConfirmName: l.host}); err != nil {
+		t.Fatal(err)
+	}
+	c, _ := l.svc.RevealUnlockCode(ctx, l.deviceID)
+	if n, err := l.svc.SealStoredCodes(context.Background()); n != 0 || err != nil {
+		t.Fatalf("without a key: %d %v", n, err)
+	}
+	l.svc.cfg.Secrets = sealerFor(t, "k1:"+key(1))
+	if n, err := l.svc.SealStoredCodes(context.Background()); n != 1 || err != nil {
+		t.Fatalf("seal pass: %d %v", n, err)
+	}
+	if raw := l.store.settings[remoteLockSettingPrefix+l.deviceID]; bytes.Contains(raw, []byte(c.Code)) {
+		t.Fatal("clear-text code left")
+	}
+	if n, _ := l.svc.SealStoredCodes(context.Background()); n != 0 {
+		t.Fatalf("second pass rewrote %d", n)
+	}
+	l.svc.cfg.Secrets = sealerFor(t, "k2:"+key(2)+",k1:"+key(1))
+	if n, _ := l.svc.SealStoredCodes(context.Background()); n != 1 {
+		t.Fatalf("re-seal pass: %d", n)
+	}
+	if raw := l.store.settings[remoteLockSettingPrefix+l.deviceID]; !bytes.Contains(raw, []byte(`"key_id":"k2"`)) {
+		t.Fatalf("not re-sealed: %s", raw)
 	}
 }

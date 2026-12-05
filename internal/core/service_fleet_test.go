@@ -414,3 +414,92 @@ func TestLinkAgent(t *testing.T) {
 	// Idempotent.
 	must[*Agent](t)(linker.LinkAgent(ctx, "agent-spoofy", mdm.ID))
 }
+
+func putLock(t *testing.T, fs *fleetFake, deviceID string, l map[string]any) {
+	t.Helper()
+	l["device_id"] = deviceID
+	raw, _ := json.Marshal(l)
+	noErr(t, fs.PutSetting(ctx, RemoteLockSettingPrefix+deviceID, raw, time.Now()))
+}
+
+func getLock(t *testing.T, fs *fleetFake, deviceID string) map[string]any {
+	t.Helper()
+	raw, err := fs.GetSetting(ctx, RemoteLockSettingPrefix+deviceID)
+	if err != nil {
+		return nil
+	}
+	var m map[string]any
+	_ = json.Unmarshal(raw, &m)
+	return m
+}
+
+// Shield re-review H1(b): a lock follows its agent when the agent moves to
+// another device record (admin link); a target with its own lock refuses.
+func TestLinkAgentMovesRemoteLock(t *testing.T) {
+	e, fs := newFleetEnv(t)
+	_, secret := e.token(PlatformWindows, 0)
+	mdm := e.enrollWin("WIN-LINK", secret)
+	fs.addUnmanaged(t, "pc", PlatformWindows, "WINSER1", false)
+	putLock(t, fs, "pc", map[string]any{"id": "l1", "action": "lock", "status": "locked", "sealed_code": map[string]any{"key_id": "k1"}})
+	linker := e.svc.Devices.(AgentLinker)
+
+	// Target locked on its own: refused, nothing moves.
+	putLock(t, fs, mdm.ID, map[string]any{"id": "l0", "action": "lock", "status": "locked"})
+	_, err := linker.LinkAgent(ctx, "agent-pc", mdm.ID)
+	wantErr(t, err, ErrConflict)
+	if a, _ := fs.GetAgent(ctx, "agent-pc"); a.DeviceID != "pc" {
+		t.Fatal("agent moved despite the conflict")
+	}
+	putLock(t, fs, mdm.ID, map[string]any{"id": "l0", "action": "unlock", "status": "unlocked"})
+
+	must[*Agent](t)(linker.LinkAgent(ctx, "agent-pc", mdm.ID))
+	got := getLock(t, fs, mdm.ID)
+	if got["id"] != "l1" || got["device_id"] != mdm.ID || got["sealed_code"] == nil {
+		t.Fatalf("lock on the new record = %v", got)
+	}
+	if old := getLock(t, fs, "pc"); old != nil {
+		t.Fatalf("old record not cleared: %v", old)
+	}
+	if !hasAudit(e, "remote_lock.moved", mdm.ID) {
+		t.Fatalf("move not audited: %v", e.store.auditActions())
+	}
+	// The emptied agent-only device was deleted (its lock moved away first).
+	if _, err := e.svc.Devices.Get(ctx, "pc"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("agent-only device kept: %v", err)
+	}
+	// The new record is now protected like any locked device.
+	wantErr(t, e.svc.Devices.Delete(ctx, mdm.ID), ErrConflict)
+}
+
+// Shield re-review H1(b): the agent-only -> MDM merge (not blocked) takes the lock along.
+func TestMergeMovesRemoteLock(t *testing.T) {
+	e, fs := newFleetEnv(t)
+	_, secret := e.token(PlatformWindows, 0)
+	d := e.enrollWin("WIN-DEV-M", secret)
+	fs.addUnmanaged(t, "winagent", PlatformWindows, "PF-777", true)
+	putLock(t, fs, "winagent", map[string]any{"id": "l9", "action": "lock", "status": "locked"})
+	e.win.parse = func(c *Command) (*InventorySnapshot, error) { return &InventorySnapshot{SerialNumber: "PF-777"}, nil }
+	cmds := must[[]Command](t)(e.svc.Commands.PendingForDevice(ctx, d.ID, 10))
+	noErr(t, e.svc.Commands.ReportResult(ctx, CommandResult{CommandID: cmds[0].ID, DeviceID: d.ID, Status: CommandAcknowledged}))
+	if _, err := e.svc.Devices.Get(ctx, "winagent"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("not merged: %v", err)
+	}
+	if got := getLock(t, fs, d.ID); got["id"] != "l9" || got["device_id"] != d.ID {
+		t.Fatalf("lock not moved: %v", got)
+	}
+	if !hasAudit(e, "remote_lock.moved", d.ID) {
+		t.Fatalf("move not audited: %v", e.store.auditActions())
+	}
+}
+
+// A forgotten lock's tombstone survives the device delete (it keeps the
+// sealed code of a PC that may still be locked).
+func TestDeleteKeepsForgottenTombstone(t *testing.T) {
+	e, fs := newFleetEnv(t)
+	fs.addUnmanaged(t, "gone", PlatformWindows, "WIN9", false)
+	putLock(t, fs, "gone", map[string]any{"id": "l1", "action": "unlock", "status": "sent", "forgotten": true, "sealed_code": map[string]any{"key_id": "k1"}})
+	noErr(t, e.svc.Devices.Delete(ctx, "gone"))
+	if got := getLock(t, fs, "gone"); got == nil || got["forgotten"] != true {
+		t.Fatalf("tombstone = %v", got)
+	}
+}
