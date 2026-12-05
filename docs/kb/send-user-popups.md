@@ -68,7 +68,7 @@ Click **Windows** above the preview to see the Windows version. On Windows the p
 
 ![Windows preview](images/send-user-popups/07-windows-preview.png)
 
-On Macs, styles and positions need the Mac popup app named in the console (Regina Pro). Without it, the Mac shows a standard macOS alert with your icon.
+On Macs, styles and positions need the **Ordinode Notifier** app (formerly called Regina Pro; Macs that still have the old app keep working). Without it, the Mac shows a standard macOS alert with your icon.
 
 ### 5. Write the message (Markdown works)
 

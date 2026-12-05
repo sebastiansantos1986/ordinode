@@ -29,12 +29,18 @@ clicked. The primary button can open a link (https, Jamf Self Service,
 Company Portal) or ask macOS for a normal restart, as the Apple menu does,
 so apps can still ask to save. Nothing happens unless the user clicks it.
 
-When **Regina Pro** is installed (`/Applications/Utilities/Regina Pro.app`,
-deployed with its own package), popups use it: centered alerts or corner
-toasts (top/bottom, left/right) with the popup's icon and the organization
-name. Without it the agent shows a native macOS alert with the icon. Either
-way the answer is an exit code: 10 primary, 11 later, 12 no answer, anything
-else an error (left unanswered in the console).
+When **Ordinode Notifier** is installed
+(`/Applications/Utilities/Ordinode Notifier.app`, deployed with its own
+package), popups use it: centered alerts or corner toasts (top/bottom,
+left/right) with the popup's icon and the organization name. The app used to
+be called **Regina Pro**: when `Ordinode Notifier.app` is not there, the agent
+uses `/Applications/Utilities/Regina Pro.app` (same command-line flags and
+exit codes), so Macs that still have the old app keep working. The agent log
+says which app showed each popup. Without either app the agent shows a native
+macOS alert with the icon. Either way the answer is an exit code: 10 primary,
+11 later, 12 no answer, anything else an error (left unanswered in the
+console). `ORDINODE_NOTIFIER` (or the older `ORDINODE_REGINA`) points the
+agent at another executable, for tests.
 
 Icons come from **Computers › User popups › Icons & branding** (uploaded PNG
 or JPEG, or a built-in SF Symbol). The agent downloads an uploaded icon once

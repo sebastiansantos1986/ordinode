@@ -455,8 +455,8 @@
           h('div', { class: 'pv-body' }, markdown(bodyText)),
           h('div', { class: 'pv-actions' }, toast ? h('span', { class: 'pv-timer', text: (b.repeat_hours ? '59:59' : '') }) : null, h('span', { class: 'grow' }),
             h('span', { class: 'pv-btn', text: later }), h('span', { class: 'pv-btn primary', text: primary })));
-        pvNote.textContent = toast ? 'On Macs with Regina Pro: a toast on the screen the person is using. Without Regina Pro, a standard macOS alert.' :
-          'On Macs with Regina Pro: an alert window on the screen the person is using. Without Regina Pro, a standard macOS alert.';
+        pvNote.textContent = toast ? 'On Macs with Ordinode Notifier: a toast on the screen the person is using. Without Ordinode Notifier, a standard macOS alert.' :
+          'On Macs with Ordinode Notifier: an alert window on the screen the person is using. Without Ordinode Notifier, a standard macOS alert.';
       } else {
         popup = h('div', { class: 'pv-popup win' },
           h('div', { class: 'pv-wtitle' }, h('span', { text: appearance.app_name || 'Ordinode' }), h('span', { class: 'grow' }), h('span', { 'aria-hidden': 'true', text: '✕' })),
@@ -574,7 +574,7 @@
       field('Message', body, 'Markdown: **bold**, *italic*, [link](https://…), - bullets, # heading. Placeholders: {user}, {computer}, {days}, {updates}, {app}, {failed}'),
       h('div', { class: 'form-row' }, field('Button', action), field('Button label', btnLabel), field('Show again', repeat, 'While the computer keeps failing the check')),
       urlField,
-      h('div', { class: 'form-row' }, field('Icon', icon, 'Upload your own (e.g. the Falcon logo) under Icons & branding below'), field('Style', style, 'Shown by Regina Pro on Macs (a plain alert where it is not installed)'), positionField),
+      h('div', { class: 'form-row' }, field('Icon', icon, 'Upload your own (e.g. the Falcon logo) under Icons & branding below'), field('Style', style, 'Shown by Ordinode Notifier on Macs (a plain alert where it is not installed)'), positionField),
       h('label', { class: 'check', for: 'pr-enabled' }, enabled, 'On: check computers every 5 minutes and show it automatically'),
       errEl,
       h('div', { class: 'form-actions' }, save, sendNow, button('Cancel', function () { clear(slot); })));
