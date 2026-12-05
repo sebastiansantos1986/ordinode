@@ -404,6 +404,7 @@
       var foot = h('div', { class: 'table-foot' });
       var shown = 0;
       var listSeq = 0;
+      var listGen = 0; // bumped for every new first page
 
       function setFilter(changes) {
         Object.keys(changes).forEach(function (k) { filt[k === 'app_platform' ? 'appPlatform' : k] = changes[k]; });
@@ -419,6 +420,9 @@
       // to superseded requests are dropped.
       function loadDevices(offset) {
         var seq = ++listSeq;
+        // A new first page (filter or search changed): the old "Show more"
+        // belongs to the previous list, so remove it until the new list is in.
+        if (!offset) { listGen++; clear(foot); foot.append(h('span', { class: 'muted', text: 'Loading…' })); }
         return get('/posture/devices', deviceParams(offset)).then(function (pg) {
           if (seq === listSeq && ctx.alive()) drawDevices(pg, offset > 0);
         }, function (e) {
@@ -430,6 +434,7 @@
         var list = pg.items || [];
         if (pg.issue_title) issueTitles[filt.issue] = pg.issue_title;
         if (!more) { clear(listBody); shown = 0; }
+        var firstNew = null;
         clear(chipSlot);
         if (filt.issue || filt.app) {
           chipSlot.append(button((filt.issue ? (issueTitles[filt.issue] || filt.issue) : 'Outdated ' + filt.app) + ' ✕', function () { setFilter({ issue: '', app: '', app_platform: '' }); }, 'btn-small chip', { 'aria-label': 'Clear filter' }));
@@ -437,8 +442,10 @@
         shown += list.length;
         list.forEach(function (d) {
           var top = (d.issues || [])[0];
+          var link = h('a', { class: 'name', href: fleetDeviceHref(d, 'posture'), text: d.hostname || d.serial_number || d.id });
+          if (!firstNew) firstNew = link;
           listBody.append(h('tr', null,
-            h('td', { class: 'cell-trunc' }, h('a', { class: 'name', href: fleetDeviceHref(d, 'posture'), text: d.hostname || d.serial_number || d.id }),
+            h('td', { class: 'cell-trunc' }, link,
               O.trunc([(d.user || {}).name || (d.user || {}).email, d.serial_number].filter(Boolean).join(' · '))),
             h('td', null, osLabel(d.os, d.platform), h('div', { class: 'cell-sub', text: (OS_STATUS[d.os_status] || OS_STATUS.unknown)[0] })),
             h('td', { text: O.sourceList(d.sources).map(function (k) { return O.SOURCE_SHORT[k]; }).join(' · ') || '—' }),
@@ -448,15 +455,20 @@
             h('td', { class: 'wrap' }, top ? [top.title, h('span', { class: 'muted small', text: ' · ' + (SEVERITY[top.severity] || top.severity || '').toLowerCase() }), (d.issues.length > 1 ? h('span', { class: 'muted small', text: ' +' + (d.issues.length - 1) + ' more' }) : null)] : h('span', { class: 'muted', text: 'No issues' }))));
         });
         if (!pg.count) {
-          listBody.append(h('tr', null, h('td', { class: 'empty', colspan: 7, text: pg.error ? pg.error : pg.total ? 'No devices match these filters.' : 'No devices yet. Enroll computers, install the Ordinode Agent or connect a source under Settings › Integrations & sources.' })));
+          listBody.append(h('tr', null, pg.error
+            ? h('td', { class: 'empty', colspan: 7 }, 'These filters are not valid (the link may be old). ',
+                button('Clear filters', function () { platSel.value = ''; riskSel.value = ''; srcSel.value = ''; search.value = ''; filt.q = ''; setFilter({ q: '', platform: '', risk: '', source: '', issue: '', app: '', app_platform: '' }); }, 'btn-link'))
+            : h('td', { class: 'empty', colspan: 7, text: pg.total ? 'No devices match these filters.' : 'No devices yet. Enroll computers, install the Ordinode Agent or connect a source under Settings › Integrations & sources.' })));
         }
+        if (more && firstNew) firstNew.focus();
         clear(countEl);
         countEl.append(h('b', { text: nf(pg.count) }), pg.count === pg.total ? ' devices' : ' of ' + nf(pg.total) + ' devices');
         clear(foot);
         foot.append(h('span', { class: 'muted', text: 'Showing ' + nf(Math.min(shown, pg.count)) + ' of ' + nf(pg.count) }));
         if (pg.next_offset != null) {
           var moreBtn = button('Show more', null, 'btn-small');
-          moreBtn.addEventListener('click', O.busy(moreBtn, function () { return loadDevices(pg.next_offset); }));
+          var gen = listGen;
+          moreBtn.addEventListener('click', O.busy(moreBtn, function () { return gen === listGen ? loadDevices(pg.next_offset) : null; }));
           foot.append(moreBtn);
         }
       }
