@@ -11,7 +11,9 @@ with `defer`:
 | `criteria.js` | The criteria builder (`window.OrdinodeCriteria`, frozen; `window.Ordinode` is frozen too, so it cannot be added there): Jamf-style rows that write the query, read saved queries back, a live count, the app picker, plain-words descriptions. See "Criteria builder" below. |
 | `fleet.js` | Security posture: Posture, Explore, Dashboards, Vulnerabilities, Device rules, the posture-only device page, Settings › Integrations & sources, and the record's **Posture** tab. Exposes `window.OrdinodeFleet` (charts and formatters) to `patching.js`. |
 | `patching.js` | Findings (+ detail), Patch catalog, Remediation drafts, Update plans (list/new/edit/detail), End-user notifications, Reports › Evidence reports, and the record's **Patching** tab. |
-| `help.js` | **Help** (`#/help`, `#/help/<article>`): the knowledge base in `docs/kb`, served read-only by `web.Handler` under `/ui/kb/` (`<article>.md`, `images/<article>/<name>.png`; nothing else, no listings). Articles are rendered as DOM nodes (headings, lists, tables, code blocks, screenshots); inline formatting reuses the popup Markdown renderer, exposed by `popups.js` as `window.OrdinodeMarkdown`. Help is the 16th sidebar entry, after Settings. |
+| `kbsynonyms.js` | Knowledge Base search synonyms (`window.OrdinodeKBSynonyms`, frozen groups of words and phrases, Jamf and Intune names included). |
+| `kbsearch.js` | Knowledge Base search, pure functions (`window.OrdinodeKBSearch`): splits articles into sections at their headings, `anchor()` (GitHub-style heading ids, shared with `help.js`), `buildIndex`, `search` (title > heading > text; prefix, one typo for 5+ letters, two for 9+, synonyms), `suggest`. Tested under node by `web/kbsearch_test.go`. |
+| `help.js` | **Knowledge Base** (`#/help`, `#/help/<article>`, alias `#/kb`; it was "Help"): the knowledge base in `docs/kb`, served read-only by `web.Handler` under `/ui/kb/` (`<article>.md`, `images/<article>/<name>.png`; nothing else, no listings). Articles are rendered as DOM nodes (headings with anchors, lists, tables, code blocks, screenshots); `?s=<anchor>` scrolls to and focuses a section; inline formatting reuses the popup Markdown renderer, exposed by `popups.js` as `window.OrdinodeMarkdown`. A search box at the top searches every article (index built in the browser on first open). It also exposes `window.OrdinodeKB.contextLink(path)`: the "?" next to a page title (`O.pageHead`), one map (`CONTEXT`) from page to article section. The Knowledge Base is the 16th sidebar entry, after Settings. |
 | `agents.js` | Computers › Agents (enrollment tokens, install commands, link review, agent list), Settings › Agent settings (policy, notification appearance, MDM deployment), and the record's **Agent** tab. |
 
 Boot now waits for `DOMContentLoaded` (it used to run as soon as `app.js` ran) so the
@@ -248,6 +250,11 @@ New calls in **app.js**:
 * `GET /agent-policy`, `PUT /agent-policy` body `AgentPolicy`
 * `GET /notification-settings`, `PUT /notification-settings` body `NotificationSettings`
 * `GET /agent-deployment`, `PUT /agent-deployment` body `AgentDeploymentSettings`
+
+**help.js** (Knowledge Base):
+
+* `POST /kb/unmatched-searches` body `{"query":"…"}` (a search that found no article; any signed-in user, viewers too; trimmed to 120 characters, control characters removed; 204)
+* `GET /kb/unmatched-searches` (admins only: `{items: [{query, count, last_at}]}`, newest first, the last 200 distinct queries; shown as "Searches with no article")
 
 **popups.js** (Computers › Groups, Computers › User popups):
 

@@ -2,9 +2,9 @@
 
 Short, task-based guides for IT admins who use the Ordinode console. Every article has screenshots from a test console with made-up data (the fictional company Acme Corp).
 
-You can read these articles here or in the console: click **Help** at the bottom of the sidebar.
+You can read these articles here or in the console: click **Knowledge Base** at the bottom of the sidebar. The search box at the top finds any article, step or screenshot, and the **?** next to a page title opens the article about that page.
 
-![Help in the Ordinode console](images/help/01-help-in-the-console.png)
+![The Knowledge Base in the Ordinode console](images/help/01-help-in-the-console.png)
 
 ## Getting started
 

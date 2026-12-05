@@ -50,6 +50,10 @@ type Config struct {
 	// AgentInstall, if set, describes how to install the Ordinode Agent
 	// from this server (GET agents/install-info).
 	AgentInstall func() AgentInstallInfo
+
+	// Settings, if set, stores the knowledge-base searches that found no
+	// article (kb/unmatched-searches, handlers_kb.go); 501 without it.
+	Settings SettingStore
 }
 
 // AgentInstallInfo is what the console needs to build agent install
@@ -243,7 +247,7 @@ func (a *API) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if p.kind == kindAPIToken && p.readOnly && !safeMethod(r.Method) {
+	if p.kind == kindAPIToken && p.readOnly && !safeMethod(r.Method) && path != pathKBUnmatched {
 		a.writeError(w, r, http.StatusForbidden, "forbidden", "this API token is read-only")
 		return
 	}
@@ -349,7 +353,8 @@ func (a *API) routes() {
 
 	a.handle(p+"audit", route{get: a.listAudit})
 
-	a.fleetRoutes() // handlers_fleet.go
+	a.fleetRoutes()      // handlers_fleet.go
+	a.registerKBRoutes() // handlers_kb.go
 
 	// Everything else below the prefix.
 	a.mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {

@@ -801,9 +801,13 @@
     return h('nav', { class: 'crumbs', 'aria-label': 'Breadcrumb' }, kids);
   }
 
+  // pageHead is a page's title row. Pages with a Knowledge Base article get
+  // a small "?" next to the title (help.js, window.OrdinodeKB.contextLink).
   function pageHead(title, subtitle, actions) {
+    var title1 = h('h1', { text: title });
+    var kb = window.OrdinodeKB ? window.OrdinodeKB.contextLink(currentPath().path) : null;
     return h('div', { class: 'page-head' },
-      h('div', null, h('h1', { text: title }), subtitle ? h('p', { class: 'subtitle', text: subtitle }) : null),
+      h('div', null, kb ? h('div', { class: 'title-line' }, title1, kb) : title1, subtitle ? h('p', { class: 'subtitle', text: subtitle }) : null),
       actions && actions.length ? h('div', { class: 'actions' }, actions) : null);
   }
 

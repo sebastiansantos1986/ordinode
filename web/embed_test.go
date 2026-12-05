@@ -104,7 +104,7 @@ func TestHandler(t *testing.T) {
 
 // scripts are the console's JavaScript files, in load order (plain script
 // tags, no build step).
-var scripts = []string{"app.js", "criteria.js", "fleet.js", "patching.js", "agents.js", "popups.js", "help.js"}
+var scripts = []string{"app.js", "criteria.js", "fleet.js", "patching.js", "agents.js", "popups.js", "kbsynonyms.js", "kbsearch.js", "help.js"}
 
 // Every script is loaded by index.html, deferred, after app.js (the feature
 // scripts register on window.Ordinode, which app.js defines).
@@ -148,12 +148,22 @@ func TestSidebarRoutes(t *testing.T) {
 		}
 		visible++
 	}
-	// At most 15 feature entries, plus Help at the bottom (the 16th).
+	// At most 15 feature entries, plus the Knowledge Base at the bottom (the 16th).
 	if visible > 16 {
-		t.Errorf("sidebar has %d always-visible entries; keep it short (15 + Help)", visible)
+		t.Errorf("sidebar has %d always-visible entries; keep it short (15 + Knowledge Base)", visible)
 	}
 	if i, j := strings.Index(string(index), `href="#/help"`), strings.Index(string(index), `href="#/settings/sources" data-section`); i < j {
-		t.Error("Help must be the last sidebar entry, after Settings")
+		t.Error("the Knowledge Base must be the last sidebar entry, after Settings")
+	}
+	// The entry is called "Knowledge Base" (it was "Help"); #/kb is an alias.
+	kb := regexp.MustCompile(`(?s)<a class="nav-top" href="#/help" data-section="help">.*?</a>`).Find(index)
+	if !strings.Contains(string(kb), "Knowledge Base") || strings.Contains(string(kb), "Help\n") {
+		t.Errorf("the #/help sidebar entry is not labelled Knowledge Base: %s", kb)
+	}
+	for _, re := range []string{`/^\/kb$/`, `/^\/kb\/([^/]+)$/`} {
+		if !strings.Contains(js.String(), re) {
+			t.Errorf("no script registers the #/kb alias %s", re)
+		}
 	}
 	for _, href := range tabs {
 		if !strings.Contains(js.String(), `'`+href+`'`) {
