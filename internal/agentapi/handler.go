@@ -47,6 +47,26 @@ type templateVerifier interface {
 	VerifyTemplate(ctx context.Context, cert *x509.Certificate, tmpl core.CertTemplate) error
 }
 
+// relaxedVerifier is implemented by pki.LocalCA (optional: without it every
+// route is strict and 401s carry no reason).
+type relaxedVerifier interface {
+	VerifyTemplateAllowExpired(ctx context.Context, cert *x509.Certificate, tmpl core.CertTemplate) error
+	VerifyIssued(ctx context.Context, cert *x509.Certificate, tmpl core.CertTemplate) error
+}
+
+// agentStatusLookup is implemented by *Service: why a genuine agent
+// certificate is refused.
+type agentStatusLookup interface {
+	AgentStatusByCertFingerprint(ctx context.Context, fingerprint string) (status core.AgentStatus, found bool, err error)
+}
+
+// 401 reason codes of the remote lock routes (the agent releases a lock
+// itself only after a long run of these, docs/remote-lock-windows.md).
+const (
+	ReasonAgentRevoked = "agent_revoked"
+	ReasonAgentUnknown = "agent_unknown"
+)
+
 // Enroll rate limits (doc.go: 10/min per client IP and per token).
 const (
 	EnrollPerIPPerMinute    = 10
@@ -69,6 +89,7 @@ const (
 type Handler struct {
 	cfg      HandlerConfig
 	verifier templateVerifier
+	relaxed  relaxedVerifier // nil: strict everywhere
 	ipLimit  *limiter
 	tokLimit *limiter
 	// callLimit / invLimit: per agent ID.
@@ -95,7 +116,8 @@ func NewHandler(cfg HandlerConfig) (*Handler, error) {
 	if cfg.Log == nil {
 		cfg.Log = slog.Default()
 	}
-	return &Handler{cfg: cfg, verifier: tv, ipLimit: newLimiter(EnrollPerIPPerMinute, time.Minute),
+	rv, _ := cfg.CA.(relaxedVerifier)
+	return &Handler{cfg: cfg, verifier: tv, relaxed: rv, ipLimit: newLimiter(EnrollPerIPPerMinute, time.Minute),
 		tokLimit: newLimiter(EnrollPerTokenPerMinute, time.Minute), callLimit: newLimiter(AgentCallsPerMinute, time.Minute),
 		invLimit: newBucket(InventoryBurst, time.Minute/InventoryPerMinute), now: time.Now}, nil
 }
@@ -128,7 +150,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if !allowMethod(w, r, route.method) {
 		return
 	}
-	agent, ok := h.authenticate(w, r)
+	agent, ok := h.authenticate(w, r, route)
 	if !ok {
 		return
 	}
@@ -146,19 +168,27 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 type route struct {
 	method string
 	serve  func(h *Handler, w http.ResponseWriter, r *http.Request, a *core.Agent, id string)
+	// allowExpired: an expired (otherwise valid) agent certificate is
+	// accepted. Only the remote lock check / report and renew: a locked PC
+	// that was offline longer than its certificate lifetime must still get
+	// its lock and renew; every other route stays strict.
+	allowExpired bool
+	// reasons: a 401 for a genuine agent certificate says why
+	// (ReasonAgentRevoked / ReasonAgentUnknown).
+	reasons bool
 }
 
 var (
-	routeRenew         = route{http.MethodPost, (*Handler).renew}
-	routeHeartbeat     = route{http.MethodPost, (*Handler).heartbeat}
-	routeInventory     = route{http.MethodPost, (*Handler).inventory}
-	routePolicy        = route{http.MethodGet, (*Handler).policy}
-	routeCompliance    = route{http.MethodGet, (*Handler).complianceScript}
-	routeNotifications = route{http.MethodGet, (*Handler).notifications}
-	routeAck           = route{http.MethodPost, (*Handler).ack}
-	routeAction        = route{http.MethodPost, (*Handler).action}
-	routeLock          = route{http.MethodGet, (*Handler).lockInstruction}
-	routeLockResult    = route{http.MethodPost, (*Handler).lockResult}
+	routeRenew         = route{http.MethodPost, (*Handler).renew, true, false}
+	routeHeartbeat     = route{method: http.MethodPost, serve: (*Handler).heartbeat}
+	routeInventory     = route{method: http.MethodPost, serve: (*Handler).inventory}
+	routePolicy        = route{method: http.MethodGet, serve: (*Handler).policy}
+	routeCompliance    = route{method: http.MethodGet, serve: (*Handler).complianceScript}
+	routeNotifications = route{method: http.MethodGet, serve: (*Handler).notifications}
+	routeAck           = route{method: http.MethodPost, serve: (*Handler).ack}
+	routeAction        = route{method: http.MethodPost, serve: (*Handler).action}
+	routeLock          = route{method: http.MethodGet, serve: (*Handler).lockInstruction, allowExpired: true, reasons: true}
+	routeLockResult    = route{method: http.MethodPost, serve: (*Handler).lockResult, allowExpired: true, reasons: true}
 )
 
 // matchRoute maps an authenticated path to its route (and notification ID).
@@ -213,22 +243,32 @@ func allowMethod(w http.ResponseWriter, r *http.Request, method string) bool {
 }
 
 // authenticate resolves the agent from its client certificate. Any failure
-// is a bare 401 (no detail).
-func (h *Handler) authenticate(w http.ResponseWriter, r *http.Request) (*core.Agent, bool) {
+// is a bare 401 (no detail), except on rt.reasons routes for a certificate
+// that this CA really issued to an agent: then the code says whether that
+// agent is revoked or unknown (no secret: the caller holds that agent's key).
+func (h *Handler) authenticate(w http.ResponseWriter, r *http.Request, rt route) (*core.Agent, bool) {
+	var cert *x509.Certificate
 	deny := func(reason string, err error) (*core.Agent, bool) {
 		h.cfg.Log.Debug("agentapi: unauthorized", "reason", reason, "err", err, "path", r.URL.Path)
-		writeError(w, http.StatusUnauthorized, "unauthorized", "unauthorized")
+		writeError(w, http.StatusUnauthorized, h.denyCode(r.Context(), rt, cert), "unauthorized")
 		return nil, false
 	}
 	cert, err := h.cfg.ClientCerts.ClientCert(r)
 	if err != nil || cert == nil {
+		cert = nil
 		return deny("no certificate", err)
 	}
-	if err := h.cfg.CA.Verify(r.Context(), cert); err != nil {
-		return deny("verify", err)
-	}
-	if err := h.verifier.VerifyTemplate(r.Context(), cert, core.CertTemplateAgentIdentity); err != nil {
-		return deny("template", err)
+	if rt.allowExpired && h.relaxed != nil {
+		if err := h.relaxed.VerifyTemplateAllowExpired(r.Context(), cert, core.CertTemplateAgentIdentity); err != nil {
+			return deny("verify (expired allowed)", err)
+		}
+	} else {
+		if err := h.cfg.CA.Verify(r.Context(), cert); err != nil {
+			return deny("verify", err)
+		}
+		if err := h.verifier.VerifyTemplate(r.Context(), cert, core.CertTemplateAgentIdentity); err != nil {
+			return deny("template", err)
+		}
 	}
 	a, err := h.cfg.Agents.Identify(r.Context(), core.CertFingerprint(cert.Raw))
 	if err != nil {
@@ -442,6 +482,29 @@ func (h *Handler) lockResult(w http.ResponseWriter, r *http.Request, a *core.Age
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// denyCode is the 401 code: "unauthorized", or on rt.reasons routes a
+// reason for a genuine agent certificate (issued by this CA with the agent
+// template) whose agent is revoked or no longer exists.
+func (h *Handler) denyCode(ctx context.Context, rt route, cert *x509.Certificate) string {
+	if !rt.reasons || cert == nil || h.relaxed == nil {
+		return "unauthorized"
+	}
+	lookup, ok := h.cfg.Agents.(agentStatusLookup)
+	if !ok || h.relaxed.VerifyIssued(ctx, cert, core.CertTemplateAgentIdentity) != nil {
+		return "unauthorized"
+	}
+	status, found, err := lookup.AgentStatusByCertFingerprint(ctx, core.CertFingerprint(cert.Raw))
+	switch {
+	case err != nil:
+		return "unauthorized"
+	case !found:
+		return ReasonAgentUnknown
+	case status == core.AgentStatusRevoked:
+		return ReasonAgentRevoked
+	}
+	return "unauthorized"
 }
 
 // fail maps service errors (docs/merge-patchops.md §5.2). Messages of 401

@@ -347,6 +347,39 @@ func (ca *LocalCA) IssueTLSServer(ctx context.Context, hosts []string) (tls.Cert
 
 // Verify implements CA.
 func (ca *LocalCA) Verify(ctx context.Context, cert *x509.Certificate) error {
+	return ca.verify(ctx, cert, verifyOptions{})
+}
+
+// verifyOptions relaxes Verify for the few callers that need it.
+type verifyOptions struct {
+	allowExpired     bool // NotAfter not checked (NotBefore still is)
+	ignoreRevocation bool // a revoked serial passes
+}
+
+// VerifyTemplateAllowExpired is VerifyTemplate without the NotAfter check:
+// our signature, not a CA, clientAuth, serial recorded with this
+// fingerprint, not revoked and the template all still apply. For the agent
+// routes a locked PC must reach after being offline longer than its
+// certificate lifetime (remote lock check and report, renew).
+func (ca *LocalCA) VerifyTemplateAllowExpired(ctx context.Context, cert *x509.Certificate, tmpl core.CertTemplate) error {
+	if err := ca.verify(ctx, cert, verifyOptions{allowExpired: true}); err != nil {
+		return err
+	}
+	return ca.checkTemplate(ctx, cert, tmpl)
+}
+
+// VerifyIssued checks only that cert is a client certificate issued by this
+// CA and recorded with this fingerprint and template (validity period and
+// revocation ignored). It lets the agent API tell a genuine but refused
+// agent certificate (revoked or unknown agent) from anything else.
+func (ca *LocalCA) VerifyIssued(ctx context.Context, cert *x509.Certificate, tmpl core.CertTemplate) error {
+	if err := ca.verify(ctx, cert, verifyOptions{allowExpired: true, ignoreRevocation: true}); err != nil {
+		return err
+	}
+	return ca.checkTemplate(ctx, cert, tmpl)
+}
+
+func (ca *LocalCA) verify(ctx context.Context, cert *x509.Certificate, o verifyOptions) error {
 	if cert == nil {
 		return unauthorized("no client certificate")
 	}
@@ -363,7 +396,7 @@ func (ca *LocalCA) Verify(ctx context.Context, cert *x509.Certificate) error {
 	if now.Before(cert.NotBefore) {
 		return unauthorized("certificate not valid before %s", cert.NotBefore.UTC().Format(time.RFC3339))
 	}
-	if now.After(cert.NotAfter) {
+	if !o.allowExpired && now.After(cert.NotAfter) {
 		return unauthorized("certificate expired at %s", cert.NotAfter.UTC().Format(time.RFC3339))
 	}
 	clientAuth := false
@@ -388,7 +421,7 @@ func (ca *LocalCA) Verify(ctx context.Context, cert *x509.Certificate) error {
 	if row.Fingerprint != "" && row.Fingerprint != core.CertFingerprint(cert.Raw) {
 		return unauthorized("certificate serial %s fingerprint mismatch", serial)
 	}
-	if row.RevokedAt != nil {
+	if row.RevokedAt != nil && !o.ignoreRevocation {
 		return unauthorized("certificate serial %s revoked at %s", serial, row.RevokedAt.UTC().Format(time.RFC3339))
 	}
 	return nil
@@ -424,6 +457,10 @@ func (ca *LocalCA) VerifyTemplate(ctx context.Context, cert *x509.Certificate, t
 	if err := ca.Verify(ctx, cert); err != nil {
 		return err
 	}
+	return ca.checkTemplate(ctx, cert, tmpl)
+}
+
+func (ca *LocalCA) checkTemplate(ctx context.Context, cert *x509.Certificate, tmpl core.CertTemplate) error {
 	row, err := ca.store.GetCertificateBySerial(ctx, core.SerialString(cert.SerialNumber))
 	if err != nil {
 		return unauthorized("certificate serial not recorded (%v)", err)

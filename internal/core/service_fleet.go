@@ -171,6 +171,15 @@ func (b *base) mergeUnmanaged(ctx context.Context, dev *Device) {
 			a.UpdatedAt = b.now()
 			if err := fs.UpdateAgent(ctx, &a); err != nil {
 				b.log.Warn("merge of agent-only device: agent not moved", "agent_id", a.ID, "err", err)
+				if movedLock != nil && moved == 0 {
+					// No agent moved: the lock goes back with them (like LinkAgent).
+					if _, merr := MoveRemoteLock(ctx, settings, dev.ID, u.ID, b.now()); merr != nil {
+						b.log.Error("merge of agent-only device: remote lock not moved back", "lock_id", movedLock.ID, "err", merr)
+					} else {
+						b.audit(ctx, "remote_lock.moved", "device", u.ID, map[string]string{
+							"lock_id": movedLock.ID, "from_device_id": dev.ID, "reason": "merge failed, moved back"})
+					}
+				}
 				return
 			}
 			moved++

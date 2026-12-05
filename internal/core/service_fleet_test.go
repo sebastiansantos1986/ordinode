@@ -23,6 +23,7 @@ type fleetFake struct {
 	agents      map[string]*Agent
 	agentTokens map[string]*AgentEnrollmentToken
 	settings    map[string][]byte
+	failUpdate  error // UpdateAgent fails with it when set
 }
 
 func (f *fleetFake) GetSetting(_ context.Context, key string) ([]byte, error) {
@@ -115,6 +116,9 @@ func (f *fleetFake) GetAgentToken(_ context.Context, id string) (*AgentEnrollmen
 func (f *fleetFake) UpdateAgent(_ context.Context, a *Agent) error {
 	f.fmu.Lock()
 	defer f.fmu.Unlock()
+	if f.failUpdate != nil {
+		return f.failUpdate
+	}
 	if _, ok := f.agents[a.ID]; !ok {
 		return nf("agent")
 	}
@@ -501,5 +505,27 @@ func TestDeleteKeepsForgottenTombstone(t *testing.T) {
 	noErr(t, e.svc.Devices.Delete(ctx, "gone"))
 	if got := getLock(t, fs, "gone"); got == nil || got["forgotten"] != true {
 		t.Fatalf("tombstone = %v", got)
+	}
+}
+
+// Shield third pass (LOW): a merge that cannot move the agent puts the lock back.
+func TestMergeFailureMovesLockBack(t *testing.T) {
+	e, fs := newFleetEnv(t)
+	_, secret := e.token(PlatformWindows, 0)
+	d := e.enrollWin("WIN-DEV-F", secret)
+	fs.addUnmanaged(t, "winagent", PlatformWindows, "PF-888", true)
+	putLock(t, fs, "winagent", map[string]any{"id": "l7", "action": "lock", "status": "locked"})
+	fs.failUpdate = errors.New("db down")
+	e.win.parse = func(c *Command) (*InventorySnapshot, error) { return &InventorySnapshot{SerialNumber: "PF-888"}, nil }
+	cmds := must[[]Command](t)(e.svc.Commands.PendingForDevice(ctx, d.ID, 10))
+	noErr(t, e.svc.Commands.ReportResult(ctx, CommandResult{CommandID: cmds[0].ID, DeviceID: d.ID, Status: CommandAcknowledged}))
+	if got := getLock(t, fs, "winagent"); got["id"] != "l7" {
+		t.Fatalf("lock not moved back: %v", got)
+	}
+	if got := getLock(t, fs, d.ID); got != nil {
+		t.Fatalf("lock left on the MDM record: %v", got)
+	}
+	if _, err := e.svc.Devices.Get(ctx, "winagent"); err != nil {
+		t.Fatalf("agent-only device deleted: %v", err)
 	}
 }

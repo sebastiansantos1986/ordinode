@@ -460,6 +460,23 @@ func (s *Service) Identify(ctx context.Context, fingerprint string) (*core.Agent
 	return a, nil
 }
 
+// AgentStatusByCertFingerprint reports the status of the agent bound to a
+// certificate fingerprint (found=false when no agent has it). Used only to
+// explain a 401 to the holder of that certificate.
+func (s *Service) AgentStatusByCertFingerprint(ctx context.Context, fingerprint string) (core.AgentStatus, bool, error) {
+	if fingerprint == "" {
+		return "", false, nil
+	}
+	a, err := s.cfg.Store.GetAgentByCertFingerprint(ctx, fingerprint)
+	if errors.Is(err, core.ErrNotFound) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, err
+	}
+	return a.Status, true, nil
+}
+
 // needsRenewal reports whether less than a third of the certificate
 // lifetime remains.
 func needsRenewal(a *core.Agent, now time.Time) bool {

@@ -547,6 +547,9 @@ func (s *Service) Forget(ctx context.Context, deviceID string, req core.RemoteLo
 	if err := s.saveLock(ctx, l); err != nil {
 		return nil, err
 	}
+	if err := s.indexTombstone(ctx, d.ID, now); err != nil {
+		s.cfg.Log.Warn("agentapi: tombstone index", "device", d.ID, "err", err)
+	}
 	s.audit(ctx, "remote_lock.forgotten", "device", d.ID, map[string]string{"lock_id": l.ID, "reason": reason, "status": string(l.Status)})
 	if codes != nil {
 		s.audit(ctx, "remote_lock.code_revealed", "device", d.ID, map[string]string{"lock_id": l.ID, "when": "forget"})
@@ -871,4 +874,66 @@ func (s *Service) sealRecord(ctx context.Context, deviceID string) (bool, error)
 		return false, nil
 	}
 	return true, s.saveLock(ctx, l)
+}
+
+// Tombstones of forgotten locks keep the unlock code for a PC that may come
+// back still locked. The agent releases such a lock itself after 30 days of
+// 401 (OrdinodeAgent.ps1 $LockRelease401Days), so a tombstone is purged
+// ForgottenLockRetention after Forget (that window plus a margin): the code
+// is then of no further use. The store cannot list settings, so the
+// tombstones are indexed in settingRemoteLockTombstones (device ID ->
+// forgotten at).
+const (
+	ForgottenLockRetention      = 60 * 24 * time.Hour
+	settingRemoteLockTombstones = "agent.remote_lock_tombstones"
+)
+
+// indexTombstone records a tombstone. Caller holds s.mu and LockRemoteLocks.
+func (s *Service) indexTombstone(ctx context.Context, deviceID string, at time.Time) error {
+	idx := map[string]time.Time{}
+	if _, err := s.getSetting(ctx, settingRemoteLockTombstones, &idx); err != nil {
+		return err
+	}
+	idx[deviceID] = at
+	return s.putSetting(ctx, settingRemoteLockTombstones, idx)
+}
+
+// PurgeForgottenLocks deletes tombstones older than ForgottenLockRetention
+// (audited remote_lock.tombstone_purged). The server runs it at start and
+// daily. Returns how many it purged.
+func (s *Service) PurgeForgottenLocks(ctx context.Context) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	defer core.LockRemoteLocks()()
+	idx := map[string]time.Time{}
+	if _, err := s.getSetting(ctx, settingRemoteLockTombstones, &idx); err != nil {
+		return 0, err
+	}
+	now := s.now()
+	purged, changed := 0, false
+	for deviceID, at := range idx {
+		if now.Sub(at) < ForgottenLockRetention {
+			continue
+		}
+		l, err := s.loadRecord(ctx, deviceID)
+		if err != nil {
+			return purged, err
+		}
+		if l != nil && l.Forgotten {
+			if err := s.cfg.Store.PutSetting(ctx, remoteLockSettingPrefix+deviceID, []byte("null"), now); err != nil {
+				return purged, err
+			}
+			purged++
+			s.audit(ctx, "remote_lock.tombstone_purged", "device", deviceID, map[string]string{"lock_id": l.ID,
+				"forgotten_at": at.UTC().Format(time.RFC3339)})
+		}
+		delete(idx, deviceID) // purged, or no longer a tombstone (a new lock)
+		changed = true
+	}
+	if changed {
+		if err := s.putSetting(ctx, settingRemoteLockTombstones, idx); err != nil {
+			return purged, err
+		}
+	}
+	return purged, nil
 }

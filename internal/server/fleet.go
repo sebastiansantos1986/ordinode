@@ -471,6 +471,33 @@ func (f *fleet) start() {
 			}
 		}()
 	}
+	if f.agents != nil {
+		// Remote lock tombstones (forgotten locks) are purged after their
+		// retention: at start and daily.
+		f.wg.Add(1)
+		go func() {
+			defer f.wg.Done()
+			purge := func() {
+				pctx := core.WithActor(ctx, "system:remote-lock")
+				if n, err := f.agents.PurgeForgottenLocks(pctx); err != nil && ctx.Err() == nil {
+					f.log.Warn("remote lock tombstone purge failed", "err", err)
+				} else if n > 0 {
+					f.log.Info("purged forgotten remote lock records", "count", n)
+				}
+			}
+			purge()
+			t := time.NewTicker(24 * time.Hour)
+			defer t.Stop()
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case <-t.C:
+					purge()
+				}
+			}
+		}()
+	}
 	if f.intel != nil {
 		f.wg.Add(1)
 		go func() {
