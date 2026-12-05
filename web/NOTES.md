@@ -11,6 +11,7 @@ with `defer`:
 | `criteria.js` | The criteria builder (`window.OrdinodeCriteria`, frozen; `window.Ordinode` is frozen too, so it cannot be added there): Jamf-style rows that write the query, read saved queries back, a live count, the app picker, plain-words descriptions. See "Criteria builder" below. |
 | `fleet.js` | Security posture: Posture, Explore, Dashboards, Vulnerabilities, Device rules, the posture-only device page, Settings › Integrations & sources, and the record's **Posture** tab. Exposes `window.OrdinodeFleet` (charts and formatters) to `patching.js`. |
 | `patching.js` | Findings (+ detail), Patch catalog, Remediation drafts, Update plans (list/new/edit/detail), End-user notifications, Reports › Evidence reports, and the record's **Patching** tab. |
+| `help.js` | **Help** (`#/help`, `#/help/<article>`): the knowledge base in `docs/kb`, served read-only by `web.Handler` under `/ui/kb/` (`<article>.md`, `images/<article>/<name>.png`; nothing else, no listings). Articles are rendered as DOM nodes (headings, lists, tables, code blocks, screenshots); inline formatting reuses the popup Markdown renderer, exposed by `popups.js` as `window.OrdinodeMarkdown`. Help is the 16th sidebar entry, after Settings. |
 | `agents.js` | Computers › Agents (enrollment tokens, install commands, link review, agent list), Settings › Agent settings (policy, notification appearance, MDM deployment), and the record's **Agent** tab. |
 
 Boot now waits for `DOMContentLoaded` (it used to run as soon as `app.js` ran) so the
