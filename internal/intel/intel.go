@@ -1,8 +1,9 @@
 // Package intel provides the threat-intel feeds of the vulnerability
 // engine: CVEs of common third-party apps from NIST NVD (CVE API 2.0,
-// queried per CPE of a curated catalog, so Ordinode does not depend on
-// CrowdStrike for app vulnerabilities) and FIRST EPSS exploit
-// probabilities (daily CSV). It implements core.IntelService.
+// queried per CPE of the curated product table in internal/vulnscan, so
+// Ordinode does not depend on CrowdStrike for app vulnerabilities) and
+// FIRST EPSS exploit probabilities (daily CSV). It implements
+// core.IntelService.
 //
 // NVD: the first sync downloads every CVE of each catalog CPE (paged, 500
 // per request, CVEs published in the last LookbackYears); later syncs ask
@@ -29,6 +30,7 @@ import (
 	"time"
 
 	"github.com/sebastiansantos1986/ordinode/internal/core"
+	"github.com/sebastiansantos1986/ordinode/internal/vulnscan"
 )
 
 // URLs are the feed endpoints (tests point them at httptest servers).
@@ -129,10 +131,16 @@ type Service struct {
 	refreshedAt *time.Time
 	refreshing  chan struct{}
 	progress    string
-	// matchCache: product ID + "|" + version -> matching CVE IDs.
+	// matchCache: product ID | platform | version -> matching CVEs.
 	matchCache map[string][]matched
-	nameCache  map[string]string // normalized app name -> product ID ("" = none)
+	// idCache: app name, bundle ID and publisher -> product ID and
+	// version rule result ("" = not a curated product).
+	idCache map[appIdentity]string
 }
+
+// appIdentity is what vulnscan.Identify reads from an app besides the
+// version.
+type appIdentity struct{ name, bundle, publisher string }
 
 type matched struct {
 	cve   *appCVE
@@ -196,7 +204,7 @@ func New(cfg Config) *Service {
 
 func (s *Service) resetCaches() {
 	s.matchCache = map[string][]matched{}
-	s.nameCache = map[string]string{}
+	s.idCache = map[appIdentity]string{}
 }
 
 // Load restores persisted state (call once before the first Refresh).
@@ -372,31 +380,36 @@ func (s *Service) EPSS(cve string) (core.EPSSScore, bool) {
 func (s *Service) AppVulnerabilities(platform string, app core.SourceApp) []core.Vulnerability {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	n := normName(app.Name)
-	pid, ok := s.nameCache[n]
+	// Identify is cached per name/bundle/publisher (the version only
+	// changes which ranges match); the version rule runs per app.
+	idk := appIdentity{app.Name, app.BundleID, app.Publisher}
+	pid, ok := s.idCache[idk]
+	var ver string
 	if !ok {
-		if p := matchProduct(n); p != nil {
+		var p *vulnscan.Product
+		if p, ver = vulnscan.Identify(app); p != nil && len(p.CPEs) > 0 {
 			pid = p.ID
 		}
-		s.nameCache[n] = pid
+		if len(s.idCache) > 50000 {
+			s.idCache = map[appIdentity]string{}
+		}
+		s.idCache[idk] = pid
+	} else if pid != "" {
+		_, ver = vulnscan.Identify(app)
 	}
-	if pid == "" {
+	if pid == "" || ver == "" {
 		return nil
 	}
-	ver := cleanVersion(app.Version)
-	if ver == "" {
-		return nil
-	}
-	key := pid + "|" + ver
+	key := pid + "|" + platform + "|" + ver
 	list, ok := s.matchCache[key]
 	if !ok {
 		for _, c := range s.nvd.Products[pid] {
 			hit, fixed := false, ""
-			for _, r := range c.Ranges {
-				if r.contains(ver) {
+			for _, r := range c.ranges() {
+				if r.AppliesTo(platform) && r.Contains(ver) {
 					hit = true
-					if r.EE != "" && (fixed == "" || core.CompareVersions(r.EE, fixed) > 0) {
-						fixed = r.EE
+					if r.EE != "" && (fixed == "" || vulnscan.Compare(r.EE, fixed) > 0) {
+						fixed = vulnscan.Normalize(r.EE)
 					}
 				}
 			}
@@ -410,10 +423,10 @@ func (s *Service) AppVulnerabilities(platform string, app core.SourceApp) []core
 	if len(list) == 0 {
 		return nil
 	}
-	p := productByID[pid]
+	p := vulnscan.ByID(pid)
 	out := make([]core.Vulnerability, 0, len(list))
 	for _, m := range list {
-		v := core.Vulnerability{CVE: m.cve.ID, Source: "nvd", Severity: m.cve.Severity, Product: p.Name + " " + ver, App: p.Name, AppName: app.Name,
+		v := core.Vulnerability{CVE: m.cve.ID, Source: core.VulnSourceOrdinode, Feed: string(core.FeedNVD), Severity: m.cve.Severity, Product: p.Name + " " + ver, App: p.Name, AppName: app.Name,
 			Status: "open", FixedIn: m.fixed, KBs: []string{}, Description: m.cve.Desc,
 			URL: "https://nvd.nist.gov/vuln/detail/" + m.cve.ID}
 		if m.cve.Score > 0 {
@@ -632,6 +645,41 @@ func (s *Service) nvdGet(ctx context.Context, q url.Values) ([]byte, error) {
 	return nil, lastErr
 }
 
+// mergeCPE applies one CPE's query results to a product's CVEs: a
+// dropped CVE (rejected, too old) goes; a CVE without ranges for this CPE
+// loses this CPE's ranges and goes when no other CPE has ranges; a CVE
+// with ranges replaces this CPE's ranges and its details.
+func mergeCPE(m map[string]*appCVE, cpe string, got map[string]*appCVE, drop map[string]bool) {
+	for id, e := range got {
+		old := m[id]
+		switch {
+		case drop[id]:
+			delete(m, id)
+		case e == nil:
+			if old == nil {
+				continue
+			}
+			if old.ByCPE == nil {
+				// Saved before ByCPE: the ranges' CPE is unknown, keep
+				// them until a query that has data replaces them.
+				continue
+			}
+			delete(old.ByCPE, cpe)
+			if len(old.ByCPE) == 0 {
+				delete(m, id)
+			}
+		default:
+			by := map[string][]vrange{}
+			if old != nil && old.ByCPE != nil {
+				by = old.ByCPE
+			}
+			by[cpe] = e.Ranges
+			e.Ranges, e.ByCPE = nil, by
+			m[id] = e
+		}
+	}
+}
+
 func (s *Service) refreshNVD(ctx context.Context) error {
 	s.begin(core.FeedNVD)
 	cutoff := s.cfg.Clock.Now().AddDate(-s.cfg.LookbackYears, 0, 0)
@@ -643,7 +691,7 @@ func (s *Service) refreshNVD(ctx context.Context) error {
 	}
 	step := 0
 	for pi := range catalog {
-		p := &catalog[pi]
+		p := catalog[pi]
 		for _, cpe := range p.CPEs {
 			step++
 			if ctx.Err() != nil {
@@ -663,6 +711,7 @@ func (s *Service) refreshNVD(ctx context.Context) error {
 				base.Set("lastModEndDate", now.Format("2006-01-02T15:04:05.000Z"))
 			}
 			got := map[string]*appCVE{}
+			drop := map[string]bool{}
 			ok := true
 			for start := 0; ; {
 				q := url.Values{}
@@ -679,7 +728,7 @@ func (s *Service) refreshNVD(ctx context.Context) error {
 					ok = false
 					break
 				}
-				page, entries, err := parseNVD(body, cpe, cutoff)
+				page, entries, dropped, err := parseNVD(body, cpe, cutoff)
 				if err != nil {
 					failed = append(failed, p.Name+": "+err.Error())
 					ok = false
@@ -687,6 +736,9 @@ func (s *Service) refreshNVD(ctx context.Context) error {
 				}
 				for k, v := range entries {
 					got[k] = v
+				}
+				for k := range dropped {
+					drop[k] = true
 				}
 				start = page.StartIndex + len(page.Vulnerabilities)
 				if len(page.Vulnerabilities) == 0 || start >= page.TotalResults {
@@ -701,13 +753,7 @@ func (s *Service) refreshNVD(ctx context.Context) error {
 			if m == nil {
 				m = map[string]*appCVE{}
 			}
-			for id, e := range got {
-				if e == nil {
-					delete(m, id)
-				} else {
-					m[id] = e
-				}
-			}
+			mergeCPE(m, cpe, got, drop)
 			// Drop CVEs that aged past the lookback.
 			cut := cutoff.Format("2006-01-02")
 			for id, e := range m {

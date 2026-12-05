@@ -2,6 +2,7 @@ package posture
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
@@ -229,8 +230,9 @@ func deviceMatches(d *core.FleetDevice, f core.FleetDeviceFilter, text string) b
 	return false
 }
 
-// staticKey is the part of the snapshot fingerprint that check-ins do not
-// change: the patch catalog and the configuration generation.
+// staticKey identifies what the cached snapshot was built from besides
+// devices and check-ins: the patch catalog and the configuration
+// generation (bumped by Invalidate and every save).
 func staticKey(catalog []core.CatalogEntry, generation int) string {
 	var cat []string
 	for _, e := range catalog {
@@ -239,42 +241,49 @@ func staticKey(catalog []core.CatalogEntry, generation int) string {
 	return fmt.Sprintf("%s|%d", strings.Join(cat, ","), generation)
 }
 
-// readSnapshot is Snapshot(ctx, false) for the high-traffic read endpoints
-// (Summary, Devices). Snapshot recomputes whenever any device or agent
-// checked in since the last computation, which on a large fleet is nearly
-// every call; readSnapshot instead keeps serving the cached snapshot until
-// it is cacheTTL old, the patch catalog changes, a configuration save or
-// Invalidate (source sync, feed refresh). New check-ins are therefore seen
-// within cacheTTL. Concurrent callers share one recomputation.
+// readSnapshot serves the read endpoints (Summary, Devices, Explore,
+// Vulnerabilities, Dashboards, CSV, the device page and other services'
+// Snapshot(ctx, false)): stale-while-revalidate (issue #12). Once a
+// snapshot exists it is returned at once; when it is cacheTTL old, the
+// patch catalog changed or it was invalidated (Invalidate, a save), one
+// background rebuild starts (single flight) and later readers get its
+// result. Check-ins alone do not start a rebuild: they are picked up by
+// the next one, at most cacheTTL later (Run rebuilds every refreshEvery).
+// Only the very first build (nothing cached yet) is waited for.
 func (s *Service) readSnapshot(ctx context.Context) (*core.PostureSnapshot, error) {
-	if snap, err := s.recentSnapshot(ctx); snap != nil || err != nil {
-		return snap, err
-	}
-	s.readMu.Lock()
-	defer s.readMu.Unlock()
-	if snap, err := s.recentSnapshot(ctx); snap != nil || err != nil {
-		return snap, err
-	}
-	return s.Snapshot(ctx, false)
-}
-
-// recentSnapshot returns the cached snapshot when readSnapshot may serve it
-// (nil, nil when it must be recomputed).
-func (s *Service) recentSnapshot(ctx context.Context) (*core.PostureSnapshot, error) {
+	// The catalog is read outside s.mu: it is a store call. When it
+	// fails, the cached snapshot is still served.
+	catalog, catErr := s.cfg.Store.ListCatalogEntries(ctx)
 	s.mu.Lock()
-	cached := s.snap != nil && s.now().Sub(s.snapAt) < cacheTTL
-	s.mu.Unlock()
-	if !cached {
-		return nil, nil
+	if snap := s.snap; snap != nil {
+		if catErr == nil && (s.now().Sub(s.snapAt) >= cacheTTL || s.snapStatic != staticKey(catalog, s.generation)) {
+			s.rebuildLocked()
+		}
+		s.mu.Unlock()
+		return snap, nil
 	}
-	catalog, err := s.cfg.Store.ListCatalogEntries(ctx)
-	if err != nil {
+	ch := s.rebuildLocked()
+	err := s.buildErr
+	s.mu.Unlock()
+	if ch == nil {
+		// Within buildRetry of a failed first build, or shut down.
+		if err == nil {
+			err = errors.New("posture: no snapshot")
+		}
 		return nil, err
+	}
+	select {
+	case <-ch:
+	case <-ctx.Done():
+		return nil, ctx.Err()
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.snap != nil && s.now().Sub(s.snapAt) < cacheTTL && s.snapStatic == staticKey(catalog, s.generation) {
-		return s.snap, nil
+	if s.snap == nil {
+		if s.buildErr != nil {
+			return nil, s.buildErr
+		}
+		return nil, errors.New("posture: no snapshot")
 	}
-	return nil, nil
+	return s.snap, nil
 }

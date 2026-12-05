@@ -355,7 +355,7 @@ func TestFeedsProduceOSCVEsAndBaselines(t *testing.T) {
 			macVuln = &mac[i]
 		}
 	}
-	if macVuln == nil || !macVuln.KEV || macVuln.Severity != "critical" || macVuln.Exploit != "Actively used" || macVuln.Source != "apple" || macVuln.Product != "macOS 26.7.1" || macVuln.FixedIn != "26.7.3" {
+	if macVuln == nil || !macVuln.KEV || macVuln.Severity != "critical" || macVuln.Exploit != "Actively used" || macVuln.Source != "ordinode" || macVuln.Feed != "apple" || macVuln.Product != "macOS 26.7.1" || macVuln.FixedIn != "26.7.3" {
 		t.Fatalf("mac vuln = %+v", macVuln)
 	}
 	for _, v := range mac {
@@ -370,7 +370,7 @@ func TestFeedsProduceOSCVEsAndBaselines(t *testing.T) {
 		t.Fatal("unknown major must be nil")
 	}
 	win := s.OSVulnerabilities("windows", "Windows 11", "10.0.26200.9711")
-	if len(win) != 1 || win[0].CVE != "CVE-2026-50001" || win[0].KBs[0] != "KB5070001" || win[0].Severity != "critical" || win[0].Product != "Windows 11 10.0.26200.9711" || win[0].Source != "microsoft" {
+	if len(win) != 1 || win[0].CVE != "CVE-2026-50001" || win[0].KBs[0] != "KB5070001" || win[0].Severity != "critical" || win[0].Product != "Windows 11 10.0.26200.9711" || win[0].Source != "ordinode" || win[0].Feed != "microsoft" {
 		t.Fatalf("win = %+v", win)
 	}
 	if s.OSVulnerabilities("linux", "", "1") != nil {

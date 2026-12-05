@@ -564,10 +564,11 @@
       }))));
     }
     if ((fd.vulnerabilities || []).length) {
-      out.push(tableCard('Vulnerabilities (' + fd.vulnerabilities.length + ')', table('tbl-min-720', 'Vulnerabilities', ['CVE', 'Severity', 'CVSS', 'Exploit', 'Product', 'Fix'], fd.vulnerabilities.slice(0, 300).map(function (v) {
+      out.push(tableCard('Vulnerabilities (' + fd.vulnerabilities.length + ')', table('tbl-min-720', 'Vulnerabilities', ['CVE', 'Severity', 'CVSS', 'Exploit', 'Product', 'Fix', 'Source'], fd.vulnerabilities.slice(0, 300).map(function (v) {
         return h('tr', null, h('td', { class: 'mono', text: v.cve }), h('td', null, sevPill(String(v.severity || '').toLowerCase())), h('td', { text: v.score != null ? String(v.score) : '—' }),
           h('td', null, v.kev ? pill('CISA KEV', 'red') : (v.exploit || '—')), h('td', { class: 'wrap-sm', text: v.product || '—' }),
-          h('td', { class: 'wrap-sm', text: v.fixed_in || (v.kbs || []).join(', ') || (v.remediation || []).join(', ') || '—' }));
+          h('td', { class: 'wrap-sm', text: v.fixed_in || (v.kbs || []).join(', ') || (v.remediation || []).join(', ') || '—' }),
+          h('td', { class: 'muted', text: sourceText(v.sources || [v.source || 'crowdstrike'], v.feed ? [v.feed] : []) }));
       }))));
     }
     if ((fd.apps || []).length) {
@@ -1068,7 +1069,8 @@
       var qText = h('input', { type: 'search', placeholder: 'Search CVE, product or KB', 'aria-label': 'Search vulnerabilities' });
       var sev = select([['', 'All severities'], ['critical', 'Critical'], ['high', 'High'], ['medium', 'Medium'], ['low', 'Low']], '', { 'aria-label': 'Severity' });
       var expl = select([['', 'Any exploit status'], ['kev', 'Known exploited (CISA KEV)'], ['available', 'Exploit available or worse']], '', { 'aria-label': 'Exploitation' });
-      var src = select([['', 'All sources'], ['crowdstrike', 'CrowdStrike'], ['nvd', 'NIST NVD (apps)'], ['apple', 'Apple'], ['microsoft', 'Microsoft']], '', { 'aria-label': 'Source' });
+      var src = select([['', 'All sources'], ['crowdstrike', 'CrowdStrike'], ['ordinode', 'Ordinode scanner'], ['nvd', 'Ordinode: apps (NIST NVD)'],
+        ['apple', 'Ordinode: macOS (Apple)'], ['microsoft', 'Ordinode: Windows (Microsoft)'], ['ordinode-only', 'Only Ordinode found it'], ['crowdstrike-only', 'Only CrowdStrike found it']], '', { 'aria-label': 'Source' });
       var pri = select([['', 'Any priority'], ['fix_now', 'Fix now'], ['this_week', 'This week'], ['this_month', 'This month'], ['watch', 'Watch']], '', { 'aria-label': 'Priority' });
       var tbody = h('tbody');
       var foot = h('div', { class: 'table-foot' });
@@ -1080,7 +1082,7 @@
           if (pri.value && v.priority !== pri.value) return false;
           if (expl.value === 'kev' && !v.kev) return false;
           if (expl.value === 'available' && !(v.kev || /available|easily|actively/i.test(v.exploit || ''))) return false;
-          if (src.value && (v.sources || []).indexOf(src.value) < 0) return false;
+          if (src.value && !sourceMatches(v, src.value)) return false;
           if (!t) return true;
           return [v.cve].concat(v.products || [], v.kbs || []).some(function (x) { return String(x || '').toLowerCase().indexOf(t) >= 0; });
         });
@@ -1096,9 +1098,9 @@
             productCell(v.products),
             h('td', null, h('a', { href: exploreHref('e/ Device r/ ( e/ Vulnerability f/ CVE = ' + v.cve + ' )'), text: nf(v.devices) })),
             h('td', { class: 'wrap-sm', text: v.fixed_in || (v.kbs || []).join(', ') || (v.remediation || []).join(', ') || '—' }),
-            h('td', { class: 'muted', text: (v.sources || []).map(function (x) { return SOURCE_NAMES[x] || x; }).join(', ') || '—' })));
+            h('td', { class: 'muted', text: sourceText(v.sources, v.feeds) || '—' })));
         });
-        if (!rows.length) tbody.append(h('tr', null, h('td', { class: 'empty', colspan: 10, text: list.length ? 'No vulnerabilities match these filters.' : 'No vulnerability data yet. Connect CrowdStrike Spotlight or wait for the Apple / Microsoft feeds to load.' })));
+        if (!rows.length) tbody.append(h('tr', null, h('td', { class: 'empty', colspan: 10, text: list.length ? 'No vulnerabilities match these filters.' : 'No vulnerability data yet. The Ordinode scanner needs the Apple, Microsoft and NIST NVD feeds (loading after the first start) and app inventory from the Ordinode Agent, MDM, Jamf or Intune.' })));
         clear(foot);
         foot.append(h('span', { class: 'muted', text: 'Showing ' + nf(Math.min(shown, rows.length)) + ' of ' + nf(rows.length) }));
         if (rows.length > shown) foot.append(button('Show more', function () { shown += PAGE; draw(); }, 'btn-small'));
@@ -1106,7 +1108,7 @@
       [qText, sev, pri, expl, src].forEach(function (el) { el.addEventListener(el === qText ? 'input' : 'change', function () { shown = PAGE; draw(); }); });
       draw();
       ctx.mount(crumbs([['Security posture'], ['Vulnerabilities']]),
-        pageHead('Vulnerabilities', 'Open CVEs ranked by risk: apps (NIST NVD), macOS and Windows (Apple / Microsoft), CrowdStrike Spotlight, with CISA KEV and EPSS', [
+        pageHead('Vulnerabilities', 'Open CVEs ranked by risk, found by the Ordinode scanner (apps: NIST NVD; macOS and Windows: Apple / Microsoft) and CrowdStrike Spotlight, with CISA KEV and EPSS', [
           h('a', { class: 'btn btn-primary', href: '#/fix-first' }, 'Fix first')]),
         rep.feeds_loading || rep.intel_loading ? h('p', { class: 'notice', role: 'status', text: (rep.intel_progress || 'The vulnerability feeds are still loading') + '; counts will grow.' }) : null,
         tiles, feeds.length ? feedLine : null,
@@ -1114,7 +1116,8 @@
           h('div', { class: 'toolbar' }, h('label', { class: 'filter-box' }, qText), pri, sev, expl, src),
           h('div', { class: 'scroll-x' }, h('table', { class: 'tbl tbl-min-960' }, h('caption', { class: 'sr-only', text: 'Vulnerabilities' }),
             h('thead', null, h('tr', null, ['CVE', 'Priority', 'Severity', 'CVSS', 'EPSS', 'Exploit', 'Affected product', 'Devices', 'Fix', 'Source'].map(function (t) { return h('th', { scope: 'col', text: t }); }))), tbody)),
-          foot));
+          foot),
+        comparisonCard(rep.comparison));
     });
   }
 
@@ -1124,7 +1127,44 @@
   var PRIORITY = { fix_now: ['Fix now', 'red'], this_week: ['This week', 'orange'], this_month: ['This month', 'gray'], watch: ['Watch', 'gray'] };
   function priorityPill(p) { var v = PRIORITY[p] || PRIORITY.watch; return pill(v[0], v[1]); }
   function epssText(x) { var p = x * 100; return (p >= 10 ? p.toFixed(0) : p >= 1 ? p.toFixed(1) : p.toFixed(2)) + '%'; }
-  var SOURCE_NAMES = { nvd: 'NIST NVD', crowdstrike: 'CrowdStrike', apple: 'Apple', microsoft: 'Microsoft' };
+  var SOURCE_NAMES = { ordinode: 'Ordinode', nvd: 'NIST NVD', crowdstrike: 'CrowdStrike', apple: 'Apple', microsoft: 'Microsoft' };
+
+  // sourceText names who found a CVE and, for Ordinode, the public data
+  // it used: "CrowdStrike, Ordinode (NIST NVD)".
+  function sourceText(sources, feeds) {
+    var f = (feeds || []).map(function (x) { return FEED_SHORT[x] || x; }).join(', ');
+    return (sources || []).map(function (x) {
+      return (SOURCE_NAMES[x] || x) + (x === 'ordinode' && f ? ' (' + f + ')' : '');
+    }).join(', ');
+  }
+
+  // sourceMatches is the Vulnerabilities source filter. Feeds were
+  // sources before the Ordinode scanner, so they match in either list.
+  function sourceMatches(v, want) {
+    var s = v.sources || [], f = v.feeds || [];
+    var has = function (x) { return s.indexOf(x) >= 0; };
+    if (want === 'ordinode-only') return has('ordinode') && !has('crowdstrike');
+    if (want === 'crowdstrike-only') return has('crowdstrike') && !has('ordinode');
+    return has(want) || f.indexOf(want) >= 0;
+  }
+
+  // comparisonCard: Ordinode's scanner against CrowdStrike Spotlight on the
+  // devices both cover (device + CVE findings), to judge its accuracy.
+  function comparisonCard(c) {
+    if (!c || !c.devices) return null;
+    var rows = (c.products || []).map(function (p) {
+      return h('tr', null, h('td', { text: p.product }), h('td', { text: nf(p.both) }), h('td', { text: nf(p.ordinode_only) }), h('td', { text: nf(p.crowdstrike_only) }));
+    });
+    return h('details', { class: 'card' },
+      h('summary', { text: 'Ordinode scanner compared with CrowdStrike (' + plural(c.devices, 'device') + ' with both)' }),
+      h('p', { class: 'small' }, 'Findings (device + CVE): ', h('b', { text: nf(c.both) }), ' found by both, ', h('b', { text: nf(c.ordinode_only) }),
+        ' only by Ordinode, ', h('b', { text: nf(c.crowdstrike_only) }), ' only by CrowdStrike for products Ordinode scans; ',
+        nf(c.not_covered) + ' CrowdStrike findings are for products Ordinode does not scan yet.'),
+      h('p', { class: 'muted small', text: 'Differences per product show where to check the matching (docs/vuln-scanner.md). CrowdStrike may also list CVEs it has not re-checked since an update.' }),
+      rows.length ? h('div', { class: 'inner-table' }, h('table', { class: 'tbl' }, h('caption', { class: 'sr-only', text: 'Comparison per product' }),
+        h('thead', null, h('tr', null, ['Product', 'Both', 'Only Ordinode', 'Only CrowdStrike'].map(function (t) { return h('th', { scope: 'col', text: t }); }))),
+        h('tbody', null, rows))) : null);
+  }
 
   function recActions(r) {
     var acts = [];
@@ -1177,7 +1217,7 @@
             })))) : null,
           (r.top_cves || []).length ? h('p', { class: 'small' }, h('span', { class: 'muted', text: 'Top CVEs: ' }),
             r.top_cves.map(function (c, i) { return [i ? ', ' : '', h('a', { class: 'mono', href: 'https://nvd.nist.gov/vuln/detail/' + enc(c), target: '_blank', rel: 'noopener', text: c })]; })) : null,
-          h('p', { class: 'muted small', text: 'Source: ' + (r.sources || []).map(function (x) { return SOURCE_NAMES[x] || x; }).join(', ') }),
+          h('p', { class: 'muted small', text: 'Source: ' + sourceText(r.sources, r.feeds) }),
           acts.length > 1 ? h('div', { class: 'form-actions' }, acts.slice(1)) : null)));
   }
 
@@ -1240,7 +1280,7 @@
         h('details', { class: 'card' }, h('summary', { text: 'How Ordinode ranks fixes' }),
           h('p', { class: 'small', text: 'Each CVE gets a risk score from 0 to 100: its severity (CVSS × 7), plus its chance of being exploited in the next 30 days (FIRST EPSS), plus 10 when a public exploit exists. CVEs in the CISA Known Exploited Vulnerabilities catalog score at least 85.' }),
           h('p', { class: 'small', text: 'Fix now = the update clears at least one actively exploited CVE (CISA KEV). This week = critical or likely to be exploited. This month = high. Within each, fixes are ordered by how many exploited CVEs they clear, the highest exploit chance, critical CVEs and how many devices they reach.' }),
-          h('p', { class: 'small', text: 'CVEs are grouped into the update that clears them (an app or the OS on one platform); CrowdStrike and NIST names for the same app are merged. App vulnerabilities come from the NIST National Vulnerability Database for common apps (browsers, Zoom, Slack, Acrobat, 7-Zip and more), matched to the versions Jamf, Intune and CrowdStrike report.' }),
+          h('p', { class: 'small', text: 'CVEs are grouped into the update that clears them (an app or the OS on one platform); CrowdStrike and NIST names for the same app are merged. The Ordinode scanner finds app vulnerabilities in the NIST National Vulnerability Database for about 30 common apps (browsers, Zoom, Slack, Teams, Webex, Acrobat, 7-Zip and more) at the versions the Ordinode Agent, MDM, Jamf or Intune report, and macOS and Windows vulnerabilities in Apple and Microsoft security data. A CVE that CrowdStrike also reports is counted once.' }),
           strip));
     });
   }

@@ -11,6 +11,7 @@ import (
 	"io"
 	"log/slog"
 	"regexp"
+	"runtime/debug"
 	"sort"
 	"strconv"
 	"strings"
@@ -51,7 +52,20 @@ type Config struct {
 
 // Limits and cache tuning.
 const (
-	cacheTTL         = 5 * time.Minute
+	cacheTTL = 5 * time.Minute
+	// refreshEvery: Run rebuilds the snapshot this often (agents check in
+	// every 2 minutes), so check-ins show up within about refreshEvery
+	// and readers rarely find the snapshot older than cacheTTL. A build
+	// of 1,600 devices takes ~1.5 s (BenchmarkServiceSnapshot).
+	refreshEvery = 2 * time.Minute
+	// saveWait bounds how long a configuration save waits for the
+	// rebuild it triggers (see putSetting).
+	saveWait = 10 * time.Second
+	// buildRetry: after a failed background build, readers and
+	// Invalidate start the next one only this much later (each build
+	// reads the whole fleet; a store outage must not start one per page
+	// load).
+	buildRetry       = 30 * time.Second
 	historyKeep      = 180
 	maxRules         = 50
 	maxPatches       = 100
@@ -81,17 +95,32 @@ type Service struct {
 	mu          sync.Mutex
 	snap        *core.PostureSnapshot
 	snapAt      time.Time
-	fingerprint string
 	generation  int // bumped by Invalidate and every save
 	connected   map[core.SourceKind]bool
 	adhocGroups []string
 	adhocFresh  time.Time // last recompute forced by an ad-hoc query
+	missFresh   time.Time // last recompute forced by Device (device not in the snapshot)
 	knownGroups map[string]bool
-	snapStatic  string     // staticKey of s.snap (see recentSnapshot)
-	readMu      sync.Mutex // one readSnapshot recompute at a time
+	snapStatic  string // staticKey of s.snap (see readSnapshot)
+	// building is closed when the running background build ends (nil =
+	// none runs); buildErr is the error of the last one, failedAt when
+	// it failed (see buildRetry).
+	building chan struct{}
+	buildErr error
+	failedAt time.Time
+	// Background builds run with bgCtx (cancelled when Run ends) and are
+	// counted in builds, so Run returns only after they stopped; stopped
+	// is set then and no new background build starts.
+	bgCtx    context.Context
+	bgCancel context.CancelFunc
+	builds   sync.WaitGroup
+	stopped  bool
 	// summary caches the snapshot-derived part of Summary for summaryOf.
 	summary   *core.PostureSummaryView
 	summaryOf *core.PostureSnapshot
+	// compare caches compareScanners for compareOf.
+	compare   *core.ScannerComparison
+	compareOf *core.PostureSnapshot
 }
 
 var _ core.PostureService = (*Service)(nil)
@@ -125,16 +154,119 @@ func NewService(cfg Config) (*Service, error) {
 	if cfg.Log == nil {
 		cfg.Log = slog.New(slog.NewTextHandler(io.Discard, nil))
 	}
-	return &Service{cfg: cfg, knownGroups: map[string]bool{}}, nil
+	s := &Service{cfg: cfg, knownGroups: map[string]bool{}}
+	s.bgCtx, s.bgCancel = context.WithCancel(context.Background())
+	return s, nil
 }
 
-// Invalidate drops the cached snapshot (called by the server after a source
-// sync or feed refresh finishes).
+// Invalidate marks the cached snapshot out of date (called by the server
+// after a source sync or feed refresh finishes and after a device is
+// deleted or unenrolled, and by every configuration save) and starts a
+// background rebuild. Readers keep getting the previous snapshot until
+// that rebuild ends: a deleted device can be listed for one more rebuild
+// (about 1.5 s on 1,600 devices), never longer. A rebuild that was
+// already running when Invalidate was called read the old data, so it is
+// followed by another one (see runBuilds).
 func (s *Service) Invalidate() {
 	s.mu.Lock()
-	s.snap = nil
 	s.generation++
+	if s.snap != nil {
+		s.rebuildLocked()
+	}
 	s.mu.Unlock()
+}
+
+// Run keeps the snapshot warm until ctx ends: it starts a build at once,
+// so the first page load after a restart finds one (or waits only for
+// that build), then rebuilds every refreshEvery, before readers would find
+// the snapshot older than cacheTTL. When ctx ends it cancels every
+// background build (also those readers and Invalidate started), waits for
+// them and starts no more; call it once.
+func (s *Service) Run(ctx context.Context) {
+	s.mu.Lock()
+	s.rebuildLocked()
+	s.mu.Unlock()
+	t := time.NewTicker(refreshEvery)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			s.mu.Lock()
+			s.stopped = true
+			s.mu.Unlock()
+			s.bgCancel()
+			s.builds.Wait()
+			return
+		case <-t.C:
+			s.mu.Lock()
+			s.rebuildLocked()
+			s.mu.Unlock()
+		}
+	}
+}
+
+// rebuildLocked starts a background build unless one is running and
+// returns the channel closed when the build ends (s.mu held). This is the
+// single flight of readers: however many find the snapshot stale, one
+// build runs. It returns nil (no build) within buildRetry of a failed
+// build and after Run ended.
+func (s *Service) rebuildLocked() chan struct{} {
+	if s.building != nil {
+		return s.building
+	}
+	if s.stopped || s.buildErr != nil && s.now().Sub(s.failedAt) < buildRetry {
+		return nil
+	}
+	ch := make(chan struct{})
+	s.building = ch
+	s.builds.Add(1)
+	go s.runBuilds(s.bgCtx, ch)
+	return ch
+}
+
+// build is snapshot(ctx, true) for background builds, with a panic
+// turned into an error: a bug in one build must not take the server
+// down; readers keep the previous snapshot.
+func (s *Service) build(ctx context.Context) (err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			err = fmt.Errorf("posture: snapshot build failed: internal error")
+			s.cfg.Log.Error("posture: snapshot build panicked", "panic", fmt.Sprint(r), "stack", string(debug.Stack()))
+		}
+	}()
+	_, err = s.snapshot(ctx, true)
+	return err
+}
+
+// runBuilds builds snapshots until one finishes with no Invalidate (or
+// save) during its run, so an invalidation is always followed by a build
+// that started after it.
+func (s *Service) runBuilds(ctx context.Context, done chan struct{}) {
+	defer s.builds.Done()
+	for {
+		s.mu.Lock()
+		gen := s.generation
+		s.mu.Unlock()
+		start := time.Now()
+		err := s.build(ctx)
+		if err != nil && ctx.Err() == nil {
+			s.cfg.Log.Warn("posture: snapshot build failed; serving the previous one", "err", err)
+		}
+		s.mu.Lock()
+		s.buildErr = err
+		if err != nil {
+			s.failedAt = s.now()
+		}
+		if err == nil && s.generation != gen && ctx.Err() == nil {
+			s.mu.Unlock()
+			continue
+		}
+		s.building = nil
+		s.mu.Unlock()
+		close(done)
+		s.cfg.Log.Debug("posture: snapshot built", "took", time.Since(start), "err", err)
+		return
+	}
 }
 
 func (s *Service) now() time.Time { return s.cfg.Clock.Now() }
@@ -218,6 +350,21 @@ func (s *Service) putSetting(ctx context.Context, key string, v any) error {
 		return err
 	}
 	s.Invalidate()
+	// The saving admin's next page (Device rules, Dashboards) should show
+	// the change, so a save waits for the rebuild it started, up to
+	// saveWait; readers get the previous snapshot meanwhile.
+	s.mu.Lock()
+	ch := s.building
+	s.mu.Unlock()
+	if ch != nil {
+		t := time.NewTimer(saveWait)
+		defer t.Stop()
+		select {
+		case <-ch:
+		case <-t.C:
+		case <-ctx.Done():
+		}
+	}
 	return nil
 }
 
@@ -252,24 +399,41 @@ func (s *Service) listAgents(ctx context.Context) ([]core.Agent, error) {
 	}
 }
 
-func newestSeen(list []*time.Time) string {
-	var best time.Time
-	for _, t := range list {
-		if t != nil && t.After(best) {
-			best = *t
-		}
+// latestInventory returns every device's inventory window in one store
+// call (core.PostureInventoryLister: the same snapshots as one
+// ListInventorySnapshots(id, inventoryPerDev) per device, app lists only
+// where MDMRecords / AgentRecords read them), or nil when the store
+// cannot (then the caller lists each device's snapshots). MDMRecords
+// takes each field from the newest snapshot that has it, so it needs the
+// whole window, not only the newest snapshot per source: DeviceInformation
+// snapshots can be partial (Windows DevInfo-only, macOS custom queries).
+func (s *Service) latestInventory(ctx context.Context) (map[string][]core.InventorySnapshot, error) {
+	l, ok := s.cfg.Store.(core.PostureInventoryLister)
+	if !ok {
+		return nil, nil
 	}
-	return best.UTC().Format(time.RFC3339Nano)
+	m, err := l.PostureInventory(ctx, inventoryPerDev)
+	if m == nil && err == nil {
+		m = map[string][]core.InventorySnapshot{}
+	}
+	return m, err
 }
 
-// Snapshot implements core.PostureService.
+// Snapshot implements core.PostureService. fresh (Sync now) builds a new
+// snapshot and waits for it; otherwise it is readSnapshot: the cached
+// snapshot, never waiting for a rebuild once one exists (issue #12).
 func (s *Service) Snapshot(ctx context.Context, fresh bool) (*core.PostureSnapshot, error) {
-	return s.snapshot(ctx, fresh, true)
+	if fresh {
+		return s.snapshot(ctx, true)
+	}
+	return s.readSnapshot(ctx)
 }
 
-// snapshot computes (or returns the cached) snapshot; history=false skips
-// the metric history writes (recomputes forced by ad-hoc queries).
-func (s *Service) snapshot(ctx context.Context, fresh, history bool) (*core.PostureSnapshot, error) {
+// snapshot computes a snapshot and caches it; history=false skips the
+// metric history writes (recomputes forced by ad-hoc queries). Builds are
+// serialized, and each reads the store after the previous one ended, so
+// the last one cached is the newest.
+func (s *Service) snapshot(ctx context.Context, history bool) (*core.PostureSnapshot, error) {
 	s.computeMu.Lock()
 	defer s.computeMu.Unlock()
 
@@ -285,23 +449,9 @@ func (s *Service) snapshot(ctx context.Context, fresh, history bool) (*core.Post
 	if err != nil {
 		return nil, err
 	}
-	seen := make([]*time.Time, 0, len(devices)+len(agents))
-	for i := range devices {
-		seen = append(seen, devices[i].LastSeenAt)
-	}
-	agentSeen := make([]*time.Time, 0, len(agents))
-	for i := range agents {
-		agentSeen = append(agentSeen, agents[i].LastSeenAt)
-	}
 	now := s.now()
 	s.mu.Lock()
 	static := staticKey(catalog, s.generation)
-	fp := fmt.Sprintf("%d|%s|%d|%s|%s", len(devices), newestSeen(seen), len(agents), newestSeen(agentSeen), static)
-	if !fresh && s.snap != nil && s.fingerprint == fp && now.Sub(s.snapAt) < cacheTTL {
-		snap := s.snap
-		s.mu.Unlock()
-		return snap, nil
-	}
 	adhoc := append([]string(nil), s.adhocGroups...)
 	s.mu.Unlock()
 
@@ -312,6 +462,10 @@ func (s *Service) snapshot(ctx context.Context, fresh, history bool) (*core.Post
 	in := Input{Now: now, Settings: s.cfg.Settings, Catalog: catalog, Rules: cfg.rules, Patches: cfg.patches,
 		DeviceIDs: map[string]string{}, DeviceStatuses: map[string]core.DeviceStatus{}, Connected: map[core.SourceKind]bool{}}
 
+	latest, err := s.latestInventory(ctx)
+	if err != nil {
+		return nil, err
+	}
 	inventory := map[string][]core.InventorySnapshot{}
 	agentInv := map[string]*core.InventorySnapshot{}
 	for _, d := range devices {
@@ -319,9 +473,11 @@ func (s *Service) snapshot(ctx context.Context, fresh, history bool) (*core.Post
 		if d.Status == core.DeviceStatusUnenrolled {
 			continue
 		}
-		snaps, err := s.cfg.Store.ListInventorySnapshots(ctx, d.ID, core.Page{Limit: inventoryPerDev})
-		if err != nil {
-			return nil, err
+		snaps := latest[d.ID]
+		if latest == nil {
+			if snaps, err = s.cfg.Store.ListInventorySnapshots(ctx, d.ID, core.Page{Limit: inventoryPerDev}); err != nil {
+				return nil, err
+			}
 		}
 		inventory[d.ID] = snaps
 		in.DeviceIDs["mdm:"+d.ID] = d.ID
@@ -332,7 +488,9 @@ func (s *Service) snapshot(ctx context.Context, fresh, history bool) (*core.Post
 			continue
 		}
 		snaps, ok := inventory[a.DeviceID]
-		if !ok {
+		if !ok && latest != nil {
+			snaps = latest[a.DeviceID]
+		} else if !ok {
 			if snaps, err = s.cfg.Store.ListInventorySnapshots(ctx, a.DeviceID, core.Page{Limit: inventoryPerDev}); err != nil {
 				return nil, err
 			}
@@ -416,7 +574,10 @@ func (s *Service) snapshot(ctx context.Context, fresh, history bool) (*core.Post
 	}
 
 	s.mu.Lock()
-	s.snap, s.snapAt, s.fingerprint, s.snapStatic, s.connected = snap, now, fp, static, in.Connected
+	s.snap, s.snapAt, s.snapStatic, s.connected = snap, now, static, in.Connected
+	// Any successful build (also a synchronous one from Sync now) ends the
+	// retry wait after a failed background build.
+	s.buildErr, s.failedAt = nil, time.Time{}
 	s.mu.Unlock()
 	return snap, nil
 }
@@ -562,17 +723,31 @@ func (s *Service) liveStatus(ctx context.Context, snap *core.PostureSnapshot) (s
 	return syncing, progress, sources
 }
 
-// Device implements core.PostureService.
+// Device implements core.PostureService. A device missing from the
+// cached snapshot (enrolled since it was built) triggers one synchronous
+// build, at most once per adhocFreshEvery, so its page does not answer
+// 404 until the next background rebuild.
 func (s *Service) Device(ctx context.Context, id string) (*core.FleetDevice, error) {
 	snap, err := s.Snapshot(ctx, false)
 	if err != nil {
 		return nil, err
 	}
-	for i := range snap.Devices {
-		d := snap.Devices[i]
-		if d.ID != id && (d.DeviceID == "" || d.DeviceID != id) {
-			continue
+	d := findDevice(snap, id)
+	if d == nil {
+		s.mu.Lock()
+		fresh := false
+		if now := s.now(); s.missFresh.IsZero() || now.Sub(s.missFresh) >= adhocFreshEvery {
+			s.missFresh, fresh = now, true
 		}
+		s.mu.Unlock()
+		if fresh {
+			if snap, err = s.snapshot(ctx, false); err != nil {
+				return nil, err
+			}
+			d = findDevice(snap, id)
+		}
+	}
+	if d != nil {
 		if len(d.ExtensionAttributes) > 0 {
 			attrs := make([]core.ExtensionAttribute, len(d.ExtensionAttributes))
 			for i, a := range d.ExtensionAttributes {
@@ -590,9 +765,20 @@ func (s *Service) Device(ctx context.Context, id string) (*core.FleetDevice, err
 			}
 			d.Raw = raw
 		}
-		return &d, nil
+		return d, nil
 	}
 	return nil, fmt.Errorf("%w: posture device %q", core.ErrNotFound, id)
+}
+
+// findDevice returns a copy of the snapshot device with FleetDevice.ID or
+// Ordinode Device.ID id (nil when absent).
+func findDevice(snap *core.PostureSnapshot, id string) *core.FleetDevice {
+	for i := range snap.Devices {
+		if d := snap.Devices[i]; d.ID == id || d.DeviceID != "" && d.DeviceID == id {
+			return &d
+		}
+	}
+	return nil
 }
 
 var reSecretKey = regexp.MustCompile(`(?i)secret|password|token|recovery_?key|private`)
@@ -762,6 +948,16 @@ func (s *Service) Vulnerabilities(ctx context.Context) (*core.VulnerabilityRepor
 	if r.Recommendations == nil {
 		r.Recommendations = []core.Recommendation{}
 	}
+	s.mu.Lock()
+	cmp, ok := s.compare, s.compareOf == snap
+	s.mu.Unlock()
+	if !ok {
+		cmp = compareScanners(snap.Devices)
+		s.mu.Lock()
+		s.compare, s.compareOf = cmp, snap
+		s.mu.Unlock()
+	}
+	r.Comparison = cmp
 	return r, nil
 }
 
@@ -840,7 +1036,12 @@ func (s *Service) Query(ctx context.Context, req core.QueryRequest) (*core.Query
 		}
 		s.mu.Unlock()
 	}
-	snap, err := s.snapshot(ctx, fresh, !fresh)
+	var snap *core.PostureSnapshot
+	if fresh {
+		snap, err = s.snapshot(ctx, false)
+	} else {
+		snap, err = s.readSnapshot(ctx)
+	}
 	if err != nil {
 		return nil, err
 	}

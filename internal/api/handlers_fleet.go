@@ -297,6 +297,21 @@ func (a *API) postureDevices(w http.ResponseWriter, r *http.Request) {
 // postureSync runs every configured source sync to completion (Sources may
 // be nil: then only the posture is recomputed) and returns the fresh
 // overview.
+// anySourceConfigured reports whether an external source is configured
+// (true when the statuses cannot be read, so Sync reports the problem).
+func anySourceConfigured(ctx context.Context, src core.SourceService) bool {
+	list, err := src.Statuses(ctx)
+	if err != nil {
+		return true
+	}
+	for _, st := range list {
+		if st.Configured {
+			return true
+		}
+	}
+	return false
+}
+
 func (a *API) postureSync(w http.ResponseWriter, r *http.Request) {
 	s := a.cfg.Services.Posture
 	if !a.available(w, r, s) {
@@ -309,7 +324,10 @@ func (a *API) postureSync(w http.ResponseWriter, r *http.Request) {
 		a.fail(w, r, err)
 		return
 	}
-	if src := a.cfg.Services.Sources; src != nil {
+	// Without a configured external source (agent-only installs) "Sync
+	// now" still rebuilds the posture snapshot, which picks up agent
+	// check-ins at once.
+	if src := a.cfg.Services.Sources; src != nil && anySourceConfigured(r.Context(), src) {
 		a.recordAudit(r, "source.sync_requested", "source", "", map[string]string{
 			"full": fmt.Sprint(body.Full), "wait": "true",
 		})

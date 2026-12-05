@@ -6,50 +6,51 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/sebastiansantos1986/ordinode/internal/core"
+	"github.com/sebastiansantos1986/ordinode/internal/vulnscan"
 )
 
-// vrange is one vulnerable version range of a CVE for one product. Empty
-// bounds are open; Exact matches one version.
-type vrange struct {
-	Exact string `json:"x,omitempty"`
-	SI    string `json:"si,omitempty"` // versionStartIncluding
-	SE    string `json:"se,omitempty"` // versionStartExcluding
-	EI    string `json:"ei,omitempty"` // versionEndIncluding
-	EE    string `json:"ee,omitempty"` // versionEndExcluding (= first fixed version)
-}
-
-func (r vrange) contains(v string) bool {
-	if r.Exact != "" {
-		return core.CompareVersions(v, r.Exact) == 0
-	}
-	if r.SI != "" && core.CompareVersions(v, r.SI) < 0 {
-		return false
-	}
-	if r.SE != "" && core.CompareVersions(v, r.SE) <= 0 {
-		return false
-	}
-	if r.EI != "" && core.CompareVersions(v, r.EI) > 0 {
-		return false
-	}
-	if r.EE != "" && core.CompareVersions(v, r.EE) >= 0 {
-		return false
-	}
-	return true
-}
+// vrange is one vulnerable version range of a CVE for one product (the
+// stored form is vulnscan.Range's JSON).
+type vrange = vulnscan.Range
 
 // appCVE is the compact stored form of one NVD CVE for one product.
 type appCVE struct {
-	ID        string   `json:"id"`
-	Score     float64  `json:"s,omitempty"`
-	Severity  string   `json:"v,omitempty"`
-	Published string   `json:"p,omitempty"` // YYYY-MM-DD
-	Desc      string   `json:"d,omitempty"`
-	Ranges    []vrange `json:"r"`
+	ID        string  `json:"id"`
+	Score     float64 `json:"s,omitempty"`
+	Severity  string  `json:"v,omitempty"`
+	Published string  `json:"p,omitempty"` // YYYY-MM-DD
+	Desc      string  `json:"d,omitempty"`
+	// Ranges: the ranges of state saved before ByCPE existed (one list
+	// for every CPE of the product); nil once ByCPE is set.
+	Ranges []vrange `json:"r"`
+	// ByCPE: the ranges per product CPE. A product with several CPEs
+	// (Zoom, Acrobat, Secure Client) is queried once per CPE, and a CVE
+	// can list ranges for one CPE, the other or both: each query only
+	// replaces its own CPE's ranges.
+	ByCPE map[string][]vrange `json:"b,omitempty"`
+}
+
+// ranges returns every range of the CVE for its product.
+func (c *appCVE) ranges() []vrange {
+	if c.ByCPE == nil {
+		return c.Ranges
+	}
+	keys := make([]string, 0, len(c.ByCPE))
+	for k := range c.ByCPE {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	var out []vrange
+	for _, k := range keys {
+		out = append(out, c.ByCPE[k]...)
+	}
+	return out
 }
 
 // nvdPage is the subset of an NVD CVE API 2.0 response Ordinode reads.
@@ -86,17 +87,23 @@ type nvdCVE struct {
 		V2  []nvdMetric `json:"cvssMetricV2"`
 	} `json:"metrics"`
 	Configurations []struct {
-		Nodes []struct {
-			CPEMatch []struct {
-				Vulnerable bool   `json:"vulnerable"`
-				Criteria   string `json:"criteria"`
-				SI         string `json:"versionStartIncluding"`
-				SE         string `json:"versionStartExcluding"`
-				EI         string `json:"versionEndIncluding"`
-				EE         string `json:"versionEndExcluding"`
-			} `json:"cpeMatch"`
-		} `json:"nodes"`
+		Operator string    `json:"operator"` // "AND": the nodes must all apply
+		Nodes    []nvdNode `json:"nodes"`
 	} `json:"configurations"`
+}
+
+type nvdNode struct {
+	Negate   bool       `json:"negate"`
+	CPEMatch []nvdMatch `json:"cpeMatch"`
+}
+
+type nvdMatch struct {
+	Vulnerable bool   `json:"vulnerable"`
+	Criteria   string `json:"criteria"`
+	SI         string `json:"versionStartIncluding"`
+	SE         string `json:"versionStartExcluding"`
+	EI         string `json:"versionEndIncluding"`
+	EE         string `json:"versionEndExcluding"`
 }
 
 // splitCPE splits a CPE 2.3 formatted string on unescaped colons.
@@ -125,14 +132,15 @@ func splitCPE(s string) []string {
 const maxExactPerCVE = 60
 
 // parseNVD reads one page. For each CVE it returns the compact entry for
-// the given CPE ("vendor:product"), or nil (= remove) when the CVE is
-// rejected, older than cutoff, or has no usable range for that product.
-func parseNVD(body []byte, cpe string, cutoff time.Time) (page nvdPage, entries map[string]*appCVE, err error) {
+// the given CPE ("vendor:product") with that CPE's ranges in Ranges, or
+// nil when the CVE has no usable range for that CPE; dropped lists the
+// CVEs that are rejected or older than cutoff (removed for every CPE).
+func parseNVD(body []byte, cpe string, cutoff time.Time) (page nvdPage, entries map[string]*appCVE, dropped map[string]bool, err error) {
 	if err = json.Unmarshal(body, &page); err != nil {
-		return page, nil, fmt.Errorf("NVD response: %w", err)
+		return page, nil, nil, fmt.Errorf("NVD response: %w", err)
 	}
 	want := splitCPE(cpe)
-	entries = map[string]*appCVE{}
+	entries, dropped = map[string]*appCVE{}, map[string]bool{}
 	for _, v := range page.Vulnerabilities {
 		c := v.CVE
 		id := strings.ToUpper(strings.TrimSpace(c.ID))
@@ -141,10 +149,12 @@ func parseNVD(body []byte, cpe string, cutoff time.Time) (page nvdPage, entries 
 		}
 		entries[id] = nil
 		if strings.EqualFold(c.VulnStatus, "Rejected") {
+			dropped[id] = true
 			continue
 		}
 		pub, _ := time.Parse("2006-01-02T15:04:05", strings.TrimSuffix(c.Published[:min(19, len(c.Published))], "Z"))
 		if !pub.IsZero() && pub.Before(cutoff) {
+			dropped[id] = true
 			continue
 		}
 		e := &appCVE{ID: id}
@@ -153,6 +163,10 @@ func parseNVD(body []byte, cpe string, cutoff time.Time) (page nvdPage, entries 
 		}
 		exact := 0
 		for _, cfg := range c.Configurations {
+			platforms, applies := configPlatforms(cfg.Operator, cfg.Nodes)
+			if !applies {
+				continue
+			}
 			for _, n := range cfg.Nodes {
 				for _, m := range n.CPEMatch {
 					if !m.Vulnerable {
@@ -165,7 +179,7 @@ func parseNVD(body []byte, cpe string, cutoff time.Time) (page nvdPage, entries 
 					r := vrange{SI: m.SI, SE: m.SE, EI: m.EI, EE: m.EE}
 					switch ver := f[5]; ver {
 					case "*":
-						if r == (vrange{}) {
+						if r.SI == "" && r.SE == "" && r.EI == "" && r.EE == "" {
 							continue // "every version": too vague to act on
 						}
 					case "-", "":
@@ -177,6 +191,7 @@ func parseNVD(body []byte, cpe string, cutoff time.Time) (page nvdPage, entries 
 						exact++
 						r = vrange{Exact: strings.ReplaceAll(ver, `\`, "")}
 					}
+					r.Platforms = platforms
 					e.Ranges = append(e.Ranges, r)
 				}
 			}
@@ -193,7 +208,57 @@ func parseNVD(body []byte, cpe string, cutoff time.Time) (page nvdPage, entries 
 		e.Score, e.Severity = cvss(c)
 		entries[id] = e
 	}
-	return page, entries, nil
+	return page, entries, dropped, nil
+}
+
+// configPlatforms reads the "running on" part of an NVD configuration:
+// an AND of the product node and a node of non-vulnerable OS CPEs (the
+// product is vulnerable only on those OSes). It returns the device
+// platforms ("macos", "windows") the configuration applies to, nil for
+// any, and applies false when it names only other OSes (iOS, Android,
+// Linux), where Ordinode's devices are never affected.
+func configPlatforms(operator string, nodes []nvdNode) (platforms []string, applies bool) {
+	if !strings.EqualFold(operator, "AND") {
+		return nil, true
+	}
+	osSeen := false
+	set := map[string]bool{}
+	for _, n := range nodes {
+		if n.Negate {
+			continue
+		}
+		for _, m := range n.CPEMatch {
+			f := splitCPE(m.Criteria)
+			if m.Vulnerable || len(f) < 5 || f[2] != "o" {
+				continue
+			}
+			osSeen = true
+			if p := osPlatform(f[3], f[4]); p != "" {
+				set[p] = true
+			}
+		}
+	}
+	if !osSeen {
+		return nil, true
+	}
+	for _, p := range []string{"macos", "windows"} {
+		if set[p] {
+			platforms = append(platforms, p)
+		}
+	}
+	return platforms, len(platforms) > 0
+}
+
+// osPlatform maps an NVD OS CPE vendor/product to a device platform ("" =
+// not macOS or Windows).
+func osPlatform(vendor, product string) string {
+	switch {
+	case vendor == "apple" && (product == "macos" || product == "mac_os_x" || product == "mac_os"):
+		return "macos"
+	case vendor == "microsoft" && strings.HasPrefix(product, "windows"):
+		return "windows"
+	}
+	return ""
 }
 
 func clip(s string, n int) string {

@@ -1,0 +1,117 @@
+{
+  "resultsPerPage": 4,
+  "startIndex": 0,
+  "totalResults": 4,
+  "format": "NVD_CVE",
+  "version": "2.0",
+  "timestamp": "2026-12-03T09:12:44.120",
+  "vulnerabilities": [
+    {
+      "cve": {
+        "id": "CVE-2025-20206",
+        "sourceIdentifier": "psirt@cisco.com",
+        "published": "2025-03-05T17:15:13.957",
+        "lastModified": "2025-07-31T19:52:40.287",
+        "vulnStatus": "Analyzed",
+        "descriptions": [
+          {"lang": "en", "value": "A vulnerability in the interprocess communication (IPC) channel of Cisco Secure Client for Windows could allow an authenticated, local attacker to perform a DLL hijacking attack on an affected device if the Secure Firewall Posture Engine, formerly HostScan, is installed on Cisco Secure Client."}
+        ],
+        "metrics": {
+          "cvssMetricV31": [
+            {"source": "psirt@cisco.com", "type": "Secondary", "cvssData": {"version": "3.1", "vectorString": "CVSS:3.1/AV:L/AC:L/PR:L/UI:N/S:U/C:H/I:H/A:H", "baseScore": 7.1, "baseSeverity": "HIGH"}},
+            {"source": "nvd@nist.gov", "type": "Primary", "cvssData": {"version": "3.1", "vectorString": "CVSS:3.1/AV:L/AC:L/PR:L/UI:N/S:U/C:H/I:H/A:H", "baseScore": 7.8, "baseSeverity": "HIGH"}}
+          ]
+        },
+        "configurations": [
+          {
+            "operator": "AND",
+            "nodes": [
+              {"operator": "OR", "negate": false, "cpeMatch": [
+                {"vulnerable": true, "criteria": "cpe:2.3:a:cisco:secure_client:*:*:*:*:*:*:*:*", "versionStartIncluding": "5.0", "versionEndExcluding": "5.1.8.105", "matchCriteriaId": "0E1A7B6E-1C2B-4E5A-9F7B-0D4F0A0C1E21"}
+              ]},
+              {"operator": "OR", "negate": false, "cpeMatch": [
+                {"vulnerable": false, "criteria": "cpe:2.3:o:microsoft:windows:-:*:*:*:*:*:*:*", "matchCriteriaId": "A2572D17-1DE6-457B-99CC-64AFD54487EA"}
+              ]}
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "cve": {
+        "id": "CVE-2024-20337",
+        "sourceIdentifier": "psirt@cisco.com",
+        "published": "2024-03-06T17:15:09.920",
+        "lastModified": "2025-01-16T16:51:18.373",
+        "vulnStatus": "Analyzed",
+        "descriptions": [
+          {"lang": "en", "value": "A vulnerability in the SAML authentication process of Cisco Secure Client could allow an unauthenticated, remote attacker to conduct a carriage return line feed (CRLF) injection attack against a user."}
+        ],
+        "metrics": {
+          "cvssMetricV31": [
+            {"source": "nvd@nist.gov", "type": "Primary", "cvssData": {"version": "3.1", "vectorString": "CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:C/C:H/I:L/A:N", "baseScore": 8.2, "baseSeverity": "HIGH"}}
+          ]
+        },
+        "configurations": [
+          {
+            "nodes": [
+              {"operator": "OR", "negate": false, "cpeMatch": [
+                {"vulnerable": true, "criteria": "cpe:2.3:a:cisco:secure_client:*:*:*:*:*:*:*:*", "versionStartIncluding": "5.0", "versionEndExcluding": "5.1.2.42", "matchCriteriaId": "4C3B2B0E-2B85-4F5C-93B5-5C6A0B9D3E10"},
+                {"vulnerable": true, "criteria": "cpe:2.3:a:cisco:anyconnect_secure_mobility_client:*:*:*:*:*:*:*:*", "versionEndExcluding": "4.10.08025", "matchCriteriaId": "7D0D4F26-77A2-4B0B-8B1A-3B7A1E5A2C11"}
+              ]}
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "cve": {
+        "id": "CVE-2024-20391",
+        "sourceIdentifier": "psirt@cisco.com",
+        "published": "2024-05-15T18:15:10.520",
+        "lastModified": "2025-01-16T16:51:18.373",
+        "vulnStatus": "Analyzed",
+        "descriptions": [
+          {"lang": "en", "value": "A vulnerability in the Network Access Manager (NAM) module of Cisco Secure Client could allow an unauthenticated attacker with physical access to an affected device to elevate privileges to SYSTEM."}
+        ],
+        "metrics": {
+          "cvssMetricV31": [
+            {"source": "nvd@nist.gov", "type": "Primary", "cvssData": {"version": "3.1", "vectorString": "CVSS:3.1/AV:P/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H", "baseScore": 6.8, "baseSeverity": "MEDIUM"}}
+          ]
+        },
+        "configurations": [
+          {
+            "operator": "AND",
+            "nodes": [
+              {"operator": "OR", "negate": false, "cpeMatch": [
+                {"vulnerable": true, "criteria": "cpe:2.3:a:cisco:secure_client:*:*:*:*:*:*:*:*", "versionEndExcluding": "5.1.3.62", "matchCriteriaId": "1B1C9C1A-6E64-4C38-9DB2-0E4F14B2C0E7"}
+              ]},
+              {"operator": "OR", "negate": false, "cpeMatch": [
+                {"vulnerable": false, "criteria": "cpe:2.3:o:apple:iphone_os:-:*:*:*:*:*:*:*", "matchCriteriaId": "B5415705-33E5-46D5-8E4D-9EBADC8C5705"},
+                {"vulnerable": false, "criteria": "cpe:2.3:o:google:android:-:*:*:*:*:*:*:*", "matchCriteriaId": "F8B9FEC8-73B6-43B8-B24E-1F7C20D91D26"}
+              ]}
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "cve": {
+        "id": "CVE-2025-20999",
+        "sourceIdentifier": "psirt@cisco.com",
+        "published": "2025-09-10T17:15:10.000",
+        "lastModified": "2025-09-12T12:00:00.000",
+        "vulnStatus": "Awaiting Analysis",
+        "descriptions": [
+          {"lang": "en", "value": "A vulnerability in Cisco Secure Client affecting every version (no range published yet)."}
+        ],
+        "metrics": {},
+        "configurations": [
+          {"nodes": [{"operator": "OR", "negate": false, "cpeMatch": [
+            {"vulnerable": true, "criteria": "cpe:2.3:a:cisco:secure_client:*:*:*:*:*:*:*:*", "matchCriteriaId": "00000000-0000-0000-0000-000000000000"}
+          ]}]}
+        ]
+      }
+    }
+  ]
+}

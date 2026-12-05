@@ -3,6 +3,7 @@ package core
 import (
 	"context"
 	"regexp"
+	"sort"
 	"strings"
 	"time"
 )
@@ -492,6 +493,55 @@ type InventorySnapshotPruner interface {
 	// as ListInventorySnapshots orders) snapshots of deviceID with the given
 	// source and deletes the others. Returns the number deleted.
 	PruneInventorySnapshots(ctx context.Context, deviceID string, source CommandType, keep int) (int, error)
+}
+
+// PostureInventoryLister is implemented by stores that can return the
+// inventory a posture snapshot build reads in one call instead of one
+// ListInventorySnapshots call per device (issue #12: 1,600 round trips).
+// Optional: callers type-assert the Store and fall back to
+// ListInventorySnapshots.
+type PostureInventoryLister interface {
+	// PostureInventory maps Device.ID to exactly the snapshots
+	// ListInventorySnapshots(ctx, id, Page{Limit: window}) returns (same
+	// order, same fields), for every device except unenrolled devices
+	// without an active agent (posture never reads those), with one
+	// difference: InstalledApps, the bulk of a snapshot, is kept only on
+	//   - the first snapshot with Source InventorySourceAgent, and
+	//   - the first other snapshot whose Source is
+	//     CommandInstalledApplicationList or that has apps,
+	// which are the only app lists posture reads (posture.MDMRecords,
+	// posture.AgentRecords); it is nil on the others.
+	PostureInventory(ctx context.Context, window int) (map[string][]InventorySnapshot, error)
+}
+
+// PostureAppsKept reports, for list in ListInventorySnapshots order, which
+// snapshots keep InstalledApps under PostureInventoryLister's rule.
+func PostureAppsKept(list []InventorySnapshot) []bool {
+	keep := make([]bool, len(list))
+	agent, other := false, false
+	for i := range list {
+		switch {
+		case list[i].Source == InventorySourceAgent:
+			if !agent {
+				keep[i], agent = true, true
+			}
+		case !other && (list[i].Source == CommandInstalledApplicationList || len(list[i].InstalledApps) > 0):
+			keep[i], other = true, true
+		}
+	}
+	return keep
+}
+
+// SortInventorySnapshots orders snapshots as ListInventorySnapshots does:
+// CollectedAt descending, then ID ascending.
+func SortInventorySnapshots(list []InventorySnapshot) {
+	sort.Slice(list, func(i, j int) bool {
+		a, b := &list[i], &list[j]
+		if !a.CollectedAt.Equal(b.CollectedAt) {
+			return a.CollectedAt.After(b.CollectedAt)
+		}
+		return a.ID < b.ID
+	})
 }
 
 // AgentSnapshotsRetained is the number of agent inventory snapshots kept

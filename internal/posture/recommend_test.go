@@ -33,9 +33,9 @@ func (fakeIntel) AppVulnerabilities(_ string, a core.SourceApp) []core.Vulnerabi
 		fix = "130.0.5"
 	}
 	return []core.Vulnerability{
-		{CVE: "CVE-APP-1", Source: "nvd", Severity: core.SeverityCritical, Score: f(9.8), EPSS: f(0.6), App: "Google Chrome", AppName: a.Name, FixedIn: "139.0.1", Product: "Google Chrome " + a.Version,
+		{CVE: "CVE-APP-1", Source: "ordinode", Feed: "nvd", Severity: core.SeverityCritical, Score: f(9.8), EPSS: f(0.6), App: "Google Chrome", AppName: a.Name, FixedIn: "139.0.1", Product: "Google Chrome " + a.Version,
 			Remediation: []string{"Update Google Chrome to 139.0.1 or later"}},
-		{CVE: "CVE-APP-2", Source: "nvd", Severity: core.SeverityMedium, Score: f(5.0), App: "Google Chrome", AppName: a.Name, FixedIn: fix, Product: "Google Chrome " + a.Version},
+		{CVE: "CVE-APP-2", Source: "ordinode", Feed: "nvd", Severity: core.SeverityMedium, Score: f(5.0), App: "Google Chrome", AppName: a.Name, FixedIn: fix, Product: "Google Chrome " + a.Version},
 	}
 }
 
@@ -46,7 +46,7 @@ func TestMergeAppVulnerabilities(t *testing.T) {
 	if len(vs) != 3 {
 		t.Fatalf("%+v", vs)
 	}
-	if vs[0].CVE != "CVE-APP-1" || strings.Join(vs[0].Sources, ",") != "crowdstrike,nvd" || vs[0].App != "Google Chrome" || vs[0].FixedIn != "139.0.1" {
+	if vs[0].CVE != "CVE-APP-1" || strings.Join(vs[0].Sources, ",") != "crowdstrike,ordinode" || vs[0].Feed != "nvd" || vs[0].App != "Google Chrome" || vs[0].FixedIn != "139.0.1" {
 		t.Fatalf("merged %+v", vs[0])
 	}
 	if vs[1].EPSS == nil || *vs[1].EPSS != 0.25 {

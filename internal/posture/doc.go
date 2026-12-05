@@ -58,10 +58,14 @@
 // of 100 - risk. App targets: catalog approved version, else newest version
 // in the fleet (macOS built-in com.apple.* apps skipped except Safari).
 //
-// Caching and history (PatchOps compute()): the snapshot is reused until a
-// source sync finishes, feeds refresh, rules/dashboards/catalog change, an
-// agent/MDM device checks in (fingerprint of device count + newest
-// LastSeenAt + catalog), or 5 minutes pass. One posture history point per
+// Caching and history: stale-while-revalidate (issue #12, see
+// readSnapshot). Readers get the cached snapshot at once; a background
+// build (single flight) replaces it when it is 5 minutes old, the catalog
+// changes, or after Invalidate (source sync, feed refresh, device delete
+// or unenroll, every configuration save). Run builds at server start and
+// every 2 minutes, so check-ins show up within ~2 minutes. Only the first
+// build ever is waited for; Snapshot(fresh) (Sync now) builds and waits.
+// One posture history point per
 // server-local day (MetricSeriesPosture, 180 kept) and one count per
 // dashboard query per day (MetricSeriesQueryPrefix, 180 kept). Sample-fleet
 // mode is NOT ported (no fake data in the product; the generator lives in

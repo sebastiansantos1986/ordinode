@@ -104,9 +104,16 @@ type SensorInfo struct {
 // CVEs derived from the Apple SOFA / Microsoft MSRC feeds, enriched with
 // CISA KEV).
 type Vulnerability struct {
-	CVE      string   `json:"cve"`
-	Source   string   `json:"source,omitempty"`  // reporting source: "crowdstrike" | "apple" | "microsoft"
-	Sources  []string `json:"sources,omitempty"` // after merge: every source that reported it
+	CVE string `json:"cve"`
+	// Source is who found it on the device: VulnSourceCrowdStrike (vendor
+	// scan) or VulnSourceOrdinode (Ordinode's own scanner, docs/
+	// vuln-scanner.md). Sources, after the posture merge, lists every
+	// source that found it.
+	Source  string   `json:"source,omitempty"`
+	Sources []string `json:"sources,omitempty"`
+	// Feed is the public data an Ordinode finding comes from: "nvd"
+	// (apps), "apple" (macOS, SOFA) or "microsoft" (Windows, MSRC).
+	Feed     string   `json:"feed,omitempty"`
 	Severity string   `json:"severity"`
 	Score    *float64 `json:"score,omitempty"` // CVSS base score
 	ExPRT    string   `json:"exprt,omitempty"`
@@ -129,6 +136,12 @@ type Vulnerability struct {
 	Description string     `json:"description,omitempty"`
 	URL         string     `json:"url,omitempty"`
 }
+
+// Vulnerability sources.
+const (
+	VulnSourceCrowdStrike = "crowdstrike"
+	VulnSourceOrdinode    = "ordinode"
+)
 
 // SourceRecord is one device as one source reports it, normalized to the
 // shared shape (PatchOps' connector record). Ordinode MDM devices and agents
@@ -351,6 +364,7 @@ type Recommendation struct {
 	Priority    string   `json:"priority"`
 	TopCVEs     []string `json:"top_cves"`
 	Sources     []string `json:"sources"`
+	Feeds       []string `json:"feeds,omitempty"` // public data of Ordinode's findings
 	// Query lists the affected devices (Ordinode search).
 	Query string `json:"query,omitempty"`
 	// PlanApp is the update-plan Software clause (apps only).
@@ -691,6 +705,7 @@ type CVESummary struct {
 	Priority    string   `json:"priority"`
 	Products    []string `json:"products,omitempty"`
 	Sources     []string `json:"sources,omitempty"`
+	Feeds       []string `json:"feeds,omitempty"` // public data of Ordinode's findings ("nvd", "apple", "microsoft")
 	Devices     int      `json:"devices"`
 	FixedIn     string   `json:"fixed_in,omitempty"`
 	Remediation []string `json:"remediation,omitempty"`
@@ -848,6 +863,34 @@ type VulnerabilityReport struct {
 	IntelLoading    bool             `json:"intel_loading"`
 	IntelProgress   string           `json:"intel_progress,omitempty"`
 	Recommendations []Recommendation `json:"recommendations"`
+	// Comparison: Ordinode's scanner against CrowdStrike on the devices
+	// both cover (nil without CrowdStrike vulnerability data).
+	Comparison *ScannerComparison `json:"comparison,omitempty"`
+}
+
+// ScannerComparison counts device+CVE findings of Ordinode's scanner and
+// of CrowdStrike Spotlight on the devices that have both (an app
+// inventory and a CrowdStrike sensor), to judge false positives and
+// negatives.
+type ScannerComparison struct {
+	Devices      int `json:"devices"`
+	Both         int `json:"both"`
+	OrdinodeOnly int `json:"ordinode_only"`
+	// CrowdStrikeOnly counts CrowdStrike findings for products Ordinode
+	// scans (OS, curated apps) that Ordinode did not find; NotCovered
+	// those for products it does not scan.
+	CrowdStrikeOnly int                     `json:"crowdstrike_only"`
+	NotCovered      int                     `json:"not_covered"`
+	Products        []ScannerProductCompare `json:"products"` // most disagreement first (max 15)
+}
+
+// ScannerProductCompare is ScannerComparison for one product ("Google
+// Chrome", "macOS 15", "Windows build 26100").
+type ScannerProductCompare struct {
+	Product         string `json:"product"`
+	Both            int    `json:"both"`
+	OrdinodeOnly    int    `json:"ordinode_only"`
+	CrowdStrikeOnly int    `json:"crowdstrike_only"`
 }
 
 // FeedStatus is the state of one public feed.

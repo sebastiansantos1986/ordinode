@@ -8,12 +8,14 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/sebastiansantos1986/ordinode/internal/core"
+	"github.com/sebastiansantos1986/ordinode/internal/vulnscan"
 )
 
 func TestMatchProduct(t *testing.T) {
@@ -39,14 +41,14 @@ func TestMatchProduct(t *testing.T) {
 	}
 	for name, want := range cases {
 		got := ""
-		if p := matchProduct(name); p != nil {
+		if p := vulnscan.MatchName(name); p != nil && len(p.CPEs) > 0 {
 			got = p.ID
 		}
 		if got != want {
 			t.Errorf("%q: got %q want %q", name, got, want)
 		}
 	}
-	if v := cleanVersion("6.2.11 (45591)"); v != "6.2.11" {
+	if v := vulnscan.CleanVersion("6.2.11 (45591)"); v != "6.2.11" {
 		t.Errorf("cleanVersion %q", v)
 	}
 }
@@ -81,7 +83,7 @@ func TestParseNVD(t *testing.T) {
 		vuln("CVE-2019-0003", "2019-03-01T10:00:00.000", "Analyzed", 9.0, m("cpe:2.3:a:google:chrome:*:*:*:*:*:*:*:*", "versionEndExcluding", "80")),
 		vuln("CVE-2025-0004", "2025-04-01T10:00:00.000", "Analyzed", 5.0, m("cpe:2.3:a:google:chrome:*:*:*:*:*:*:*:*")),
 	)
-	page, entries, err := parseNVD(body, "google:chrome", cutoff)
+	page, entries, dropped, err := parseNVD(body, "google:chrome", cutoff)
 	if err != nil || page.TotalResults != 4 || len(entries) != 4 {
 		t.Fatalf("%v %+v %d", err, page, len(entries))
 	}
@@ -94,8 +96,11 @@ func TestParseNVD(t *testing.T) {
 			t.Errorf("%s should be dropped: %+v", id, entries[id])
 		}
 	}
+	if !dropped["CVE-2025-0002"] || !dropped["CVE-2019-0003"] || dropped["CVE-2025-0004"] {
+		t.Errorf("rejected and old CVEs are dropped for every CPE, a range-less one only has no data: %v", dropped)
+	}
 	// Escaped product names.
-	_, entries, _ = parseNVD(nvdJSON(1, 0, vuln("CVE-2025-1000", "2025-01-01T00:00:00", "Analyzed", 7,
+	_, entries, _, _ = parseNVD(nvdJSON(1, 0, vuln("CVE-2025-1000", "2025-01-01T00:00:00", "Analyzed", 7,
 		m(`cpe:2.3:a:notepad-plus-plus:notepad\+\+:8.6:*:*:*:*:*:*:*`))), `notepad-plus-plus:notepad\+\+`, cutoff)
 	if e := entries["CVE-2025-1000"]; e == nil || e.Ranges[0].Exact != "8.6" {
 		t.Fatalf("escaped cpe %+v", e)
@@ -105,11 +110,11 @@ func TestParseNVD(t *testing.T) {
 func TestRanges(t *testing.T) {
 	r := vrange{SI: "120", EE: "133.0.6943.53"}
 	for v, want := range map[string]bool{"119.9": false, "120": true, "133.0.6943.52": true, "133.0.6943.53": false, "134": false} {
-		if r.contains(v) != want {
+		if r.Contains(v) != want {
 			t.Errorf("%s: %v", v, !want)
 		}
 	}
-	if !(vrange{EI: "6.1.5"}).contains("6.1.5") || (vrange{SE: "6.1"}).contains("6.1") {
+	if !(vrange{EI: "6.1.5"}).Contains("6.1.5") || (vrange{SE: "6.1"}).Contains("6.1") {
 		t.Error("inclusive/exclusive bounds")
 	}
 }
@@ -261,5 +266,86 @@ func TestDisabled(t *testing.T) {
 	st, _ := s.Statuses(context.Background())
 	if st[0].State != core.SourceStateDisabled {
 		t.Fatal(st)
+	}
+}
+
+// TestScannerFixture runs the NVD side of Ordinode's scanner on a
+// recorded-shape NVD CVE API 2.0 page (testdata/nvd-secure-client.json):
+// a Windows-only CVE ("running on" Windows), a CVE for two CPEs of one
+// product, an iOS/Android-only CVE and a CVE without a version range.
+func TestScannerFixture(t *testing.T) {
+	body, err := os.ReadFile("testdata/nvd-secure-client.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cutoff := time.Date(2023, 12, 1, 0, 0, 0, 0, time.UTC)
+	_, entries, dropped, err := parseNVD(body, "cisco:secure_client", cutoff)
+	if err != nil || len(entries) != 4 {
+		t.Fatalf("%v %d", err, len(entries))
+	}
+	if e := entries["CVE-2025-20206"]; e == nil || len(e.Ranges) != 1 || strings.Join(e.Ranges[0].Platforms, ",") != "windows" || e.Score != 7.8 {
+		t.Fatalf("windows-only CVE: %+v", e)
+	}
+	if e := entries["CVE-2024-20337"]; e == nil || len(e.Ranges) != 1 || e.Ranges[0].Platforms != nil || e.Ranges[0].EE != "5.1.2.42" {
+		t.Fatalf("plain CVE (the AnyConnect CPE belongs to the other query): %+v", e)
+	}
+	if entries["CVE-2024-20391"] != nil || entries["CVE-2025-20999"] != nil || len(dropped) != 0 {
+		t.Fatal("mobile-only and range-less CVEs have no data")
+	}
+	_, any, _, _ := parseNVD(body, "cisco:anyconnect_secure_mobility_client", cutoff)
+	if e := any["CVE-2024-20337"]; e == nil || e.Ranges[0].EE != "4.10.08025" {
+		t.Fatalf("anyconnect CPE: %+v", e)
+	}
+
+	// Serve it as the NVD API for both CPEs of the product and scan
+	// inventory entries the way agents report them.
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/epss" {
+			w.Write(epssGz("CVE-2025-20206,0.0004,0.1", "CVE-2024-20337,0.012,0.8"))
+			return
+		}
+		switch r.URL.Query().Get("virtualMatchString") {
+		case "cpe:2.3:a:cisco:secure_client", "cpe:2.3:a:cisco:anyconnect_secure_mobility_client":
+			w.Write(body)
+		default:
+			w.Write(nvdJSON(0, 0))
+		}
+	}))
+	defer srv.Close()
+	s := New(Config{Enabled: true, Store: &memStore{m: map[core.FeedKind]*core.FeedState{}}, URLs: URLs{NVD: srv.URL + "/nvd", EPSS: srv.URL + "/epss"},
+		Clock: &clock{t: time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)}, Sleep: func(context.Context, time.Duration) error { return nil }})
+	if err := s.Refresh(context.Background(), true); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range s.Products() {
+		if p.ID == "secure-client" && p.CVEs != 2 {
+			t.Fatalf("secure client CVEs: %+v (a second CPE must not erase the first one's)", p)
+		}
+	}
+	ids := func(vs []core.Vulnerability) string {
+		var out []string
+		for _, v := range vs {
+			out = append(out, v.CVE+"@"+v.FixedIn)
+		}
+		return strings.Join(out, " ")
+	}
+	win := core.SourceApp{Name: "Cisco Secure Client - AnyConnect VPN", Version: "5.1.0.136", Publisher: "Cisco Systems, Inc."}
+	if got := ids(s.AppVulnerabilities("windows", win)); got != "CVE-2024-20337@5.1.2.42 CVE-2025-20206@5.1.8.105" {
+		t.Fatalf("windows 5.1.0.136: %s", got)
+	}
+	mac := core.SourceApp{Name: "Cisco Secure Client", Version: "5.1.0.136", BundleID: "com.cisco.secureclient.gui"}
+	if got := ids(s.AppVulnerabilities("macos", mac)); got != "CVE-2024-20337@5.1.2.42" {
+		t.Fatalf("macOS gets no Windows-only CVE: %s", got)
+	}
+	if got := s.AppVulnerabilities("windows", core.SourceApp{Name: "Cisco Secure Client", Version: "5.1.12.146", Publisher: "Cisco Systems, Inc."}); len(got) != 0 {
+		t.Fatalf("current version: %+v", got)
+	}
+	old := core.SourceApp{Name: "Cisco AnyConnect Secure Mobility Client", Version: "4.10.07061", Publisher: "Cisco Systems, Inc."}
+	vs := s.AppVulnerabilities("windows", old)
+	if ids(vs) != "CVE-2024-20337@4.10.08025" || vs[0].App != "Cisco Secure Client (AnyConnect)" || vs[0].EPSS == nil || vs[0].Severity != core.SeverityHigh {
+		t.Fatalf("anyconnect 4.10: %+v", vs)
+	}
+	if got := s.AppVulnerabilities("windows", core.SourceApp{Name: "Cisco Secure Client", Version: "5.0.1", Publisher: "Contoso"}); got != nil {
+		t.Fatal("another vendor's app")
 	}
 }

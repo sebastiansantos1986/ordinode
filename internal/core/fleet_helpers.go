@@ -27,18 +27,22 @@ import (
 //	CompareVersions("26.1", "26.1.0") == 0
 //	CompareVersions("2.0", "10.0") == -1
 func CompareVersions(a, b string) int {
-	ta, tb := versionTokens(a), versionTokens(b)
-	n := len(ta)
-	if len(tb) > n {
-		n = len(tb)
-	}
-	for i := 0; i < n; i++ {
-		l, r := "0", "0"
-		if i < len(ta) {
-			l = ta[i]
+	// Tokens are read in place (no slices): posture builds compare
+	// versions hundreds of thousands of times (issue #12).
+	a, b = strings.ToLower(strings.TrimSpace(a)), strings.ToLower(strings.TrimSpace(b))
+	i, j := 0, 0
+	for {
+		var l, r string
+		l, i = nextVersionToken(a, i)
+		r, j = nextVersionToken(b, j)
+		if l == "" && r == "" {
+			return 0
 		}
-		if i < len(tb) {
-			r = tb[i]
+		if l == "" {
+			l = "0"
+		}
+		if r == "" {
+			r = "0"
 		}
 		ln, lok := numericToken(l)
 		rn, rok := numericToken(r)
@@ -58,44 +62,40 @@ func CompareVersions(a, b string) int {
 			return c
 		}
 	}
+}
+
+// versionKind is 1 for an ASCII digit, 2 for a lower-case ASCII letter and
+// 0 for a separator (anything else, including non-ASCII bytes).
+func versionKind(c byte) int {
+	switch {
+	case c >= '0' && c <= '9':
+		return 1
+	case c >= 'a' && c <= 'z':
+		return 2
+	}
 	return 0
+}
+
+// nextVersionToken returns the run of digits or letters of s at or after
+// i and the index after it ("" at the end).
+func nextVersionToken(s string, i int) (string, int) {
+	for i < len(s) && versionKind(s[i]) == 0 {
+		i++
+	}
+	if i >= len(s) {
+		return "", i
+	}
+	start, kind := i, versionKind(s[i])
+	for i < len(s) && versionKind(s[i]) == kind {
+		i++
+	}
+	return s[start:i], i
 }
 
 // preReleaseTokens are letter parts that mark a pre-release.
 var preReleaseTokens = map[string]bool{
 	"a": true, "alpha": true, "b": true, "beta": true, "rc": true, "pre": true, "preview": true,
 	"dev": true, "snapshot": true, "nightly": true, "canary": true, "ea": true,
-}
-
-func versionTokens(s string) []string {
-	s = strings.ToLower(strings.TrimSpace(s))
-	var out []string
-	start, kind := -1, 0 // kind 1 = digits, 2 = letters
-	flush := func(end int) {
-		if start >= 0 {
-			out = append(out, s[start:end])
-		}
-		start, kind = -1, 0
-	}
-	for i, r := range s {
-		k := 0
-		switch {
-		case r >= '0' && r <= '9':
-			k = 1
-		case r >= 'a' && r <= 'z':
-			k = 2
-		}
-		if k == 0 {
-			flush(i)
-			continue
-		}
-		if k != kind {
-			flush(i)
-			start, kind = i, k
-		}
-	}
-	flush(len(s))
-	return out
 }
 
 func numericToken(t string) (string, bool) {

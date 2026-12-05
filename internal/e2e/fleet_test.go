@@ -299,6 +299,9 @@ func TestAgentFleetFlow(t *testing.T) {
 		t.Fatalf("plan before update: %+v", prog.Totals)
 	}
 	a.mustCall(200, "POST", core.PathAgentInventory, chromeInventory("131.0.6778.86"), nil)
+	// Posture serves its cached snapshot and picks up check-ins in the
+	// background (issue #12); "Sync now" rebuilds it at once.
+	e.mustAPI(200, "POST", "/posture/sync", map[string]any{"full": false}, nil)
 	e.mustAPI(200, "GET", "/update-plans/"+plan.ID, nil, &prog)
 	if prog.Totals.Updated != 1 {
 		t.Fatalf("plan after update: %+v", prog.Totals)

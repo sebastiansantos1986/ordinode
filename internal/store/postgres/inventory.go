@@ -28,6 +28,29 @@ func (s *Store) AddInventorySnapshot(ctx context.Context, snap *core.InventorySn
 	return mapErr(err, "add inventory snapshot")
 }
 
+// scanSnapshot reads one row of snapshotCols.
+func scanSnapshot(rows *sql.Rows) (core.InventorySnapshot, error) {
+	var (
+		sn        core.InventorySnapshot
+		id        string
+		dev       string
+		cmd       string
+		source    string
+		data      sql.NullString
+		collected time.Time
+	)
+	if err := rows.Scan(&id, &dev, &cmd, &source, &collected, &data); err != nil {
+		return sn, mapErr(err, "scan inventory snapshot")
+	}
+	if err := jsonScan(data, &sn); err != nil {
+		return sn, err
+	}
+	// Columns are authoritative for the indexed fields.
+	sn.ID, sn.DeviceID, sn.CommandID, sn.Source = id, dev, cmd, core.CommandType(source)
+	sn.CollectedAt = collected.UTC()
+	return sn, nil
+}
+
 func (s *Store) ListInventorySnapshots(ctx context.Context, deviceID string, p core.Page) ([]core.InventorySnapshot, error) {
 	w := where{}
 	w.add("device_id = ?", deviceID)
@@ -39,27 +62,65 @@ func (s *Store) ListInventorySnapshots(ctx context.Context, deviceID string, p c
 	defer rows.Close()
 	var out []core.InventorySnapshot
 	for rows.Next() {
-		var (
-			sn        core.InventorySnapshot
-			id        string
-			dev       string
-			cmd       string
-			source    string
-			data      sql.NullString
-			collected time.Time
-		)
-		if err := rows.Scan(&id, &dev, &cmd, &source, &collected, &data); err != nil {
-			return nil, mapErr(err, "list inventory snapshots")
-		}
-		if err := jsonScan(data, &sn); err != nil {
+		sn, err := scanSnapshot(rows)
+		if err != nil {
 			return nil, fmt.Errorf("list inventory snapshots: %w", err)
 		}
-		// Columns are authoritative for the indexed fields.
-		sn.ID, sn.DeviceID, sn.CommandID, sn.Source = id, dev, cmd, core.CommandType(source)
-		sn.CollectedAt = collected.UTC()
 		out = append(out, sn)
 	}
 	return out, mapErr(rows.Err(), "list inventory snapshots")
+}
+
+var _ core.PostureInventoryLister = (*Store)(nil)
+
+// sqlPostureInventory: the newest $1 snapshots of each device (the
+// ListInventorySnapshots order, served by inventory_device_collected_idx),
+// skipping unenrolled devices without an active agent. The app list is
+// sent only for the rows core.PostureAppsKept names (picked in "apps" with
+// the same rule); the other rows' documents are sent without it, so only
+// small documents cross the wire and get decoded.
+const sqlPostureInventory = `
+WITH w AS (
+	SELECT s.id, s.device_id, s.source,
+		ROW_NUMBER() OVER (PARTITION BY s.device_id ORDER BY s.collected_at DESC, s.id COLLATE "C" ASC) AS rn
+	FROM inventory_snapshots s
+	WHERE s.device_id NOT IN (SELECT d.id FROM devices d WHERE d.status = 'unenrolled'
+		AND NOT EXISTS (SELECT 1 FROM agents a WHERE a.device_id = d.id AND a.status = 'active'))
+), r AS (
+	SELECT * FROM w WHERE rn <= $1
+), apps AS (
+	SELECT DISTINCT ON (r.device_id, r.source = 'Agent') r.id
+	FROM r JOIN inventory_snapshots s ON s.id = r.id
+	WHERE r.source IN ('Agent', 'InstalledApplicationList')
+		OR (jsonb_typeof(s.data->'installed_apps') = 'array' AND jsonb_array_length(s.data->'installed_apps') > 0)
+	ORDER BY r.device_id, r.source = 'Agent', r.rn
+)
+SELECT s.id, s.device_id, s.command_id, s.source, s.collected_at,
+	CASE WHEN s.id IN (SELECT id FROM apps) THEN s.data::text ELSE (s.data - 'installed_apps')::text END
+FROM r JOIN inventory_snapshots s ON s.id = r.id`
+
+// PostureInventory implements core.PostureInventoryLister in one query.
+func (s *Store) PostureInventory(ctx context.Context, window int) (map[string][]core.InventorySnapshot, error) {
+	rows, err := s.db.QueryContext(ctx, sqlPostureInventory, core.Page{Limit: window}.Normalize().Limit)
+	if err != nil {
+		return nil, mapErr(err, "posture inventory")
+	}
+	defer rows.Close()
+	out := map[string][]core.InventorySnapshot{}
+	for rows.Next() {
+		sn, err := scanSnapshot(rows)
+		if err != nil {
+			return nil, fmt.Errorf("posture inventory: %w", err)
+		}
+		out[sn.DeviceID] = append(out[sn.DeviceID], sn)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, mapErr(err, "posture inventory")
+	}
+	for _, list := range out {
+		core.SortInventorySnapshots(list)
+	}
+	return out, nil
 }
 
 var _ core.InventorySnapshotPruner = (*Store)(nil)

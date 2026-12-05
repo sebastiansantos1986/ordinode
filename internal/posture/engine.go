@@ -8,6 +8,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/sebastiansantos1986/ordinode/internal/core"
@@ -364,9 +365,39 @@ var (
 	reWhitespaces = regexp.MustCompile(`\s+`)
 )
 
+// appKeys memoizes AppKey. A snapshot build calls it for every app of
+// every device several times (baselines, findings, rules, conflicts), and
+// the same few thousand names repeat across the fleet; the five regexps
+// made it the most expensive step of a build (issue #12: ~4 s of ~6 s on
+// 1,600 devices). The cache is cleared when it grows past appKeyCacheMax
+// so odd names cannot grow it without bound.
+var appKeys struct {
+	sync.RWMutex
+	m map[string]string
+}
+
+const appKeyCacheMax = 50000
+
 // AppKey normalizes an app display name for fleet-wide comparison (".app",
 // "(x64)", trailing versions such as "7-Zip 25.01", "update N" removed).
 func AppKey(name string) string {
+	appKeys.RLock()
+	k, ok := appKeys.m[name]
+	appKeys.RUnlock()
+	if ok {
+		return k
+	}
+	k = appKey(name)
+	appKeys.Lock()
+	if appKeys.m == nil || len(appKeys.m) >= appKeyCacheMax {
+		appKeys.m = make(map[string]string, 1024)
+	}
+	appKeys.m[name] = k
+	appKeys.Unlock()
+	return k
+}
+
+func appKey(name string) string {
 	s := strings.ToLower(name)
 	s = reAppSuffix.ReplaceAllString(s, "")
 	s = reAppArch.ReplaceAllString(s, "")
@@ -1008,8 +1039,15 @@ func appFindings(d *core.FleetDevice, baselines map[string]*appBaseline) []core.
 	return behind
 }
 
-// localeLess approximates JavaScript localeCompare for ASCII names.
+// localeLess approximates JavaScript localeCompare for ASCII names. ASCII
+// names are compared without allocating (it sorts every device's apps).
 func localeLess(a, b string) bool {
+	if c, ok := compareASCIIFold(a, b); ok {
+		if c != 0 {
+			return c < 0
+		}
+		return a < b
+	}
 	la, lb := strings.ToLower(a), strings.ToLower(b)
 	if la != lb {
 		return la < lb
@@ -1017,10 +1055,42 @@ func localeLess(a, b string) bool {
 	return a < b
 }
 
-// mergeVulnerabilities combines vendor (CrowdStrike) CVEs, the OS CVEs of
-// the public feeds and the app CVEs of the intel feeds (NVD, for apps in
-// its catalog), and adds EPSS scores; nil when no source has data for the
-// device.
+// compareASCIIFold compares strings.ToLower(a) and strings.ToLower(b) when
+// both are ASCII (ok false otherwise).
+func compareASCIIFold(a, b string) (int, bool) {
+	lower := func(c byte) byte {
+		if c >= 'A' && c <= 'Z' {
+			return c + 'a' - 'A'
+		}
+		return c
+	}
+	for i := 0; i < len(a) || i < len(b); i++ {
+		if i < len(a) && a[i] >= 0x80 || i < len(b) && b[i] >= 0x80 {
+			return 0, false
+		}
+		switch {
+		case i >= len(a):
+			return -1, true
+		case i >= len(b):
+			return 1, true
+		}
+		if x, y := lower(a[i]), lower(b[i]); x != y {
+			if x < y {
+				return -1, true
+			}
+			return 1, true
+		}
+	}
+	return 0, true
+}
+
+// mergeVulnerabilities combines vendor (CrowdStrike) CVEs with the
+// findings of Ordinode's own scanner (docs/vuln-scanner.md): OS CVEs from
+// the public feeds (Apple, Microsoft) and app CVEs from NVD for the
+// curated products. One entry per CVE: a CVE both report keeps the vendor
+// entry and gains the "ordinode" source, its feed, fixed-in version, KEV
+// flag and missing CVSS score. Adds KEV and EPSS; nil when no source has
+// data for the device.
 func mergeVulnerabilities(d *core.FleetDevice, feeds core.FeedService, intel core.IntelService) []core.Vulnerability {
 	vendor := d.Vulnerabilities
 	var fromFeeds []core.Vulnerability
@@ -1040,7 +1110,7 @@ func mergeVulnerabilities(d *core.FleetDevice, feeds core.FeedService, intel cor
 	out := []core.Vulnerability{}
 	index := map[string]int{}
 	for _, v := range vendor {
-		v.Sources = []string{firstNonEmpty(v.Source, "crowdstrike")}
+		v.Sources = []string{firstNonEmpty(v.Source, core.VulnSourceCrowdStrike)}
 		if i, ok := index[v.CVE]; ok {
 			out[i] = v
 			continue
@@ -1055,7 +1125,10 @@ func mergeVulnerabilities(d *core.FleetDevice, feeds core.FeedService, intel cor
 				if !containsStr(e.Sources, v.Source) {
 					e.Sources = append(e.Sources, v.Source)
 				}
-				if e.FixedIn == "" || (v.Source == "nvd" && v.FixedIn != "" && core.CompareVersions(v.FixedIn, e.FixedIn) > 0) {
+				if e.Feed == "" {
+					e.Feed = v.Feed
+				}
+				if e.FixedIn == "" || (v.Feed == string(core.FeedNVD) && v.FixedIn != "" && core.CompareVersions(v.FixedIn, e.FixedIn) > 0) {
 					if v.FixedIn != "" {
 						e.FixedIn = v.FixedIn
 					}
@@ -1720,7 +1793,7 @@ func Compute(records []core.SourceRecord, in Input) (*core.PostureSnapshot, erro
 func aggregateVulnerabilities(devices []core.FleetDevice) core.VulnAggregate {
 	type entry struct {
 		core.CVESummary
-		products, remediation, kbs, sources []string
+		products, remediation, kbs, sources, feeds []string
 	}
 	addUnique := func(list *[]string, v string) {
 		for _, x := range *list {
@@ -1747,10 +1820,13 @@ func aggregateVulnerabilities(devices []core.FleetDevice) core.VulnAggregate {
 			}
 			srcs := v.Sources
 			if srcs == nil {
-				srcs = []string{firstNonEmpty(v.Source, "crowdstrike")}
+				srcs = []string{firstNonEmpty(v.Source, core.VulnSourceCrowdStrike)}
 			}
 			for _, s := range srcs {
 				addUnique(&e.sources, s)
+			}
+			if v.Feed != "" {
+				addUnique(&e.feeds, v.Feed)
 			}
 			if e.Exploit == "" && v.Exploit != "" {
 				e.Exploit = v.Exploit
@@ -1790,7 +1866,7 @@ func aggregateVulnerabilities(devices []core.FleetDevice) core.VulnAggregate {
 		c := e.CVESummary
 		c.Products = e.products[:min(6, len(e.products))]
 		c.Remediation = e.remediation[:min(3, len(e.remediation))]
-		c.KBs, c.Sources = e.kbs, e.sources
+		c.KBs, c.Sources, c.Feeds = e.kbs, e.sources, e.feeds
 		c.Risk = core.VulnRisk(c.Severity, c.Score, c.EPSS, c.KEV, c.Exploit)
 		c.Priority = core.VulnPriority(c.Risk)
 		list = append(list, c)

@@ -458,8 +458,8 @@ func (f feedFake) OSVulnerabilities(platform, osName, v string) []core.Vulnerabi
 			return []core.Vulnerability{}
 		}
 		return []core.Vulnerability{
-			{CVE: "CVE-2026-111497", Source: "apple", Severity: "critical", Exploit: "Actively used", KEV: true, Product: "macOS " + v, Status: "open", FixedIn: "26.7.3"},
-			{CVE: "CVE-2026-113960", Source: "apple", Severity: "medium", Product: "macOS " + v, Status: "open", FixedIn: "26.7.3"},
+			{CVE: "CVE-2026-111497", Source: "ordinode", Feed: "apple", Severity: "critical", Exploit: "Actively used", KEV: true, Product: "macOS " + v, Status: "open", FixedIn: "26.7.3"},
+			{CVE: "CVE-2026-113960", Source: "ordinode", Feed: "apple", Severity: "medium", Product: "macOS " + v, Status: "open", FixedIn: "26.7.3"},
 		}
 	case platform == "macos" && strings.HasPrefix(v, "27."):
 		return []core.Vulnerability{}
@@ -468,7 +468,7 @@ func (f feedFake) OSVulnerabilities(platform, osName, v string) []core.Vulnerabi
 		if ubr >= 9974 {
 			return []core.Vulnerability{}
 		}
-		return []core.Vulnerability{{CVE: "CVE-2026-50001", Source: "microsoft", Severity: "critical", Exploit: "Actively used",
+		return []core.Vulnerability{{CVE: "CVE-2026-50001", Source: "ordinode", Feed: "microsoft", Severity: "critical", Exploit: "Actively used",
 			Product: osName + " " + v, KBs: []string{"KB5070001"}, FixedIn: "10.0.26200.9974", Remediation: []string{"Install KB5070001 (build 26200.9974)"}}}
 	}
 	return nil
@@ -493,7 +493,7 @@ func TestFeedCVEsMergeWithKEV(t *testing.T) {
 			macVuln = &h["MACFEED001"].Vulnerabilities[i]
 		}
 	}
-	if macVuln == nil || !macVuln.KEV || macVuln.Severity != "critical" || !reflect.DeepEqual(macVuln.Sources, []string{"apple"}) {
+	if macVuln == nil || !macVuln.KEV || macVuln.Severity != "critical" || !reflect.DeepEqual(macVuln.Sources, []string{"ordinode"}) || macVuln.Feed != "apple" {
 		t.Fatalf("mac vuln = %+v", macVuln)
 	}
 	if h["MACFEED001"].OSStatus != "update_available" || !strings.Contains(hasIssue(h["MACFEED001"], "os_update_available").Detail, "latest Apple release") {
@@ -526,14 +526,14 @@ func TestFeedCVEsMergeWithKEV(t *testing.T) {
 	})
 	snap = compute(t, []core.SourceRecord{win("WINFEED001", "10.0.26200.9711", nil), cs}, Input{Feeds: feeds, Published: feeds.Baselines()})
 	vulns := snap.Devices[0].Vulnerabilities
-	if len(vulns) != 2 || !reflect.DeepEqual(vulns[0].Sources, []string{"crowdstrike", "microsoft"}) || vulns[0].FixedIn != "10.0.26200.9974" {
+	if len(vulns) != 2 || !reflect.DeepEqual(vulns[0].Sources, []string{"crowdstrike", "ordinode"}) || vulns[0].Feed != "microsoft" || vulns[0].FixedIn != "10.0.26200.9974" {
 		t.Fatalf("merged = %+v", vulns)
 	}
 	if !vulns[1].KEV || vulns[1].Exploit != "Actively used" || !reflect.DeepEqual(vulns[1].Sources, []string{"crowdstrike"}) {
 		t.Fatalf("kev enrichment = %+v", vulns[1])
 	}
 	agg := snap.Vulnerabilities
-	if agg.Unique != 2 || agg.Total != 2 || !reflect.DeepEqual(agg.List[0].Sources, []string{"crowdstrike", "microsoft"}) && !reflect.DeepEqual(agg.List[1].Sources, []string{"crowdstrike", "microsoft"}) {
+	if agg.Unique != 2 || agg.Total != 2 || !reflect.DeepEqual(agg.List[1].Sources, []string{"crowdstrike", "ordinode"}) || !reflect.DeepEqual(agg.List[1].Feeds, []string{"microsoft"}) {
 		t.Fatalf("aggregate = %+v", agg)
 	}
 }

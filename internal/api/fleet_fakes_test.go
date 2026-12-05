@@ -131,7 +131,7 @@ type fakeSources struct {
 }
 
 func (f *fakeSources) Statuses(context.Context) ([]core.SourceStatus, error) {
-	return []core.SourceStatus{{Source: core.SourceJamf, Label: "Jamf Pro"}}, f.err
+	return []core.SourceStatus{{Source: core.SourceJamf, Label: "Jamf Pro", Configured: true}}, f.err
 }
 func (f *fakeSources) Status(_ context.Context, k core.SourceKind) (*core.SourceStatus, error) {
 	return &core.SourceStatus{Source: k}, f.err

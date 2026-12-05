@@ -161,13 +161,33 @@ func compare(typ string, actual any, op string, expected []string, list bool, no
 	case "not_contains_any", "not_contains_all", "not_starts_with", "not_ends_with":
 		return !compare(typ, actual, strings.TrimPrefix(op, "not_"), expected, list, now)
 	}
-	if typ == typeList {
+	// A multi-valued string field (Vulnerability.Source) compares like a
+	// list: "=" matches any value, "!=" none; it keeps the string
+	// operators (starts_with, not_contains, exists).
+	if _, multi := actual.([]string); multi || typ == typeList {
 		items, _ := actual.([]string)
 		switch op {
 		case "exists":
 			return len(items) > 0
 		case "not_exists":
 			return len(items) == 0
+		}
+		if op == "contains_all" {
+			// Every expected value is contained by some value ("found by
+			// both scanners": Source contains_all (crowdstrike, ordinode)).
+			for _, want := range expected {
+				found := false
+				for _, item := range items {
+					if compare(typeString, item, "contains", []string{want}, false, now) {
+						found = true
+						break
+					}
+				}
+				if !found {
+					return false
+				}
+			}
+			return true
 		}
 		negative := op == "!=" || op == "not_in" || op == "not_contains"
 		positive := map[string]string{"!=": "=", "not_in": "in", "not_contains": "contains"}[op]
@@ -488,7 +508,8 @@ var suggestions = map[string][]string{
 	"Device.Architecture":        {"arm64", "x86_64"}, "Device.OSRelease": {"11", "10", "27", "26", "15"},
 	"Vulnerability.Severity":      {"critical", "high", "medium", "low"},
 	"Vulnerability.ExploitStatus": {"Actively used", "Easily accessible", "Available", "Unproven"},
-	"Vulnerability.Source":        {"apple", "microsoft", "crowdstrike"}, "MissingPatch.Method": {"build", "spotlight"},
+	"Vulnerability.Source":        {"ordinode", "crowdstrike", "apple", "microsoft", "nvd"}, "Vulnerability.Feed": {"apple", "microsoft", "nvd"},
+	"MissingPatch.Method": {"build", "spotlight"},
 	"SoftwareRule.Status": {"installed", "missing", "unknown"}, "Issue.Severity": {"critical", "high", "medium", "low"},
 }
 
