@@ -1188,6 +1188,8 @@
         return [
           { label: 'Update inventory', onSelect: function () { massConfirm('refresh'); } },
           { label: 'Restart computers', onSelect: function () { massConfirm('restart'); } },
+          // Windows lock through the agent is per computer only (no bulk / group lock until the
+          // security review); this mass action stays the macOS MDM lock.
           { label: 'Lock computers (macOS only)', disabled: !macs, title: macs ? null : 'Select at least one Mac: remote lock is not supported for Windows.',
             onSelect: function () { massConfirm('lock'); } },
           { label: 'Wipe computers', danger: true, onSelect: function () { massConfirm('wipe'); } },
@@ -1414,11 +1416,15 @@
         soft(get('/profiles', { platform: d.platform, limit: 500 })),
         soft(get('/audit', { action: 'command.queued', limit: 500 })),
         soft(get('/devices/' + did + '/enrollments')),
-        d.enrollment_token_id ? get('/enrollment-tokens/' + enc(d.enrollment_token_id)).catch(function () { return null; }) : Promise.resolve(null)
+        d.enrollment_token_id ? get('/enrollment-tokens/' + enc(d.enrollment_token_id)).catch(function () { return null; }) : Promise.resolve(null),
+        // Windows: remote lock goes through the Ordinode Agent (null when there is none / feature off).
+        d.platform === 'windows' ? get('/devices/' + did + '/agent').catch(function () { return null; }) : Promise.resolve(null),
+        d.platform === 'windows' ? get('/devices/' + did + '/remote-lock').catch(function () { return null; }) : Promise.resolve(null)
       ]).then(function (r) {
         renderDevice(ctx, d, {
           snaps: items(r[0]), assignments: items(r[1]), cmds: items(r[2]), cmdNext: r[2] && r[2].next_offset,
-          profiles: items(r[3]), audit: items(r[4]), enrollments: items(r[5]), token: r[6]
+          profiles: items(r[3]), audit: items(r[4]), enrollments: items(r[5]), token: r[6],
+          agent: r[7] && r[7].status === 'active' ? r[7] : null, lock: r[8]
         });
       });
     });
@@ -1666,6 +1672,16 @@
     // ---- Management tab ----
     var confirmSlot = h('div', { 'aria-live': 'polite' });
     function done(label) { return function () { toast(label); ctx.reload(); }; }
+    // Windows: lock / unlock through the Ordinode Agent (remote lock card below).
+    function winLockButton() {
+      if (!data.agent) {
+        return button('Lock computer', null, '', { disabled: true, title: 'Install the Ordinode Agent on this PC to lock it.', 'aria-describedby': 'winlock-note' });
+      }
+      if (remoteLockActive(data.lock)) {
+        return button('Unlock computer', function () { openUnlockDialog(confirmSlot, d, name, ctx); }, '', { 'data-write': true });
+      }
+      return button('Lock computer', function () { openLockDialog(confirmSlot, d, name, ctx); }, '', { 'data-write': true });
+    }
     var cmdButtons = [
       actionButton('Update inventory', '', function () { return deviceAction(d, 'refresh').then(done('Inventory update queued')); }, { disabled: !enrolled }),
       button('Restart computer', function () {
@@ -1684,9 +1700,7 @@
           confirmLabel: 'Lock', pin: true, message: true,
           onConfirm: function (v) { return deviceAction(d, 'lock', { pin: v.pin, message: v.message || undefined }).then(done('Lock queued')); }
         });
-      }, '', { disabled: !enrolled, 'data-write': true }) : button('Lock computer', null, '', {
-        disabled: true, title: 'Remote lock is not supported for Windows computers in this version.', 'aria-describedby': 'winlock-note'
-      }),
+      }, '', { disabled: !enrolled, 'data-write': true }) : winLockButton(),
       button('Wipe computer', function () {
         openConfirm(confirmSlot, {
           title: 'Wipe ' + name + '?',
@@ -1747,10 +1761,11 @@
     });
     panels.management = h('div', { role: 'tabpanel', id: 'panel-management', 'aria-labelledby': 'tab-management', class: 'mgmt' },
       notice,
+      !isMac && (data.agent || (data.lock && data.lock.status !== 'none')) ? remoteLockCard(d, name, data.lock, ctx) : null,
       h('section', { class: 'card', 'aria-labelledby': 'mgmt-title' },
         h('h2', { id: 'mgmt-title', text: 'Management commands' }),
         h('div', { class: 'cmd-grid' }, cmdButtons),
-        !isMac ? h('p', { class: 'cmd-note', id: 'winlock-note', text: 'Remote lock is not supported for Windows computers in this version. Use Wipe computer for a lost PC.' }) : null,
+        !isMac && !data.agent ? h('p', { class: 'cmd-note', id: 'winlock-note', text: 'Windows PCs are locked through the Ordinode Agent (Windows MDM has no remote lock). Install the agent on this PC to lock it; use Wipe computer for a lost PC without the agent.' }) : null,
         h('p', { class: 'cmd-note', text: 'A computer that is still enrolled cannot enroll again (for example after reinstalling macOS or resetting Windows) ' +
           'until you allow re-enrollment, so a leaked enrollment secret cannot take over an existing computer.' }),
         d.reenroll_allowed_until ? h('p', { class: 'notice', text: 'Re-enrollment allowed until ' + fmtTime(d.reenroll_allowed_until) + '.' }) : null,
@@ -1831,6 +1846,144 @@
 
   // Inline confirmation panel (role=dialog) with optional PIN / message /
   // type-to-confirm fields.
+  // ---------------------------------------------------------------------
+  // Remote lock of Windows PCs through the Ordinode Agent (issue #19,
+  // docs/remote-lock-windows.md). One computer at a time: bulk / group lock
+  // is deliberately not offered until the security review (Shield) has
+  // looked at it — do not add it to the mass actions menu before that.
+
+  // remoteLockActive: locked, or a lock waiting for the agent.
+  function remoteLockActive(l) { return !!(l && l.action === 'lock' && (l.status === 'sent' || l.status === 'locked')); }
+
+  function remoteLockStatus(l) {
+    if (!l || l.status === 'none') return statusText('Not locked', 'gray');
+    if (l.action === 'lock') {
+      if (l.status === 'sent') return statusText(l.delivered_at ? 'Locking…' : 'Lock queued', 'orange');
+      if (l.status === 'locked') return statusText('Locked', 'red');
+      if (l.status === 'failed') return statusText('Lock failed', 'red');
+    } else {
+      if (l.status === 'sent') return statusText(l.delivered_at ? 'Unlocking…' : 'Unlock queued', 'orange');
+      if (l.status === 'unlocked') return statusText('Unlocked', 'green');
+      if (l.status === 'failed') return statusText('Unlock failed', 'red');
+    }
+    return statusText(String(l.status), 'gray');
+  }
+
+  function unlockedViaLabel(v) {
+    return v === 'break_glass' ? 'Unlock code at the sign-in screen' : v === 'local' ? 'On the computer (agent reinstalled or removed)' : v === 'console' ? 'Console' : (v || '—');
+  }
+
+  function breakGlassLabel(v) {
+    return v === 'ready' ? 'Ready' : v === 'unavailable' ? 'Not available on this PC (see the error)' : v === 'used' ? 'Used' : 'Waiting for the agent';
+  }
+
+  function remoteLockCard(d, name, l, ctx) {
+    var slot = h('div', { 'aria-live': 'polite' });
+    var codeSlot = h('div', { 'aria-live': 'polite' });
+    var active = remoteLockActive(l);
+    var rows = present([
+      ['Status', remoteLockStatus(l)],
+      ['Message on the sign-in screen', l && l.status !== 'none' ? l.message : undefined],
+      ['Locked by', l && l.locked_by ? actorLabel(l.locked_by) : undefined],
+      ['Reason', l && l.lock_reason ? l.lock_reason : undefined],
+      ['Requested', l && l.requested_at ? timeEl(l.requested_at, false) : undefined],
+      ['Locked at (computer)', l && l.locked_at ? timeEl(l.locked_at, false) : undefined],
+      ['Unlock requested by', l && l.unlock_requested_by ? actorLabel(l.unlock_requested_by) + (l.unlock_reason ? ': ' + l.unlock_reason : '') : undefined],
+      ['Unlocked at', l && l.unlocked_at ? timeEl(l.unlocked_at, false) : undefined],
+      ['Unlocked through', l && l.unlocked_via ? unlockedViaLabel(l.unlocked_via) : undefined],
+      ['Unlock code (break-glass)', active ? breakGlassLabel(l.break_glass) : undefined],
+      ['Error', l && l.error ? l.error : undefined]
+    ]);
+    // Lock / Unlock of an active lock are in the Management commands grid; a failed request can be
+    // unlocked (cleaned up) from here.
+    var buttons = [];
+    if (l && l.status === 'failed') {
+      buttons.push(button('Unlock computer', function () { openUnlockDialog(slot, d, name, ctx); }, '', { 'data-write': true }));
+    }
+    if (active && l.code_available) {
+      buttons.push(actionButton('Show unlock code', 'btn-danger-outline', function () {
+        return api('POST', '/devices/' + enc(d.id) + '/remote-lock/unlock-code', {}).then(function (c) { showUnlockCode(codeSlot, c); });
+      }, { 'aria-describedby': 'unlock-code-note' }));
+    }
+    return h('section', { class: 'card', 'aria-labelledby': 'rlock-title' },
+      h('h2', { id: 'rlock-title', text: 'Remote lock' }),
+      h('p', { class: 'cmd-note', text: 'Locking signs every user out of ' + name + ' and blocks sign-in until you unlock it here, at the agent’s next check (about 2 minutes). ' +
+        'It does not protect the data on the disk: Safe Mode, the recovery environment or booting from USB get around it. BitLocker is the real protection.' }),
+      kvGrid(rows),
+      buttons.length ? h('div', { class: 'actions' }, buttons) : null,
+      active && l.code_available ? h('p', { class: 'cmd-note', id: 'unlock-code-note', text: 'The unlock code lets the user unlock the PC once, even offline. Only read it to a user you have verified. Showing it is recorded in the audit log.' }) : null,
+      codeSlot, slot);
+  }
+
+  function showUnlockCode(slot, c) {
+    clear(slot);
+    var hide = button('Hide code', function () { clear(slot); });
+    var panel = h('div', { class: 'confirm', role: 'group', 'aria-label': 'Unlock code' },
+      h('div', { class: 'secret' }, h('code', { class: 'mono', text: c.code }), button('Copy', function () { copyText(c.code, 'Unlock code'); }, 'btn-small'), hide),
+      h('p', { text: 'On the locked PC: at the sign-in screen choose Other user, type .\\' + c.account + ' as the user name and this code as the password ' +
+        '(capital letters, with the dashes). The PC unlocks within about a minute and signs that account out again; the user then signs in normally. The code works once.' }));
+    slot.append(panel);
+    hide.focus();
+  }
+
+  function openLockDialog(slot, d, name, ctx) {
+    clear(slot);
+    var titleId = nextId('dlg');
+    var errEl = h('p', { class: 'form-error', role: 'alert' });
+    var msg = h('textarea', { rows: '3', maxlength: '500', placeholder: 'This computer has been locked by your IT department. Please contact IT support.' });
+    var reason = h('input', { type: 'text', maxlength: '500', required: true, autocomplete: 'off' });
+    var typed = h('input', { type: 'text', autocomplete: 'off', spellcheck: 'false', required: true, placeholder: name });
+    var prev = document.activeElement;
+    function close() { clear(slot); if (prev && prev.focus && document.contains(prev)) prev.focus(); }
+    var ok = button('Lock ' + name, null, 'btn-danger');
+    ok.addEventListener('click', busy(ok, function () {
+      errEl.textContent = '';
+      if (!reason.value.trim()) { errEl.textContent = 'Enter a reason (it goes to the audit log).'; reason.focus(); return null; }
+      if (typed.value.trim().toLowerCase() !== String(name).trim().toLowerCase()) { errEl.textContent = 'Type ' + name + ' to confirm.'; typed.focus(); return null; }
+      return api('POST', '/devices/' + enc(d.id) + '/remote-lock', { message: msg.value.trim(), reason: reason.value.trim(), confirm_name: typed.value.trim() })
+        .then(function () { clear(slot); toast('Lock queued: ' + name + ' locks at the agent’s next check'); ctx.reload(); }, function (e) { errEl.textContent = errMsg(e); });
+    }));
+    var panel = h('div', { class: 'confirm confirm-danger', role: 'dialog', 'aria-modal': 'false', 'aria-labelledby': titleId },
+      h('h3', { id: titleId, text: 'Lock ' + name + '?' }),
+      h('p', { text: 'At its next check (about 2 minutes) the Ordinode Agent signs every user out of ' + name + ' (unsaved work is lost) and signs out anyone who signs in, until you unlock it here. ' +
+        'Your message is shown on the sign-in screen. You get a one-time unlock code for emergencies.' }),
+      field('Message on the sign-in screen', msg, 'Optional. Up to 500 characters; a default text is used when empty.'),
+      field('Reason (audit log)', reason),
+      field('Type ' + name + ' to confirm', typed),
+      errEl,
+      h('div', { class: 'form-actions' }, ok, button('Cancel', close)));
+    panel.addEventListener('keydown', function (ev) { if (ev.key === 'Escape') { ev.preventDefault(); close(); } });
+    slot.append(panel);
+    msg.focus();
+    panel.scrollIntoView({ block: 'nearest' });
+  }
+
+  function openUnlockDialog(slot, d, name, ctx) {
+    clear(slot);
+    var titleId = nextId('dlg');
+    var errEl = h('p', { class: 'form-error', role: 'alert' });
+    var reason = h('input', { type: 'text', maxlength: '500', required: true, autocomplete: 'off' });
+    var prev = document.activeElement;
+    function close() { clear(slot); if (prev && prev.focus && document.contains(prev)) prev.focus(); }
+    var ok = button('Unlock ' + name, null, 'btn-primary');
+    ok.addEventListener('click', busy(ok, function () {
+      errEl.textContent = '';
+      if (!reason.value.trim()) { errEl.textContent = 'Enter a reason (it goes to the audit log).'; reason.focus(); return null; }
+      return api('POST', '/devices/' + enc(d.id) + '/remote-lock/unlock', { reason: reason.value.trim() })
+        .then(function () { clear(slot); toast('Unlock queued: ' + name + ' unlocks at the agent’s next check'); ctx.reload(); }, function (e) { errEl.textContent = errMsg(e); });
+    }));
+    var panel = h('div', { class: 'confirm', role: 'dialog', 'aria-modal': 'false', 'aria-labelledby': titleId },
+      h('h3', { id: titleId, text: 'Unlock ' + name + '?' }),
+      h('p', { text: 'At its next check the Ordinode Agent restores normal sign-in on ' + name + ' and removes the lock message and the unlock code.' }),
+      field('Reason (audit log)', reason),
+      errEl,
+      h('div', { class: 'form-actions' }, ok, button('Cancel', close)));
+    panel.addEventListener('keydown', function (ev) { if (ev.key === 'Escape') { ev.preventDefault(); close(); } });
+    slot.append(panel);
+    reason.focus();
+    panel.scrollIntoView({ block: 'nearest' });
+  }
+
   function openConfirm(slot, o) {
     clear(slot);
     var titleId = nextId('dlg');

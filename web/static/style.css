@@ -541,6 +541,7 @@ html:not([data-theme="light"]) .table-card,
 html:not([data-theme="light"]) .stat { border-radius: 14px; }
 html:not([data-theme="light"]) .stat-value { font-weight: 600; color: #FFFFFF; }
 html:not([data-theme="light"]) .page-head h1 { color: #FFFFFF; }
+html:not([data-theme="light"]) .confirm-danger { background: var(--surface-2); border-color: rgba(253, 162, 155, .55); }
 html:not([data-theme="light"]) .notice { color: var(--blue); border-color: rgba(124, 140, 255, .35); }
 html:not([data-theme="light"]) .warn { color: var(--orange); border-color: rgba(253, 176, 34, .35); }
 html:not([data-theme="light"]) .error-box { border-color: rgba(255, 61, 127, .35); }
