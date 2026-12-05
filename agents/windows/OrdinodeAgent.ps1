@@ -458,19 +458,6 @@ function Get-ErrorReason($ErrorRecord) {
   try { return [string](([string]$ErrorRecord.ErrorDetails.Message | ConvertFrom-Json).error.code) } catch { return '' }
 }
 
-# The server's Date header of an error response (UTC), $null when missing. It came over the TLS
-# connection to the validated (optionally pinned) server, unlike this computer's clock.
-function Get-ResponseDate($ErrorRecord) {
-  try {
-    $response = $ErrorRecord.Exception.Response
-    $value = $null
-    if ($response -is [Net.HttpWebResponse]) { $value = $response.Headers['Date'] }      # Windows PowerShell 5.1
-    elseif ($response.Headers.Date) { return $response.Headers.Date.UtcDateTime }        # PowerShell 7
-    if (-not $value) { return $null }
-    return [DateTime]::Parse($value, [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::AdjustToUniversal -bor [Globalization.DateTimeStyles]::AssumeUniversal)
-  } catch { return $null }
-}
-
 # Enrolls with the stored enrollment token (or MDM install ticket "ticket:...").
 # 409 means "the device has not confirmed the MDM install yet" (tickets only): retry for ~10 minutes,
 # then keep the ticket for the next scheduled run.
@@ -666,12 +653,8 @@ $LockExemptRids = @(500)
 # The break-glass account may only sign in at the console: network, Remote Desktop, batch and service
 # logons are denied (best effort, removed again with the account).
 $UnlockAccountDeniedRights = @('SeDenyNetworkLogonRight', 'SeDenyRemoteInteractiveLogonRight', 'SeDenyBatchLogonRight', 'SeDenyServiceLogonRight')
-# DEFAULT: a locked PC whose agent has been refused by the server (401: agent revoked, device record
-# deleted after Forget) on every check for this many days releases the lock itself, so a lost-and-
-# forgotten PC does not stay locked forever. The server's TLS certificate is validated (and pinned
-# with -ServerCACertificate), so a 401 cannot simply be forged. 0 = never.
-$LockRelease401Days = 30
-$LockRelease401MinCount = 20
+# A locked PC never releases the lock on its own (not even when the server refuses its agent): only
+# the console unlock, the break-glass code (current or earlier) or the exempt local Administrator do.
 $script:LockChecked = $false
 
 # ---- lock state (registry) ----
@@ -684,7 +667,6 @@ function Get-OrdinodeLockState {
   $state = [pscustomobject]@{
     LockId = [string]$p.LockId; Status = [string]$p.Status; Message = [string]$p.Message; LockedAt = [string]$p.LockedAt
     UnlockAccountSid = [string]$p.UnlockAccountSid; BreakGlass = [string]$p.BreakGlass; Restore = $null; PendingReport = $null
-    Unauthorized401Since = [string]$p.Unauthorized401Since; Unauthorized401Count = [string]$p.Unauthorized401Count
   }
   if ($p.Restore) { $state.Restore = [string]$p.Restore | ConvertFrom-Json }
   if ($p.PendingReport) { $state.PendingReport = [string]$p.PendingReport | ConvertFrom-Json }
@@ -693,7 +675,7 @@ function Get-OrdinodeLockState {
 
 function Save-OrdinodeLockState($State) {
   if (-not (Test-Path -LiteralPath $LockRegistryPath)) { New-Item -Path $LockRegistryPath -Force | Out-Null }
-  foreach ($name in 'LockId', 'Status', 'Message', 'LockedAt', 'UnlockAccountSid', 'BreakGlass', 'Unauthorized401Since', 'Unauthorized401Count') {
+  foreach ($name in 'LockId', 'Status', 'Message', 'LockedAt', 'UnlockAccountSid', 'BreakGlass') {
     New-ItemProperty -LiteralPath $LockRegistryPath -Name $name -Value ([string]$State.$name) -PropertyType String -Force | Out-Null
   }
   foreach ($name in 'Restore', 'PendingReport') {
@@ -1258,63 +1240,6 @@ function Send-PendingLockReport($Certificate) {
   }
 }
 
-function Set-LockStateField($State, [string]$Name, $Value) {
-  $State | Add-Member -NotePropertyName $Name -NotePropertyValue $Value -Force
-}
-
-# A stored time ("o" format string, or a DateTime after a JSON round trip) as UTC; $null if unusable.
-function ConvertTo-UtcDate($Value) {
-  if ($Value -is [DateTime]) {
-    if ($Value.Kind -eq [DateTimeKind]::Unspecified) { return [DateTime]::SpecifyKind($Value, [DateTimeKind]::Utc) }
-    return $Value.ToUniversalTime()
-  }
-  if (-not $Value) { return $null }
-  try { return [DateTime]::Parse([string]$Value, [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::RoundtripKind).ToUniversalTime() } catch { return $null }
-}
-
-# Counts a 401 from the server while locked; after $LockRelease401Days of nothing but such 401s (at
-# least $LockRelease401MinCount of them) the lock is released locally: the agent was revoked or its
-# device deleted, so no console unlock can ever arrive. A 401 counts only when
-#   - the server says why and it is final: "agent_revoked" or "agent_unknown" (the server accepts an
-#     expired agent certificate on the lock routes, so an old certificate never causes these);
-#   - it carries the server's Date header: elapsed time is measured with the server's clock, never
-#     with this computer's (moving the local clock forward does not speed the release up);
-#   - this agent's certificate was not expired at that server time.
-# Callers hold the lock mutex.
-function Register-LockUnauthorized([string]$Reason, $ServerDate, $CertificateNotAfter) {
-  $state = Get-OrdinodeLockState
-  if (-not (Test-OrdinodeLocked $state) -or $LockRelease401Days -le 0) { return }
-  if ($Reason -notin @('agent_revoked', 'agent_unknown')) { Write-AgentLog "Lock: 401 ($Reason) not counted toward self-release"; return }
-  if (-not $ServerDate) { Write-AgentLog 'Lock: 401 without a server date not counted toward self-release'; return }
-  $now = ([DateTime]$ServerDate).ToUniversalTime()
-  if ($CertificateNotAfter -and ([DateTime]$CertificateNotAfter).ToUniversalTime() -lt $now) {
-    Write-AgentLog 'Lock: 401 with an expired agent certificate not counted toward self-release'
-    return
-  }
-  $since = ConvertTo-UtcDate $state.Unauthorized401Since
-  $count = 0
-  [void][int]::TryParse([string]$state.Unauthorized401Count, [ref]$count)
-  if (-not $since -or $since -gt $now) { $since = $now; $count = 0 }
-  $count++
-  if (($now - $since).TotalDays -ge $LockRelease401Days -and $count -ge $LockRelease401MinCount) {
-    Write-AgentLog ("Lock {0}: refused by the server ({1}) for {2:N0} days by the server's clock ({3} checks): releasing the lock on this computer" -f $state.LockId, $Reason, ($now - $since).TotalDays, $count)
-    Disable-OrdinodeLock -Via 'local' -NoReport
-    return
-  }
-  Set-LockStateField $state 'Unauthorized401Since' $since.ToString('o')
-  Set-LockStateField $state 'Unauthorized401Count' ([string]$count)
-  Save-OrdinodeLockState $state
-}
-
-# Any answer from the server ends a 401 streak. Callers hold the lock mutex.
-function Clear-LockUnauthorized {
-  $state = Get-OrdinodeLockState
-  if (-not $state -or -not $state.PSObject.Properties['Unauthorized401Since'] -or -not $state.Unauthorized401Since) { return }
-  Set-LockStateField $state 'Unauthorized401Since' ''
-  Set-LockStateField $state 'Unauthorized401Count' ''
-  Save-OrdinodeLockState $state
-}
-
 # The unlock code as a SecureString, built character by character: no cmdlet ever receives the code
 # as a parameter (module logging, event 4103, records cmdlet parameters). Removes it from the
 # instruction object. $null when absent or malformed.
@@ -1342,18 +1267,19 @@ function Invoke-OrdinodeLockCheck($Certificate) {
   } catch {
     $code = Get-StatusCode $_
     $reason = Get-ErrorReason $_
-    $serverDate = Get-ResponseDate $_
-    if ($code -notin @(404, 501)) { Write-AgentLog ("Lock check failed: " + $_.Exception.Message) }
-    $notAfter = $null
-    if ($Certificate -and $Certificate.PSObject.Properties['NotAfter']) { $notAfter = $Certificate.NotAfter }
+    if ($code -notin @(404, 501)) { Write-AgentLog ("Lock check failed: {0} {1}" -f $_.Exception.Message, $reason) }
+    # A 401 never releases the lock. A superseded certificate (a renewal whose response was lost) is
+    # renewed again with this certificate, which the server allows while the new one is unused.
+    if ($code -eq 401 -and $reason -eq 'cert_superseded' -and $Certificate) {
+      try { Update-OrdinodeCertificate $Certificate; Write-AgentLog 'Lock: certificate renewed after a lost renewal response' }
+      catch { Write-AgentLog ("Lock: renewing the superseded certificate failed: " + $_.Exception.Message) }
+    }
     Use-LockMutex {
       Invoke-PendingAccountCleanup
-      if ($code -eq 401) { Register-LockUnauthorized $reason $serverDate $notAfter }
       Invoke-LockEnforcement
     }
     return
   }
-  Use-LockMutex { Clear-LockUnauthorized }
   $secret = ConvertFrom-UnlockCode $instruction
   $now = @(Use-LockMutex { Invoke-PendingAccountCleanup; Invoke-LockInstruction $instruction $secret }) |
     Where-Object { $_ -and $_.PSObject.Properties['status'] } | Select-Object -Last 1
