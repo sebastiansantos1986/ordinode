@@ -669,7 +669,28 @@
     return nav.children.length > 1 ? nav : null;
   }
 
+  // leaveGuard (set by a page with unsaved changes, e.g. a dashboard in
+  // layout edit mode) answers a question to confirm before leaving the
+  // page, or '' when nothing would be lost. Every render clears it.
+  var leaveGuard = null;
+  var shownHash = location.hash;
+  function guardLeave(fn) { leaveGuard = typeof fn === 'function' ? fn : null; }
+  function onHashChange() {
+    if (!state.auth) return;
+    var msg = leaveGuard ? leaveGuard() : '';
+    if (msg && !window.confirm(msg)) {
+      // Stay: put the address back without another hashchange. pushState
+      // (not replaceState): after Back the browser is already on the previous
+      // entry, and replacing it would overwrite that page in the history.
+      history.pushState(history.state, '', shownHash || '#/');
+      return;
+    }
+    render();
+  }
+
   function render() {
+    leaveGuard = null;
+    shownHash = location.hash;
     if (!state.auth) { showLogin(''); return; }
     showShell();
     if (state.info) updateUserChip();
@@ -2668,6 +2689,10 @@
     sevColor: sevColor, notAvailable: notAvailable, isUnavailable: isUnavailable, download: download, saveBlob: saveBlob,
     render: render, setQuery: setQuery, currentPath: currentPath, nextId: nextId, rovingKeys: rovingKeys,
     managedState: managedState, deviceName: deviceName, loadInfo: loadInfo,
+    // guardLeave(fn): until the next page, leaving (another page, reload,
+    // closing the tab) first asks fn(); a non-empty answer is shown in a
+    // confirmation. guardLeave(null) removes it.
+    guardLeave: guardLeave,
     SOURCE_LABELS: SOURCE_LABELS, SOURCE_SHORT: SOURCE_SHORT, sourceList: sourceList,
     // route registers a hash route: re matches the path after "#",
     // section is the sidebar entry (data-section) to highlight, title names
@@ -2684,7 +2709,10 @@
   function boot() {
     setupLogin();
     setupShell();
-    window.addEventListener('hashchange', function () { if (state.auth) render(); });
+    window.addEventListener('hashchange', onHashChange);
+    window.addEventListener('beforeunload', function (e) {
+      if (leaveGuard && leaveGuard()) { e.preventDefault(); e.returnValue = ''; }
+    });
     if (sessionStorage.getItem(TOKEN_KEY)) { enter('token'); return; }
     // A console session cookie (HttpOnly) may still be valid.
     api('GET', '/auth/me', undefined, null, true).then(function (me) {

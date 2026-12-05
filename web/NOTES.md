@@ -9,6 +9,7 @@ with `defer`:
 |---|---|
 | `app.js` | The shell, sign-in, router, helpers, the existing MDM screens, and the `window.Ordinode` helper namespace (frozen). `O.route(re, view, section, title)` registers a hash route. `O.deviceTab({id, label, render})` adds a computer-record tab that loads the first time it is opened. |
 | `criteria.js` | The criteria builder (`window.OrdinodeCriteria`, frozen; `window.Ordinode` is frozen too, so it cannot be added there): Jamf-style rows that write the query, read saved queries back, a live count, the app picker, plain-words descriptions. See "Criteria builder" below. |
+| `dashlayout.js` | Dashboard layout, pure functions (`window.OrdinodeDashLayout`, frozen): widget sizes (`effectiveSize`, `isLegacy`), `move`, `toDashboard` (GET `DashboardData` → PUT `Dashboard`), `applyLayout`, `dropIndex` (where a dragged widget lands), `autoScrollStep`, the screen-reader sentences. Tested under node by `web/dashlayout_test.go` (the PUT body is decoded strictly into the Go types). Loaded before `fleet.js`. |
 | `fleet.js` | Security posture: Posture, Explore, Dashboards, Vulnerabilities, Device rules, the posture-only device page, Settings › Integrations & sources, and the record's **Posture** tab. Exposes `window.OrdinodeFleet` (charts and formatters) to `patching.js`. |
 | `patching.js` | Findings (+ detail), Patch catalog, Remediation drafts, Update plans (list/new/edit/detail), End-user notifications, Reports › Evidence reports, and the record's **Patching** tab. |
 | `kbsynonyms.js` | Knowledge Base search synonyms (`window.OrdinodeKBSynonyms`, frozen groups of words and phrases, Jamf and Intune names included). |
@@ -139,8 +140,43 @@ deferred feature scripts can register their routes first.
 * **Inventory "Seen by"** comes from `GET posture` (`devices[].device_id` →
   `sources`). It shows "—" when posture is unavailable.
 * `posture/dashboards/{id}` returns `DashboardData`. To save, the UI rebuilds a
-  `Dashboard` from it (`dashboardBody`) and PUTs the whole thing (add or remove widget,
-  rename).
+  `Dashboard` from it (`dashboardBody` = `OrdinodeDashLayout.toDashboard`: exactly the
+  `Widget` / `WidgetSeries` fields, because PUT rejects unknown fields) and PUTs the
+  whole thing (add or remove widget, rename, layout).
+* **Dashboard layout (issue #25).** Admins get **Edit layout** on a dashboard
+  (viewers do not see it; `O.isViewer()`). In edit mode each widget shows a bar:
+  a drag handle, "3 of 6", Move earlier / Move later (← →) and a size menu
+  (Small 1/3, Medium 1/2, Wide full row); the other page actions and the ✎ ✕
+  widget tools are hidden. Dragging uses Pointer Events on the handle
+  (mouse, touch, pen; `touch-action: none`, pointer capture): the widget floats
+  under the pointer (`position: fixed` + a transform), a dashed placeholder of
+  its size shows where it lands, the other widgets reflow (and glide, with the
+  Web Animations API, unless reduced motion is asked for), the page scrolls
+  near the top/bottom edge, Escape cancels. On the focused handle the arrow
+  keys move by one, Home/End to the start/end. Every move and resize is
+  announced in a polite live region ("Moved Forcepoint DLP to position 3 of
+  6"). **Save layout** reads the dashboard again, applies the order and sizes
+  by widget ID (widgets added meanwhile stay at the end, removed ones are
+  dropped) and PUTs it; **Cancel** restores the order and sizes. Leaving the
+  page (another page, reload, closing the tab) with unsaved changes asks first
+  (`O.guardLeave`, below).
+  * Sizes: `Widget.size` is `small`, `medium`, `wide`, or `normal`/empty (saved
+    before sizes). A dashboard with no small/medium widget keeps the old
+    auto-fill grid, so existing dashboards look the same until a layout is
+    saved; in the editor `normal` starts as Medium (what the old grid shows on a
+    laptop: two a row) and tables/trends as Wide. Saving writes an explicit size
+    for every widget. The sized grid has six columns (Small 2, Medium 3, Wide
+    all); at ≤ 1180px Small takes half a row, at ≤ 640px every widget takes the
+    row. The server keeps the widget order as given, lowercases/validates the
+    size (unknown → `normal`) and gives a repeated widget ID a new one.
+  * Pixel sizes of the dragged widget and the placeholder are set with
+    `element.style` (CSSOM), which `style-src 'self'` allows; nothing is written
+    as a `style` attribute string. No container queries: their containment
+    would make the grid the containing block of the fixed-position widget.
+* **Leave guard.** `O.guardLeave(fn)` (app.js): until the next page renders, a
+  hash change first asks `fn()`; a non-empty answer is shown in a confirmation
+  and Cancel puts the address back (`history.replaceState`, no re-render).
+  `beforeunload` asks too. `O.guardLeave(null)` removes it.
 * `update-plans/{id}` progress is turned back into an `UpdatePlan` the same way
   (`planBody`) for status changes (activate, pause, done).
 

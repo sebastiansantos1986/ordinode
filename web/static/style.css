@@ -436,6 +436,37 @@ textarea.input { width: 100%; height: auto; padding: 8px 10px; resize: vertical;
 
 /* Dashboards */
 .widget-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 16px; align-items: start; }
+/* Sized layout (issue #25): six columns; Small = 2 (a third), Medium = 3
+   (half), Wide = the row. Narrower windows: Small becomes half, then every
+   widget takes the row. Dashboards whose widgets have no size yet keep the
+   auto-fill grid (below, minmax 380/420px). No container queries: their
+   containment would make the grid the containing block of the dragged
+   (position: fixed) widget. */
+.widget-grid.sized { grid-template-columns: repeat(6, minmax(0, 1fr)) !important; }
+.widget-grid.sized > .size-small { grid-column: span 2; }
+.widget-grid.sized > .size-medium { grid-column: span 3; }
+.widget-grid.sized > .size-wide, .widget-grid.sized > .span-all { grid-column: 1 / -1; }
+@media (max-width: 1180px) { .widget-grid.sized > .size-small { grid-column: span 3; } }
+@media (max-width: 640px) { .widget-grid.sized > * { grid-column: 1 / -1 !important; } }
+.widget-grid.editing > .widget { outline: 1px dashed var(--input); outline-offset: 3px; }
+.widget-grid.editing > .widget:focus-within { outline-color: var(--primary); }
+.widget-grid.is-dragging { cursor: grabbing; }
+.widget.dragging { position: fixed; left: 0; top: 0; z-index: 60; margin: 0; pointer-events: none; opacity: .96; outline: 2px solid var(--primary) !important; box-shadow: 0 18px 44px rgba(16, 24, 40, .28); }
+.widget-placeholder { border: 2px dashed var(--primary); border-radius: var(--radius); background: var(--primary-soft); display: flex; align-items: center; justify-content: center; color: var(--primary); font-size: 13px; font-weight: 500; min-height: 80px; }
+.layout-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: -4px 0 10px; padding-bottom: 10px; border-bottom: 1px solid var(--border); }
+.drag-handle { width: 32px; height: 32px; display: inline-flex; align-items: center; justify-content: center; border: 1px solid var(--input); border-radius: 6px; background: var(--surface-2); color: var(--text-3); padding: 0; cursor: grab; touch-action: none; user-select: none; -webkit-user-select: none; }
+.drag-handle:hover { color: var(--primary); border-color: var(--primary); }
+.drag-handle:active { cursor: grabbing; }
+.layout-pos { font-size: 12px; color: var(--muted); min-width: 44px; font-variant-numeric: tabular-nums; }
+.layout-move { display: inline-flex; gap: 4px; margin-left: auto; }
+.layout-step { width: 28px; height: 28px; }
+.layout-step:disabled { opacity: .4; cursor: default; }
+.layout-size { height: 28px; padding: 0 6px; border: 1px solid var(--input); border-radius: var(--radius-sm); background: var(--surface); color: var(--text); font-size: 12.5px; max-width: 140px; }
+.layout-actions { display: inline-flex; align-items: center; gap: 8px; }
+.layout-state { font-size: 12.5px; color: var(--muted); }
+.layout-state.is-dirty { color: var(--orange); font-weight: 500; }
+html:not([data-theme="light"]) .widget.dragging { box-shadow: 0 18px 44px rgba(0, 0, 0, .55); }
+html:not([data-theme="light"]) .drag-handle { background: var(--row); }
 .confirm.wide { max-width: none; }
 .ring-row { grid-template-columns: minmax(160px, 1fr) 150px 150px auto; }
 .ring-row .ring-computers { grid-column: 1 / -1; }
@@ -606,6 +637,7 @@ html:not([data-theme="light"]) i.swatch.tone-unknown { background: #4B5878; }
 .widget .legend { min-width: 0; flex: 1 1 auto; }
 .widget .legend li, .widget .legend li > a { gap: 6px; font-size: 12.5px; }
 .widget .legend-label { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.widget .legend li > a { min-width: 0; flex: 0 1 auto; } /* linked rows shrink too (Small widgets) */
 .legend li b { margin-left: auto; }
 .columns-legend > * { min-width: 0; }
 .columns-legend span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 11.5px; }

@@ -1018,6 +1018,11 @@ type TrackedPatch struct {
 var (
 	WidgetTypes = []string{"donut", "bars", "meters", "breakdown", "trend", "number", "table"}
 	WidgetTones = []string{"good", "bad", "warn", "neutral"}
+	// WidgetSizes: "small" (a third of the row), "medium" (half), "wide"
+	// (the full row) and "normal", the size of widgets saved before sizes
+	// could be chosen (laid out as before: auto-fill columns, tables and
+	// trends the full row; the layout editor starts them as medium / wide).
+	WidgetSizes = []string{"normal", "small", "medium", "wide"}
 )
 
 // WidgetSeries is one query of a widget.
@@ -1033,7 +1038,7 @@ type Widget struct {
 	Title   string         `json:"title"`
 	Type    string         `json:"type"`
 	GroupBy string         `json:"group_by,omitempty"` // breakdown only; a Device field
-	Size    string         `json:"size,omitempty"`     // "normal" | "wide"
+	Size    string         `json:"size,omitempty"`     // WidgetSizes; "normal" = legacy layout
 	Series  []WidgetSeries `json:"series"`
 }
 

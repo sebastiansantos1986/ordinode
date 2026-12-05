@@ -623,6 +623,7 @@
   // Search (route #/posture/explore): criteria rows, never query text.
 
   var C = window.OrdinodeCriteria;
+  var L = window.OrdinodeDashLayout;
   // QUICK_PICKS start a search from plain-words rows.
   var QUICK_PICKS = [
     ['Macs without FileVault', [{ crit: 'platform', op: 'is', value: 'macos' }, { crit: 'encrypted', op: 'is', value: 'false' }]],
@@ -715,16 +716,9 @@
     O.saveBlob(new Blob([rows.map(function (r) { return r.map(O.csvCell).join(','); }).join('\r\n')], { type: 'text/csv' }), 'devices.csv');
   }
 
-  // dashboardBody converts DashboardData back into a Dashboard for PUT.
-  function dashboardBody(dd) {
-    return {
-      id: dd.dashboard.id, name: dd.dashboard.name,
-      widgets: (dd.widgets || []).map(function (w) {
-        return { id: w.id, title: w.title, type: w.type, group_by: w.group_by || undefined, size: w.size || undefined,
-          series: (w.series || []).map(function (s2) { return { label: s2.label, query: s2.query, tone: s2.tone }; }) };
-      })
-    };
-  }
+  // dashboardBody converts DashboardData back into a Dashboard for PUT
+  // (dashlayout.js, tested against the Go types).
+  function dashboardBody(dd) { return L.toDashboard(dd); }
 
   function saveToDashboard(slot, query, groupBy, dashboards) {
     clear(slot);
@@ -844,9 +838,14 @@
       });
       if (list.length > 6) tabs.append(h('a', { class: 'tab', href: '#/posture/dashboards?all=1', text: 'All (' + list.length + ')' }));
       var addSlot = h('div');
-      var grid = h('div', { class: 'widget-grid' });
+      var widgets = dd.widgets || [];
+      var legacy = L.isLegacy(widgets);
+      var grid = h('div', { class: 'widget-grid' + (legacy ? '' : ' sized') });
+      var canLayout = !O.isViewer() && widgets.length > 0;
+      var layoutHelpId = O.nextId ? O.nextId('layout-help') : 'layout-help';
+      var cards = {}; // widget id -> {el, w, bar, pos, earlier, later, size, handle}
       var TYPES = [['donut', 'Pie'], ['bars', 'Bars'], ['meters', 'Meters'], ['number', 'Number'], ['trend', 'Trend'], ['breakdown', 'Breakdown'], ['table', 'Table']];
-      (dd.widgets || []).forEach(function (w, i) {
+      widgets.forEach(function (w, i) {
         var editRow = h('div', { class: 'widget-edit no-print', hidden: true });
         var rm = h('button', { type: 'button', class: 'icon-sq', 'data-write': true, 'aria-label': 'Remove widget ' + w.title, title: 'Remove', onClick: function () {
           if (!window.confirm('Remove the widget "' + w.title + '"?')) return;
@@ -874,31 +873,297 @@
         }, 'btn-small'), button('Edit criteria', function () {
           widgetForm(addSlot, cfg, function (nw) { body.widgets[i] = nw; return saveBody('Widget saved'); }, body.widgets[i]);
         }, 'btn-small'));
-        grid.append(h('section', { class: 'card widget' + (w.size === 'wide' || w.type === 'table' || w.type === 'trend' ? ' span-all' : ''), 'aria-label': w.title },
-          h('div', { class: 'card-head' }, h('h2', { text: w.title }), h('span', { class: 'widget-tools no-print' }, ed, rm)),
+        var tools = h('span', { class: 'widget-tools no-print' }, ed, rm);
+        var c = { w: w, tools: tools, editRow: editRow, editBtn: ed };
+        if (canLayout) c.bar = layoutBar(c);
+        c.el = h('section', { class: 'card widget', 'data-widget': w.id, 'aria-label': w.title },
+          c.bar || null,
+          h('div', { class: 'card-head' }, h('h2', { text: w.title }), tools),
           editRow,
-          renderWidget(w)));
+          renderWidget(w));
+        sizeClass(c.el, legacy ? null : L.effectiveSize(w), w);
+        cards[w.id] = c;
+        grid.append(c.el);
       });
-      if (!(dd.widgets || []).length) grid.append(h('section', { class: 'card span-all' }, h('div', { class: 'empty-state' }, h('p', { text: 'This dashboard has no widgets yet.' }), h('p', { class: 'small', text: 'Use Add widget, or save a search from Search.' }))));
+      if (!widgets.length) grid.append(h('section', { class: 'card span-all' }, h('div', { class: 'empty-state' }, h('p', { text: 'This dashboard has no widgets yet.' }), h('p', { class: 'small', text: 'Use Add widget, or save a search from Search.' }))));
+
+      // sizeClass lays a card out: size null = the grid dashboards had
+      // before sizes (auto-fill columns; tables, trends and "wide" the row).
+      function sizeClass(el, size, w) {
+        el.classList.remove('span-all', 'size-small', 'size-medium', 'size-wide');
+        if (size) el.classList.add('size-' + size);
+        else if (w.size === 'wide' || w.type === 'table' || w.type === 'trend') el.classList.add('span-all');
+      }
+
+      // ---- Layout editor (issue #25) ---------------------------------
+      // edit: null, or {orig, layout} ([{id, size}] as opened / as now).
+      var edit = null;
+      var live = h('div', { class: 'sr-only layout-live', 'aria-live': 'polite', 'aria-atomic': 'true' });
+      function announce(msg) {
+        live.textContent = '';
+        setTimeout(function () { live.textContent = msg; }, 30);
+      }
+      var reduceMotion = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      function dirty() { return !!edit && !L.sameLayout(edit.orig, edit.layout); }
+      function indexOf(wid) { for (var k = 0; k < edit.layout.length; k++) if (edit.layout[k].id === wid) return k; return -1; }
+
+      function layoutBar(c) {
+        var title = c.w.title;
+        c.handle = h('button', { type: 'button', class: 'drag-handle', 'aria-label': 'Move ' + title, 'aria-describedby': layoutHelpId, title: 'Drag to move' },
+          O.svg([['circle', { cx: '9', cy: '6', r: '1.3' }], ['circle', { cx: '15', cy: '6', r: '1.3' }], ['circle', { cx: '9', cy: '12', r: '1.3' }],
+            ['circle', { cx: '15', cy: '12', r: '1.3' }], ['circle', { cx: '9', cy: '18', r: '1.3' }], ['circle', { cx: '15', cy: '18', r: '1.3' }]], 18));
+        c.pos = h('span', { class: 'layout-pos' });
+        c.earlier = h('button', { type: 'button', class: 'icon-sq layout-step', 'aria-label': 'Move ' + title + ' earlier', title: 'Move earlier', onClick: function () { moveBy(c, -1, 'earlier'); } }, '←');
+        c.later = h('button', { type: 'button', class: 'icon-sq layout-step', 'aria-label': 'Move ' + title + ' later', title: 'Move later', onClick: function () { moveBy(c, 1, 'later'); } }, '→');
+        c.size = select(L.SIZES, L.effectiveSize(c.w), { class: 'layout-size', 'aria-label': 'Size of ' + title });
+        c.size.addEventListener('change', function () {
+          edit.layout[indexOf(c.w.id)].size = c.size.value;
+          sync(true);
+          announce(L.sizeText(title, c.size.value));
+        });
+        c.handle.addEventListener('keydown', function (e) {
+          var k = indexOf(c.w.id), n = edit.layout.length, to = -1;
+          if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') to = k - 1;
+          else if (e.key === 'ArrowRight' || e.key === 'ArrowDown') to = k + 1;
+          else if (e.key === 'Home') to = 0;
+          else if (e.key === 'End') to = n - 1;
+          else return;
+          e.preventDefault();
+          if (to < 0 || to >= n || to === k) return;
+          moveTo(c, to, 'handle');
+        });
+        c.handle.addEventListener('pointerdown', function (e) { startDrag(c, e); });
+        return h('div', { class: 'layout-bar no-print', hidden: true }, c.handle, c.pos,
+          h('span', { class: 'layout-move' }, c.earlier, c.later), c.size);
+      }
+
+      function moveBy(c, d, focus) { moveTo(c, indexOf(c.w.id) + d, focus); }
+      function moveTo(c, to, focus) {
+        var from = indexOf(c.w.id), n = edit.layout.length;
+        to = Math.max(0, Math.min(n - 1, to));
+        if (to === from) return;
+        edit.layout = L.move(edit.layout, from, to);
+        sync(true);
+        var target = focus === 'earlier' ? c.earlier : focus === 'later' ? c.later : c.handle;
+        (target.disabled ? c.handle : target).focus();
+        announce(L.movedText(c.w.title, to, n));
+      }
+
+      // sync puts the cards in layout order and size (animated: each card
+      // glides from where it was, unless reduced motion is asked for).
+      function sync(animate) {
+        var before = {};
+        if (animate && !reduceMotion) Object.keys(cards).forEach(function (k) { before[k] = cards[k].el.getBoundingClientRect(); });
+        var focused = document.activeElement;
+        var kids = Array.prototype.filter.call(grid.children, function (x) { return x.hasAttribute('data-widget'); });
+        var inOrder = kids.length === edit.layout.length && edit.layout.every(function (l, k) { return kids[k] === cards[l.id].el; });
+        edit.layout.forEach(function (l, k) {
+          var c = cards[l.id];
+          if (!inOrder) grid.append(c.el);
+          sizeClass(c.el, l.size, c.w);
+          if (c.size.value !== l.size) c.size.value = l.size;
+          c.pos.textContent = (k + 1) + ' of ' + edit.layout.length;
+          c.earlier.disabled = k === 0;
+          c.later.disabled = k === edit.layout.length - 1;
+        });
+        if (focused && focused !== document.activeElement && grid.contains(focused) && !focused.disabled) focused.focus({ preventScroll: true });
+        layoutState.textContent = dirty() ? 'Unsaved changes' : 'No changes yet';
+        layoutState.classList.toggle('is-dirty', dirty());
+        if (saveLayout) saveLayout.disabled = !dirty();
+        if (animate && !reduceMotion) Object.keys(before).forEach(function (k) { glide(cards[k].el, before[k]); });
+      }
+      function glide(el, from) {
+        if (!el.animate) return;
+        var to = el.getBoundingClientRect();
+        var dx = from.left - to.left, dy = from.top - to.top;
+        if (!dx && !dy) return;
+        el.animate([{ transform: 'translate(' + dx + 'px,' + dy + 'px)' }, { transform: 'none' }], { duration: 180, easing: 'ease-out' });
+      }
+
+      // ---- Drag and drop with Pointer Events (mouse, touch, pen) ------
+      var drag = null;
+      function others(el) {
+        return Array.prototype.filter.call(grid.children, function (x) { return x.hasAttribute('data-widget') && x !== el; });
+      }
+      function startDrag(c, e) {
+        if (!edit || drag || (e.pointerType === 'mouse' && e.button !== 0)) return;
+        e.preventDefault();
+        c.handle.setPointerCapture(e.pointerId);
+        drag = { card: c, id: e.pointerId, x0: e.clientX, y0: e.clientY, x: e.clientX, y: e.clientY, started: false, from: indexOf(c.w.id) };
+        c.handle.addEventListener('pointermove', onMove);
+        c.handle.addEventListener('pointerup', onUp);
+        c.handle.addEventListener('pointercancel', onCancel);
+        c.handle.addEventListener('lostpointercapture', onCancel);
+      }
+      function begin() {
+        var el = drag.card.el, rect = el.getBoundingClientRect();
+        drag.started = true;
+        drag.offX = drag.x0 - rect.left; drag.offY = drag.y0 - rect.top;
+        drag.ph = h('div', { class: 'widget-placeholder size-' + edit.layout[drag.from].size, 'aria-hidden': 'true' }, h('span', { text: 'Drop here' }));
+        // Sizes in pixels go through the CSSOM (allowed by style-src 'self').
+        drag.ph.style.height = rect.height + 'px';
+        grid.insertBefore(drag.ph, el);
+        el.style.width = rect.width + 'px';
+        el.style.height = rect.height + 'px';
+        el.classList.add('dragging');
+        grid.classList.add('is-dragging');
+        document.addEventListener('keydown', onKey, true);
+        place();
+        drag.raf = requestAnimationFrame(scrollLoop);
+        announce('Picked up ' + drag.card.w.title + '. ' + L.positionText(drag.from, edit.layout.length));
+      }
+      function onMove(e) {
+        if (!drag || e.pointerId !== drag.id) return;
+        drag.x = e.clientX; drag.y = e.clientY;
+        if (!drag.started) {
+          if (Math.abs(drag.x - drag.x0) + Math.abs(drag.y - drag.y0) < 5) return;
+          begin();
+        }
+        place();
+      }
+      // place moves the floating card under the pointer and the placeholder
+      // to where the card would land; the other cards reflow around it.
+      function place() {
+        drag.card.el.style.transform = 'translate(' + (drag.x - drag.offX) + 'px,' + (drag.y - drag.offY) + 'px)';
+        if (L.inside(drag.ph.getBoundingClientRect(), drag.x, drag.y, 0)) return;
+        var rest = others(drag.card.el);
+        var to = L.dropIndex(rest.map(function (x) { return x.getBoundingClientRect(); }), drag.x, drag.y);
+        var now = placeholderIndex(rest, drag.ph);
+        if (to === now) return;
+        var before = reduceMotion ? null : rest.map(function (x) { return x.getBoundingClientRect(); });
+        grid.insertBefore(drag.ph, rest[to] || null);
+        if (before) rest.forEach(function (x, k) { glide(x, before[k]); });
+        // Positions as they would be after the drop.
+        var n = rest.length + 1, k = 0;
+        Array.prototype.forEach.call(grid.children, function (x) {
+          if (x === drag.ph) drag.card.pos.textContent = (++k) + ' of ' + n;
+          else if (rest.indexOf(x) >= 0) cards[x.getAttribute('data-widget')].pos.textContent = (++k) + ' of ' + n;
+        });
+      }
+      function placeholderIndex(rest, ph) {
+        var n = 0;
+        for (var x = grid.firstChild; x && x !== ph; x = x.nextSibling) if (rest.indexOf(x) >= 0) n++;
+        return n;
+      }
+      function scrollLoop() {
+        if (!drag || !drag.started) return;
+        var top = (document.querySelector('.topbar') || { getBoundingClientRect: function () { return { bottom: 0 }; } }).getBoundingClientRect().bottom;
+        var step = L.autoScrollStep(drag.y, Math.max(0, top), window.innerHeight, 70, 20);
+        if (step) { window.scrollBy(0, step); place(); }
+        drag.raf = requestAnimationFrame(scrollLoop);
+      }
+      function finish(drop) {
+        var d = drag, c = d.card;
+        drag = null;
+        c.handle.removeEventListener('pointermove', onMove);
+        c.handle.removeEventListener('pointerup', onUp);
+        c.handle.removeEventListener('pointercancel', onCancel);
+        c.handle.removeEventListener('lostpointercapture', onCancel);
+        if (c.handle.hasPointerCapture && c.handle.hasPointerCapture(d.id)) c.handle.releasePointerCapture(d.id);
+        if (!d.started) return;
+        cancelAnimationFrame(d.raf);
+        document.removeEventListener('keydown', onKey, true);
+        var floating = c.el.getBoundingClientRect();
+        var to = placeholderIndex(others(c.el), d.ph);
+        d.ph.remove();
+        c.el.classList.remove('dragging');
+        grid.classList.remove('is-dragging');
+        c.el.style.transform = ''; c.el.style.width = ''; c.el.style.height = '';
+        if (drop && to !== d.from) {
+          edit.layout = L.move(edit.layout, d.from, to);
+          sync(false);
+          announce(L.movedText(c.w.title, to, edit.layout.length));
+        } else {
+          sync(false);
+          announce(drop ? c.w.title + ' stays at position ' + (d.from + 1) : 'Move cancelled. ' + c.w.title + ' is back at position ' + (d.from + 1));
+        }
+        if (!reduceMotion) glide(c.el, floating);
+        c.handle.focus({ preventScroll: true });
+      }
+      function onUp(e) { if (drag && e.pointerId === drag.id) finish(true); }
+      function onCancel(e) { if (drag && (!e || e.pointerId === undefined || e.pointerId === drag.id)) finish(false); }
+      function onKey(e) { if (e.key === 'Escape' && drag) { e.preventDefault(); e.stopPropagation(); finish(false); } }
+
+      // ---- Entering and leaving edit mode -----------------------------
+      var layoutState = h('span', { class: 'layout-state' });
+      var help = h('p', { id: layoutHelpId, class: 'notice layout-help no-print', hidden: true },
+        'Drag a widget by its handle (mouse or touch), or focus the handle and use the arrow keys; Home and End move it to the start or the end. ',
+        'Earlier, Later and the size menu do the same. Nobody else sees the change until you save.');
+      var editBtn = canLayout ? button('Edit layout', function () { enterEdit(); }, 'no-print', { 'data-write': true }) : null;
+      var saveLayout = canLayout ? actionButton('Save layout', 'btn-primary no-print', function () { return saveEdit(); }) : null;
+      var cancelLayout = canLayout ? button('Cancel', function () { cancelEdit(); }, 'no-print') : null;
+      var editActions = canLayout ? h('span', { class: 'layout-actions no-print', hidden: true }, layoutState, cancelLayout, saveLayout) : null;
+
+      function enterEdit() {
+        widgets.forEach(function (w) { var c = cards[w.id]; c.editRow.hidden = true; c.editBtn.setAttribute('aria-expanded', 'false'); });
+        clear(addSlot);
+        var snap = L.snapshot(widgets);
+        edit = { orig: snap, layout: snap.map(function (l) { return { id: l.id, size: l.size }; }) };
+        grid.classList.add('sized', 'editing');
+        headActions.forEach(function (a) { if (a) a.hidden = true; });
+        editActions.hidden = false;
+        help.hidden = false;
+        Object.keys(cards).forEach(function (k) { cards[k].bar.hidden = false; cards[k].tools.hidden = true; });
+        sync(false);
+        O.guardLeave(function () { return dirty() ? 'Leave without saving? Your layout changes to "' + dd.dashboard.name + '" will be lost.' : ''; });
+        cards[edit.layout[0].id].handle.focus();
+        announce('Editing the layout of ' + dd.dashboard.name + '. ' + widgets.length + ' widgets.');
+      }
+      function leaveEdit() {
+        edit = null;
+        O.guardLeave(null);
+        grid.classList.remove('editing');
+        grid.classList.toggle('sized', !legacy);
+        headActions.forEach(function (a) { if (a) a.hidden = false; });
+        editActions.hidden = true;
+        help.hidden = true;
+        Object.keys(cards).forEach(function (k) { cards[k].bar.hidden = true; cards[k].tools.hidden = false; });
+      }
+      function cancelEdit() {
+        if (!edit) return;
+        var changed = dirty();
+        edit.layout = edit.orig.map(function (l) { return { id: l.id, size: l.size }; });
+        sync(changed);
+        widgets.forEach(function (w) { sizeClass(cards[w.id].el, legacy ? null : L.effectiveSize(w), w); });
+        leaveEdit();
+        editBtn.focus();
+        announce(changed ? 'Layout changes discarded' : 'Left layout editing');
+      }
+      // saveEdit reads the dashboard again (someone may have added or
+      // changed a widget meanwhile), applies the new order and sizes to it
+      // and PUTs the whole dashboard.
+      function saveEdit() {
+        if (!edit) return null;
+        var layout = edit.layout.slice();
+        return get('/posture/dashboards/' + enc(id)).then(function (fresh) {
+          return api('PUT', '/posture/dashboards/' + enc(id), L.applyLayout(dashboardBody(fresh), layout));
+        }).then(function () {
+          edit = null;
+          O.guardLeave(null);
+          toast('Layout saved');
+          ctx.reload();
+        });
+      }
 
       var addBtn = button('Add widget', function () { widgetForm(addSlot, cfg, function (w) { body.widgets.push(w); return saveBody('Widget added'); }); }, 'btn-primary', { 'data-write': true });
+      var headActions = [
+        actionButton('Rename', 'no-print', function () {
+          var n = window.prompt('New name', dd.dashboard.name);
+          if (!n || !n.trim()) return null;
+          body.name = n.trim();
+          return saveBody('Dashboard renamed');
+        }),
+        actionButton('Delete', 'btn-danger-outline no-print', function () {
+          if (!window.confirm('Delete the dashboard "' + dd.dashboard.name + '"?')) return null;
+          return api('DELETE', '/posture/dashboards/' + enc(id)).then(function () { toast('Dashboard deleted'); location.hash = '#/posture/dashboards?all=1'; });
+        }),
+        button('Print', function () { window.print(); }, 'no-print'),
+        editBtn,
+        newDashboardButton(),
+        addBtn];
       ctx.mount(tabs, crumbs([['Dashboards', '#/posture/dashboards?all=1'], [dd.dashboard.name]]),
-        pageHead(dd.dashboard.name, null, [
-          h('span', null, 'Updated ', timeEl(dd.generated_at, true)),
-          actionButton('Rename', 'no-print', function () {
-            var n = window.prompt('New name', dd.dashboard.name);
-            if (!n || !n.trim()) return null;
-            body.name = n.trim();
-            return saveBody('Dashboard renamed');
-          }),
-          actionButton('Delete', 'btn-danger-outline no-print', function () {
-            if (!window.confirm('Delete the dashboard "' + dd.dashboard.name + '"?')) return null;
-            return api('DELETE', '/posture/dashboards/' + enc(id)).then(function () { toast('Dashboard deleted'); location.hash = '#/posture/dashboards?all=1'; });
-          }),
-          button('Print', function () { window.print(); }, 'no-print'),
-          newDashboardButton(),
-          addBtn]),
-        addSlot, grid);
+        pageHead(dd.dashboard.name, null, [h('span', null, 'Updated ', timeEl(dd.generated_at, true))].concat(headActions, [editActions])),
+        help, live, addSlot, grid);
       return null;
     });
   }
