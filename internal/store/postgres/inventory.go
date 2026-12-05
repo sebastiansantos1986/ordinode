@@ -28,6 +28,29 @@ func (s *Store) AddInventorySnapshot(ctx context.Context, snap *core.InventorySn
 	return mapErr(err, "add inventory snapshot")
 }
 
+// scanSnapshot reads one row of snapshotCols.
+func scanSnapshot(rows *sql.Rows) (core.InventorySnapshot, error) {
+	var (
+		sn        core.InventorySnapshot
+		id        string
+		dev       string
+		cmd       string
+		source    string
+		data      sql.NullString
+		collected time.Time
+	)
+	if err := rows.Scan(&id, &dev, &cmd, &source, &collected, &data); err != nil {
+		return sn, mapErr(err, "scan inventory snapshot")
+	}
+	if err := jsonScan(data, &sn); err != nil {
+		return sn, err
+	}
+	// Columns are authoritative for the indexed fields.
+	sn.ID, sn.DeviceID, sn.CommandID, sn.Source = id, dev, cmd, core.CommandType(source)
+	sn.CollectedAt = collected.UTC()
+	return sn, nil
+}
+
 func (s *Store) ListInventorySnapshots(ctx context.Context, deviceID string, p core.Page) ([]core.InventorySnapshot, error) {
 	w := where{}
 	w.add("device_id = ?", deviceID)
@@ -39,27 +62,45 @@ func (s *Store) ListInventorySnapshots(ctx context.Context, deviceID string, p c
 	defer rows.Close()
 	var out []core.InventorySnapshot
 	for rows.Next() {
-		var (
-			sn        core.InventorySnapshot
-			id        string
-			dev       string
-			cmd       string
-			source    string
-			data      sql.NullString
-			collected time.Time
-		)
-		if err := rows.Scan(&id, &dev, &cmd, &source, &collected, &data); err != nil {
-			return nil, mapErr(err, "list inventory snapshots")
-		}
-		if err := jsonScan(data, &sn); err != nil {
+		sn, err := scanSnapshot(rows)
+		if err != nil {
 			return nil, fmt.Errorf("list inventory snapshots: %w", err)
 		}
-		// Columns are authoritative for the indexed fields.
-		sn.ID, sn.DeviceID, sn.CommandID, sn.Source = id, dev, cmd, core.CommandType(source)
-		sn.CollectedAt = collected.UTC()
 		out = append(out, sn)
 	}
 	return out, mapErr(rows.Err(), "list inventory snapshots")
+}
+
+var _ core.LatestInventoryLister = (*Store)(nil)
+
+// LatestInventorySnapshots implements core.LatestInventoryLister: one
+// query that returns (and decodes) only the newest snapshot of each
+// (device, source) pair. The IDs are picked first so that only the chosen
+// rows' documents are converted to text (DISTINCT ON over the full rows
+// converted every snapshot: ~1 s instead of ~0.15 s for 32,000 snapshots).
+func (s *Store) LatestInventorySnapshots(ctx context.Context) (map[string][]core.InventorySnapshot, error) {
+	q := sqlSelectSnapshot + ` WHERE id IN (SELECT DISTINCT ON (device_id, source) id FROM inventory_snapshots
+		ORDER BY device_id, source, collected_at DESC, id COLLATE "C" ASC)`
+	rows, err := s.db.QueryContext(ctx, q)
+	if err != nil {
+		return nil, mapErr(err, "latest inventory snapshots")
+	}
+	defer rows.Close()
+	out := map[string][]core.InventorySnapshot{}
+	for rows.Next() {
+		sn, err := scanSnapshot(rows)
+		if err != nil {
+			return nil, fmt.Errorf("latest inventory snapshots: %w", err)
+		}
+		out[sn.DeviceID] = append(out[sn.DeviceID], sn)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, mapErr(err, "latest inventory snapshots")
+	}
+	for _, list := range out {
+		core.SortInventorySnapshots(list)
+	}
+	return out, nil
 }
 
 var _ core.InventorySnapshotPruner = (*Store)(nil)

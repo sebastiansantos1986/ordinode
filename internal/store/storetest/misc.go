@@ -52,6 +52,34 @@ var inventoryTests = []test{
 		l, _ = s.ListInventorySnapshots(ctx, "nobody", core.Page{})
 		wantIDs(t, snapIDs(l), nil, "unknown device")
 	}},
+	{"LatestPerSource", func(t *testing.T, s core.Store) {
+		l, ok := s.(core.LatestInventoryLister)
+		if !ok {
+			t.Skip("store does not implement core.LatestInventoryLister")
+		}
+		createDevice(t, s, macDevice("d1", "U1"))
+		createDevice(t, s, macDevice("d2", "U2"))
+		add := func(id, dev string, src core.CommandType, at time.Time) {
+			sn := snapshot(id, dev, at)
+			sn.Source = src
+			must(t, s.AddInventorySnapshot(ctx, sn))
+		}
+		add("a", "d1", core.CommandDeviceInformation, at(time.Hour))
+		add("b", "d1", core.CommandDeviceInformation, at(2*time.Hour))
+		add("c", "d1", core.CommandInstalledApplicationList, at(0))
+		add("e", "d1", core.InventorySourceAgent, at(3*time.Hour))
+		add("d", "d1", core.InventorySourceAgent, at(3*time.Hour)) // same time: lower ID wins
+		add("x", "d2", core.CommandSecurityInfo, at(time.Hour))
+		got, err := l.LatestInventorySnapshots(ctx)
+		must(t, err)
+		if len(got) != 2 {
+			t.Fatalf("got %d devices", len(got))
+		}
+		wantIDs(t, snapIDs(got["d1"]), []string{"d", "b", "c"}, "d1 newest per source, newest first")
+		wantIDs(t, snapIDs(got["d2"]), []string{"x"}, "d2")
+		want := snapshot("b", "d1", at(2*time.Hour))
+		wantEqual(t, &got["d1"][1], want, "full snapshot")
+	}},
 	{"Errors", func(t *testing.T, s core.Store) {
 		wantErr(t, s.AddInventorySnapshot(ctx, snapshot("s1", "missing", t0)), core.ErrNotFound, "missing device")
 		createDevice(t, s, macDevice("d1", "U1"))

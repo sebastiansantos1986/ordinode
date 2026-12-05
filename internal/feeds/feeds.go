@@ -96,6 +96,11 @@ type Service struct {
 	refreshedAt *time.Time
 	refreshing  chan struct{}
 	progress    string
+	// osCache memoizes OSVulnerabilities per platform, OS name and
+	// version: a posture build asks once per device, and most devices
+	// share a handful of versions (issue #12). Reset whenever SOFA, MSRC
+	// or KEV data change.
+	osCache map[string][]core.Vulnerability
 }
 
 var _ core.FeedService = (*Service)(nil)
@@ -187,6 +192,7 @@ func (s *Service) restore(st *core.FeedState) error {
 			return err
 		}
 		s.sofa, s.sofaETag, s.sofaMod = d, st.ETag, st.LastModified
+		s.osCache = nil
 	case core.FeedMicrosoft:
 		var m map[string]msrcMonthState
 		if err := json.Unmarshal(st.Data, &m); err != nil {
@@ -195,6 +201,7 @@ func (s *Service) restore(st *core.FeedState) error {
 		s.msrcMonths = m
 		if len(m) > 0 {
 			s.msrc = indexMonths(m)
+			s.osCache = nil
 		}
 	case core.FeedKEV:
 		var list []core.KEVEntry
@@ -202,6 +209,7 @@ func (s *Service) restore(st *core.FeedState) error {
 			return err
 		}
 		s.kev = map[string]core.KEVEntry{}
+		s.osCache = nil
 		for _, e := range list {
 			s.kev[e.CVE] = e
 		}
@@ -463,6 +471,7 @@ func (s *Service) loadSOFA(ctx context.Context) *core.FeedState {
 		s.mu.Lock()
 		if !res.notModified {
 			s.sofa = parsed
+			s.osCache = nil
 			if i == 0 {
 				s.sofaETag, s.sofaMod = res.etag, res.lastModified
 			}
@@ -582,6 +591,7 @@ func (s *Service) loadMSRC(ctx context.Context) *core.FeedState {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.msrcMonths, s.msrc = next, idx
+	s.osCache = nil
 	c.syncMode = fmt.Sprintf("%d of %d months downloaded, others unchanged", downloaded, len(months))
 	state, msg := core.SourceStateOK, ""
 	if len(failures) > 0 {
@@ -632,6 +642,7 @@ func (s *Service) loadKEV(ctx context.Context) *core.FeedState {
 		c.syncMode = "unchanged (not downloaded)"
 	} else {
 		s.kev, s.kevETag, s.kevMod = parsed, res.etag, res.lastModified
+		s.osCache = nil
 		c.syncMode = "downloaded"
 	}
 	list := sortedKEV(s.kev)
@@ -669,10 +680,28 @@ func (s *Service) Baselines() core.OSBaselines {
 	return core.OSBaselines{MacLatestByMajor: LatestMacByMajor(s.sofa), WinLatestUBRByBuild: LatestUBRByBuild(s.msrc)}
 }
 
-// OSVulnerabilities implements core.FeedService.
+// OSVulnerabilities implements core.FeedService. The result is a copy the
+// caller may change (the Remediation and KBs slices are shared and must
+// not be modified in place).
 func (s *Service) OSVulnerabilities(platform, osName, osVersion string) []core.Vulnerability {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	key := platform + "\x00" + osName + "\x00" + osVersion
+	list, ok := s.osCache[key]
+	if !ok {
+		list = s.osVulnerabilitiesLocked(platform, osName, osVersion)
+		if s.osCache == nil || len(s.osCache) >= 5000 {
+			s.osCache = map[string][]core.Vulnerability{}
+		}
+		s.osCache[key] = list
+	}
+	if list == nil {
+		return nil
+	}
+	return append(make([]core.Vulnerability, 0, len(list)), list...)
+}
+
+func (s *Service) osVulnerabilitiesLocked(platform, osName, osVersion string) []core.Vulnerability {
 	var out []core.Vulnerability
 	switch {
 	case platform == string(core.PlatformMacOS) && s.sofa != nil:

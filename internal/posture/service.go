@@ -262,6 +262,24 @@ func newestSeen(list []*time.Time) string {
 	return best.UTC().Format(time.RFC3339Nano)
 }
 
+// latestInventory returns the newest inventory snapshot of each source of
+// every device in one store call, or nil when the store cannot (then the
+// caller lists each device's snapshots). MDMRecords reads fields from the
+// newest snapshot that has them, per source type (device information,
+// security info, app list), so the newest snapshot of each source is
+// what it needs; older ones only filled fields the newest left empty.
+func (s *Service) latestInventory(ctx context.Context) (map[string][]core.InventorySnapshot, error) {
+	l, ok := s.cfg.Store.(core.LatestInventoryLister)
+	if !ok {
+		return nil, nil
+	}
+	m, err := l.LatestInventorySnapshots(ctx)
+	if m == nil && err == nil {
+		m = map[string][]core.InventorySnapshot{}
+	}
+	return m, err
+}
+
 // Snapshot implements core.PostureService.
 func (s *Service) Snapshot(ctx context.Context, fresh bool) (*core.PostureSnapshot, error) {
 	return s.snapshot(ctx, fresh, true)
@@ -312,6 +330,10 @@ func (s *Service) snapshot(ctx context.Context, fresh, history bool) (*core.Post
 	in := Input{Now: now, Settings: s.cfg.Settings, Catalog: catalog, Rules: cfg.rules, Patches: cfg.patches,
 		DeviceIDs: map[string]string{}, DeviceStatuses: map[string]core.DeviceStatus{}, Connected: map[core.SourceKind]bool{}}
 
+	latest, err := s.latestInventory(ctx)
+	if err != nil {
+		return nil, err
+	}
 	inventory := map[string][]core.InventorySnapshot{}
 	agentInv := map[string]*core.InventorySnapshot{}
 	for _, d := range devices {
@@ -319,9 +341,11 @@ func (s *Service) snapshot(ctx context.Context, fresh, history bool) (*core.Post
 		if d.Status == core.DeviceStatusUnenrolled {
 			continue
 		}
-		snaps, err := s.cfg.Store.ListInventorySnapshots(ctx, d.ID, core.Page{Limit: inventoryPerDev})
-		if err != nil {
-			return nil, err
+		snaps := latest[d.ID]
+		if latest == nil {
+			if snaps, err = s.cfg.Store.ListInventorySnapshots(ctx, d.ID, core.Page{Limit: inventoryPerDev}); err != nil {
+				return nil, err
+			}
 		}
 		inventory[d.ID] = snaps
 		in.DeviceIDs["mdm:"+d.ID] = d.ID
@@ -332,7 +356,9 @@ func (s *Service) snapshot(ctx context.Context, fresh, history bool) (*core.Post
 			continue
 		}
 		snaps, ok := inventory[a.DeviceID]
-		if !ok {
+		if !ok && latest != nil {
+			snaps = latest[a.DeviceID]
+		} else if !ok {
 			if snaps, err = s.cfg.Store.ListInventorySnapshots(ctx, a.DeviceID, core.Page{Limit: inventoryPerDev}); err != nil {
 				return nil, err
 			}

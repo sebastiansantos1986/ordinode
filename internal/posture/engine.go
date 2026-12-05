@@ -8,6 +8,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/sebastiansantos1986/ordinode/internal/core"
@@ -364,9 +365,39 @@ var (
 	reWhitespaces = regexp.MustCompile(`\s+`)
 )
 
+// appKeys memoizes AppKey. A snapshot build calls it for every app of
+// every device several times (baselines, findings, rules, conflicts), and
+// the same few thousand names repeat across the fleet; the five regexps
+// made it the most expensive step of a build (issue #12: ~4 s of ~6 s on
+// 1,600 devices). The cache is cleared when it grows past appKeyCacheMax
+// so odd names cannot grow it without bound.
+var appKeys struct {
+	sync.RWMutex
+	m map[string]string
+}
+
+const appKeyCacheMax = 50000
+
 // AppKey normalizes an app display name for fleet-wide comparison (".app",
 // "(x64)", trailing versions such as "7-Zip 25.01", "update N" removed).
 func AppKey(name string) string {
+	appKeys.RLock()
+	k, ok := appKeys.m[name]
+	appKeys.RUnlock()
+	if ok {
+		return k
+	}
+	k = appKey(name)
+	appKeys.Lock()
+	if appKeys.m == nil || len(appKeys.m) >= appKeyCacheMax {
+		appKeys.m = make(map[string]string, 1024)
+	}
+	appKeys.m[name] = k
+	appKeys.Unlock()
+	return k
+}
+
+func appKey(name string) string {
 	s := strings.ToLower(name)
 	s = reAppSuffix.ReplaceAllString(s, "")
 	s = reAppArch.ReplaceAllString(s, "")
@@ -1008,13 +1039,49 @@ func appFindings(d *core.FleetDevice, baselines map[string]*appBaseline) []core.
 	return behind
 }
 
-// localeLess approximates JavaScript localeCompare for ASCII names.
+// localeLess approximates JavaScript localeCompare for ASCII names. ASCII
+// names are compared without allocating (it sorts every device's apps).
 func localeLess(a, b string) bool {
+	if c, ok := compareASCIIFold(a, b); ok {
+		if c != 0 {
+			return c < 0
+		}
+		return a < b
+	}
 	la, lb := strings.ToLower(a), strings.ToLower(b)
 	if la != lb {
 		return la < lb
 	}
 	return a < b
+}
+
+// compareASCIIFold compares strings.ToLower(a) and strings.ToLower(b) when
+// both are ASCII (ok false otherwise).
+func compareASCIIFold(a, b string) (int, bool) {
+	lower := func(c byte) byte {
+		if c >= 'A' && c <= 'Z' {
+			return c + 'a' - 'A'
+		}
+		return c
+	}
+	for i := 0; i < len(a) || i < len(b); i++ {
+		if i < len(a) && a[i] >= 0x80 || i < len(b) && b[i] >= 0x80 {
+			return 0, false
+		}
+		switch {
+		case i >= len(a):
+			return -1, true
+		case i >= len(b):
+			return 1, true
+		}
+		if x, y := lower(a[i]), lower(b[i]); x != y {
+			if x < y {
+				return -1, true
+			}
+			return 1, true
+		}
+	}
+	return 0, true
 }
 
 // mergeVulnerabilities combines vendor (CrowdStrike) CVEs, the OS CVEs of

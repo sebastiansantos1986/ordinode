@@ -3,6 +3,7 @@ package core
 import (
 	"context"
 	"regexp"
+	"sort"
 	"strings"
 	"time"
 )
@@ -492,6 +493,31 @@ type InventorySnapshotPruner interface {
 	// as ListInventorySnapshots orders) snapshots of deviceID with the given
 	// source and deletes the others. Returns the number deleted.
 	PruneInventorySnapshots(ctx context.Context, deviceID string, source CommandType, keep int) (int, error)
+}
+
+// LatestInventoryLister is implemented by stores that can return the
+// newest inventory snapshot of every (device, source) pair in one call.
+// The posture snapshot build uses it instead of one
+// ListInventorySnapshots call per device (issue #12: 1,600 round trips,
+// each decoding up to 100 full snapshots). Optional: callers type-assert
+// the Store and fall back to ListInventorySnapshots.
+type LatestInventoryLister interface {
+	// LatestInventorySnapshots maps Device.ID to the newest snapshot of
+	// each source of that device (CollectedAt, then ID, as
+	// ListInventorySnapshots orders), newest first.
+	LatestInventorySnapshots(ctx context.Context) (map[string][]InventorySnapshot, error)
+}
+
+// SortInventorySnapshots orders snapshots as ListInventorySnapshots does:
+// CollectedAt descending, then ID ascending.
+func SortInventorySnapshots(list []InventorySnapshot) {
+	sort.Slice(list, func(i, j int) bool {
+		a, b := &list[i], &list[j]
+		if !a.CollectedAt.Equal(b.CollectedAt) {
+			return a.CollectedAt.After(b.CollectedAt)
+		}
+		return a.ID < b.ID
+	})
 }
 
 // AgentSnapshotsRetained is the number of agent inventory snapshots kept

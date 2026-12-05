@@ -968,6 +968,37 @@ func (s *Store) ListInventorySnapshots(ctx context.Context, deviceID string, p c
 	return out, nil
 }
 
+var _ core.LatestInventoryLister = (*Store)(nil)
+
+// LatestInventorySnapshots implements core.LatestInventoryLister in one
+// pass over the snapshots.
+func (s *Store) LatestInventorySnapshots(ctx context.Context) (map[string][]core.InventorySnapshot, error) {
+	if err := ctxErr(ctx); err != nil {
+		return nil, err
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	type key struct {
+		device string
+		source core.CommandType
+	}
+	newest := map[key]*core.InventorySnapshot{}
+	for _, sn := range s.snapshots {
+		k := key{sn.DeviceID, sn.Source}
+		if b := newest[k]; b == nil || sn.CollectedAt.After(b.CollectedAt) || sn.CollectedAt.Equal(b.CollectedAt) && sn.ID < b.ID {
+			newest[k] = sn
+		}
+	}
+	out := map[string][]core.InventorySnapshot{}
+	for k, sn := range newest {
+		out[k.device] = append(out[k.device], *cloneSnapshot(sn))
+	}
+	for _, list := range out {
+		core.SortInventorySnapshots(list)
+	}
+	return out, nil
+}
+
 var _ core.InventorySnapshotPruner = (*Store)(nil)
 
 // DeleteInventorySnapshots implements core.InventorySnapshotPruner.
