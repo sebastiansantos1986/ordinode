@@ -32,10 +32,7 @@ jobs:
           cache: false
 
       - name: go vet
-        # TODO(#4): drop -composites=false once the unkeyed SearchField
-        # literals in internal/posture/query/simple.go are keyed; with the
-        # default analyzers `go vet ./...` currently fails only on those.
-        run: go vet -composites=false ./...
+        run: go vet ./...
 
       - name: go test (failed packages are retried once)
         shell: bash
