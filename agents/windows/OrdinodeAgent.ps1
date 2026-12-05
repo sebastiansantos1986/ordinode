@@ -14,7 +14,11 @@
   its certificate when the server asks.
 
   Each run sends a heartbeat and the inventory (OS version and build, installed apps, installed
-  updates, BitLocker, signed-in user). It never installs, removes or changes anything on the device.
+  updates, BitLocker, signed-in user). It never installs, removes or changes anything on the device,
+  with one exception: remote lock. When an administrator locks the computer in the console, the agent
+  signs every session out, blocks interactive sign-in and shows the admin's message on the sign-in
+  screen until the console (or the one-time break-glass code) unlocks it. See "Remote lock" below and
+  docs/remote-lock-windows.md.
 
   Settings:  C:\ProgramData\Ordinode\agent.json   (server URL, agent ID, certificate thumbprint; no secrets)
   Secrets:   C:\ProgramData\Ordinode\secrets.bin  (enrollment token until first enrollment, DPAPI-encrypted)
@@ -39,14 +43,18 @@
 [CmdletBinding()]
 param(
   [switch]$Inventory,
-  # Popups mode (the "Ordinode Agent Popups" task, every 2 minutes): show waiting popups from the
-  # console to the signed-in user and report their answers. Nothing else.
+  # Popups mode (the "Ordinode Agent Popups" task, every 2 minutes): check for a remote lock or
+  # unlock, show waiting popups from the console to the signed-in user and report their answers.
   [switch]$Popups,
+  # Lock enforcement (the "Ordinode Lock" task, only registered while the computer is remote-locked;
+  # runs as SYSTEM at every sign-in): signs the new session out, or unlocks after a break-glass
+  # sign-in. Works offline.
+  [switch]$EnforceLock,
   [switch]$NoRun
 )
 
 $ErrorActionPreference = 'Stop'
-$AgentVersion = '2.2.0'
+$AgentVersion = '2.3.0'
 $DataDirectory = Join-Path $env:ProgramData 'Ordinode'
 $SettingsPath = Join-Path $DataDirectory 'agent.json'
 $SecretsPath = Join-Path $DataDirectory 'secrets.bin'
@@ -576,6 +584,484 @@ function Invoke-OrdinodeCycle {
       throw 'Ordinode no longer accepts this agent (401). Reinstall it with a new enrollment token.'
     }
   }
+  # Remote lock (also checked every 2 minutes by the popups task).
+  try { Invoke-OrdinodeLockCheck (Get-AgentCertificate) } catch { Write-AgentLog ("Lock: " + $_.Exception.Message) }
+}
+
+# --- Remote lock (GitHub issue #19, docs/remote-lock-windows.md) --------------------------------
+# Lock:   the console queues a lock; the agent sees it at its next check (the "Ordinode Agent Popups"
+#         task, every 2 minutes, so a lock lands within about 2 minutes, not at the hourly inventory
+#         run) and then:
+#           1. records the lock in HKLM:\SOFTWARE\Ordinode\Lock (survives reboots) together with the
+#              previous sign-in screen legal notice, BEFORE changing anything;
+#           2. sets the sign-in screen legal notice (LegalNoticeCaption / LegalNoticeText) to the
+#              admin's message;
+#           3. registers the "Ordinode Lock" task (SYSTEM, at every sign-in, session unlock and
+#              connect) that signs any new session out again;
+#           4. creates the one-time break-glass account .\OrdinodeUnlock whose password is the unlock
+#              code (only Windows' password hash is kept on the computer);
+#           5. signs every interactive session out and reports "locked".
+# Unlock: from the console, or by signing in as .\OrdinodeUnlock with the code (works offline). The
+#         agent restores the previous legal notice, removes the task and the account, and reports.
+# Never touched: accounts, logon rights, credential providers, Winlogon shell/userinit. Removing
+# the "Ordinode Lock" task (any administrator, Safe Mode, uninstall) restores normal sign-in.
+# Exempt: the built-in Administrator (RID 500) of this computer, IT's documented local break-glass.
+$LockRegistryPath = 'HKLM:\SOFTWARE\Ordinode\Lock'
+$LockTaskName = 'Ordinode Lock'
+$LegalNoticePath = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System'
+$SpecialAccountsPath = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon\SpecialAccounts\UserList'
+$UnlockAccountName = 'OrdinodeUnlock'
+$UnlockAccountDescription = 'Ordinode break-glass unlock (one-time; removed when the computer is unlocked)'
+$LockCaption = 'This computer is locked'
+$DefaultLockMessage = 'This computer has been locked by your IT department. Please contact IT support.'
+$LockIdPattern = '^[A-Za-z0-9_-]{1,100}$'
+$UnlockCodePattern = '^[A-Z0-9]{4}(-[A-Z0-9]{4}){3}$'
+$AgentScriptPath = Join-Path (Join-Path $env:ProgramFiles 'Ordinode') 'OrdinodeAgent.ps1'
+$script:LockChecked = $false
+
+# ---- lock state (registry) ----
+
+# Returns the lock state or $null. Status: locking | locked | unlocked (unlocked = waiting to report).
+function Get-OrdinodeLockState {
+  if (-not (Test-Path -LiteralPath $LockRegistryPath)) { return $null }
+  $p = Get-ItemProperty -LiteralPath $LockRegistryPath -ErrorAction Stop
+  if (-not $p.Status) { return $null }
+  $state = [pscustomobject]@{
+    LockId = [string]$p.LockId; Status = [string]$p.Status; Message = [string]$p.Message; LockedAt = [string]$p.LockedAt
+    UnlockAccountSid = [string]$p.UnlockAccountSid; BreakGlass = [string]$p.BreakGlass; Restore = $null; PendingReport = $null
+  }
+  if ($p.Restore) { $state.Restore = [string]$p.Restore | ConvertFrom-Json }
+  if ($p.PendingReport) { $state.PendingReport = [string]$p.PendingReport | ConvertFrom-Json }
+  return $state
+}
+
+function Save-OrdinodeLockState($State) {
+  if (-not (Test-Path -LiteralPath $LockRegistryPath)) { New-Item -Path $LockRegistryPath -Force | Out-Null }
+  foreach ($name in 'LockId', 'Status', 'Message', 'LockedAt', 'UnlockAccountSid', 'BreakGlass') {
+    New-ItemProperty -LiteralPath $LockRegistryPath -Name $name -Value ([string]$State.$name) -PropertyType String -Force | Out-Null
+  }
+  foreach ($name in 'Restore', 'PendingReport') {
+    $json = ''
+    if ($null -ne $State.$name) { $json = $State.$name | ConvertTo-Json -Compress -Depth 5 }
+    New-ItemProperty -LiteralPath $LockRegistryPath -Name $name -Value $json -PropertyType String -Force | Out-Null
+  }
+}
+
+function Remove-OrdinodeLockState {
+  if (Test-Path -LiteralPath $LockRegistryPath) { Remove-Item -LiteralPath $LockRegistryPath -Recurse -Force }
+}
+
+function Test-OrdinodeLocked($State) { return [bool]($State -and $State.Status -in @('locked', 'locking')) }
+
+# ---- sign-in screen legal notice ----
+
+# A registry value as { exists, kind, value } so that it can be put back exactly as it was.
+function Get-RegistryValueSnapshot([string]$Path, [string]$Name) {
+  $snap = [pscustomobject]@{ exists = $false; kind = 'String'; value = '' }
+  try {
+    $key = Get-Item -LiteralPath $Path -ErrorAction Stop
+    if ($key.GetValueNames() -contains $Name) {
+      $snap.exists = $true
+      $snap.kind = [string]$key.GetValueKind($Name)
+      $snap.value = $key.GetValue($Name, $null, 'DoNotExpandEnvironmentNames')
+    }
+  } catch { }
+  return $snap
+}
+
+function Restore-RegistryValueSnapshot([string]$Path, [string]$Name, $Snapshot) {
+  if ($Snapshot -and $Snapshot.exists) {
+    $kind = [string]$Snapshot.kind
+    if ($kind -notin @('String', 'ExpandString', 'MultiString')) { $kind = 'String' }
+    $value = $Snapshot.value
+    if ($kind -eq 'MultiString') { $value = [string[]]@($value) } else { $value = [string]$value }
+    New-ItemProperty -LiteralPath $Path -Name $Name -Value $value -PropertyType $kind -Force | Out-Null
+  } else {
+    Remove-ItemProperty -LiteralPath $Path -Name $Name -ErrorAction SilentlyContinue
+  }
+}
+
+function Get-LegalNotice {
+  return [pscustomobject]@{
+    caption = Get-RegistryValueSnapshot $LegalNoticePath 'legalnoticecaption'
+    text = Get-RegistryValueSnapshot $LegalNoticePath 'legalnoticetext'
+  }
+}
+
+function Set-LegalNotice([string]$Caption, [string]$Text) {
+  if (-not (Test-Path -LiteralPath $LegalNoticePath)) { New-Item -Path $LegalNoticePath -Force | Out-Null }
+  New-ItemProperty -LiteralPath $LegalNoticePath -Name 'legalnoticecaption' -Value $Caption -PropertyType String -Force | Out-Null
+  New-ItemProperty -LiteralPath $LegalNoticePath -Name 'legalnoticetext' -Value $Text -PropertyType String -Force | Out-Null
+}
+
+function Restore-LegalNotice($Saved) {
+  Restore-RegistryValueSnapshot $LegalNoticePath 'legalnoticecaption' $Saved.caption
+  Restore-RegistryValueSnapshot $LegalNoticePath 'legalnoticetext' $Saved.text
+}
+
+# The admin's message as shown on the sign-in screen: printable, CRLF line breaks, at most 500
+# characters (the server enforces the same), a default text when empty.
+function ConvertTo-LockMessage($Text) {
+  $t = [string]$Text
+  $t = $t -replace "`r`n?", "`n"
+  $t = -join ($t.ToCharArray() | Where-Object { $_ -eq "`n" -or $_ -eq "`t" -or ([int]$_ -ge 0x20 -and [int]$_ -ne 0x7f) })
+  $t = $t.Trim()
+  if ($t.Length -gt 500) { $t = $t.Substring(0, 500).Trim() }
+  if (-not $t) { $t = $DefaultLockMessage }
+  return ($t -replace "`n", "`r`n")
+}
+
+# ---- the "Ordinode Lock" task ----
+
+function Register-LockEnforcerTask {
+  $action = New-ScheduledTaskAction -Execute "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -Argument "-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$AgentScriptPath`" -EnforceLock"
+  $triggers = @(New-ScheduledTaskTrigger -AtLogOn)
+  # Also when a session is unlocked or (re)connected (fast user switching, Remote Desktop).
+  try {
+    $class = Get-CimClass -Namespace 'Root/Microsoft/Windows/TaskScheduler' -ClassName 'MSFT_TaskSessionStateChangeTrigger' -ErrorAction Stop
+    foreach ($change in 1, 3, 8) {   # ConsoleConnect, RemoteConnect, SessionUnlock
+      $trigger = New-CimInstance -CimClass $class -ClientOnly
+      $trigger.StateChange = $change
+      $trigger.Enabled = $true
+      $triggers += $trigger
+    }
+  } catch { Write-AgentLog ("Lock task: session state triggers unavailable: " + $_.Exception.Message) }
+  $runAs = New-ScheduledTaskPrincipal -UserId 'S-1-5-18' -LogonType ServiceAccount -RunLevel Highest
+  $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable -ExecutionTimeLimit (New-TimeSpan -Minutes 10) -MultipleInstances Queue
+  Register-ScheduledTask -TaskName $LockTaskName -Action $action -Trigger $triggers -Principal $runAs -Settings $settings -Description 'Ordinode remote lock: signs sessions out while this computer is locked from the Ordinode console. Deleting this task restores normal sign-in.' -Force | Out-Null
+}
+
+function Unregister-LockEnforcerTask {
+  Unregister-ScheduledTask -TaskName $LockTaskName -Confirm:$false -ErrorAction SilentlyContinue
+}
+
+function Test-LockEnforcerTask {
+  return [bool](Get-ScheduledTask -TaskName $LockTaskName -ErrorAction SilentlyContinue)
+}
+
+# ---- break-glass account ----
+
+# Creates the one-time local account .\OrdinodeUnlock with the unlock code as its password (Windows
+# keeps only the password hash) and returns its SID. Hidden from the sign-in screen's user list:
+# type .\OrdinodeUnlock under "Other user".
+function New-UnlockAccount([string]$Code) {
+  Remove-StaleUnlockAccount
+  $password = ConvertTo-SecureString $Code -AsPlainText -Force
+  $user = New-LocalUser -Name $UnlockAccountName -Password $password -Description $UnlockAccountDescription -PasswordNeverExpires -UserMayNotChangePassword -AccountNeverExpires -ErrorAction Stop
+  try {
+    # "Allow log on locally" includes Users; New-LocalUser does not add the account there.
+    Add-LocalGroupMember -SID 'S-1-5-32-545' -Member $user.SID -ErrorAction Stop
+    if (-not (Test-Path -LiteralPath $SpecialAccountsPath)) { New-Item -Path $SpecialAccountsPath -Force | Out-Null }
+    New-ItemProperty -LiteralPath $SpecialAccountsPath -Name $UnlockAccountName -Value 0 -PropertyType DWord -Force | Out-Null
+  } catch {
+    Remove-LocalUser -SID $user.SID -ErrorAction SilentlyContinue
+    throw
+  }
+  return $user.SID.Value
+}
+
+# Removes the account (by SID, never by name alone) and its profile.
+function Remove-UnlockAccount([string]$Sid) {
+  if ($Sid) {
+    if (Get-LocalUser -SID $Sid -ErrorAction SilentlyContinue) { Remove-LocalUser -SID $Sid -ErrorAction Stop }
+    try { Get-CimInstance Win32_UserProfile -Filter ("SID = '{0}'" -f ($Sid -replace "'", '')) -ErrorAction Stop | Remove-CimInstance -ErrorAction Stop }
+    catch { Write-AgentLog ("Break-glass profile not removed (still loaded?): " + $_.Exception.Message) }
+  }
+  Remove-ItemProperty -LiteralPath $SpecialAccountsPath -Name $UnlockAccountName -ErrorAction SilentlyContinue
+}
+
+# An OrdinodeUnlock account left behind by an interrupted lock (recognised by its description).
+function Remove-StaleUnlockAccount {
+  $old = Get-LocalUser -Name $UnlockAccountName -ErrorAction SilentlyContinue
+  if ($old -and $old.Description -eq $UnlockAccountDescription) { Remove-UnlockAccount $old.SID.Value }
+  elseif ($old) { throw "A local account named $UnlockAccountName exists and was not created by Ordinode." }
+}
+
+# ---- sessions (WTS API) ----
+
+function Initialize-SessionApi {
+  if ('OrdinodeSessions' -as [type]) { return }
+  Add-Type -TypeDefinition @'
+using System;
+using System.Collections.Generic;
+using System.Runtime.InteropServices;
+public static class OrdinodeSessions {
+  [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+  struct WTS_SESSION_INFO { public int SessionId; public IntPtr WinStationName; public int State; }
+  [DllImport("wtsapi32.dll", SetLastError = true, EntryPoint = "WTSEnumerateSessionsW")]
+  static extern bool WTSEnumerateSessions(IntPtr server, int reserved, int version, out IntPtr info, out int count);
+  [DllImport("wtsapi32.dll", SetLastError = true, EntryPoint = "WTSQuerySessionInformationW")]
+  static extern bool WTSQuerySessionInformation(IntPtr server, int sessionId, int infoClass, out IntPtr buffer, out int bytes);
+  [DllImport("wtsapi32.dll")]
+  static extern void WTSFreeMemory(IntPtr memory);
+  [DllImport("wtsapi32.dll", SetLastError = true)]
+  static extern bool WTSLogoffSession(IntPtr server, int sessionId, bool wait);
+  [DllImport("wtsapi32.dll", SetLastError = true, CharSet = CharSet.Unicode, EntryPoint = "WTSSendMessageW")]
+  static extern bool WTSSendMessage(IntPtr server, int sessionId, string title, int titleBytes, string message, int messageBytes, int style, int timeout, out int response, bool wait);
+
+  public class Session { public int Id; public string User; public string Domain; public int State; }
+
+  static string Query(int id, int infoClass) {
+    IntPtr buffer; int bytes;
+    if (!WTSQuerySessionInformation(IntPtr.Zero, id, infoClass, out buffer, out bytes)) return "";
+    try { return Marshal.PtrToStringUni(buffer) ?? ""; } finally { WTSFreeMemory(buffer); }
+  }
+
+  // Every session with a signed-in user (session 0 excluded).
+  public static Session[] List() {
+    IntPtr info; int count;
+    var list = new List<Session>();
+    if (!WTSEnumerateSessions(IntPtr.Zero, 0, 1, out info, out count)) return list.ToArray();
+    try {
+      int size = Marshal.SizeOf(typeof(WTS_SESSION_INFO));
+      for (int i = 0; i < count; i++) {
+        var s = (WTS_SESSION_INFO)Marshal.PtrToStructure(new IntPtr(info.ToInt64() + i * size), typeof(WTS_SESSION_INFO));
+        if (s.SessionId == 0) continue;
+        string user = Query(s.SessionId, 5);   // WTSUserName
+        if (String.IsNullOrEmpty(user)) continue;
+        list.Add(new Session { Id = s.SessionId, User = user, Domain = Query(s.SessionId, 7), State = s.State });   // WTSDomainName
+      }
+    } finally { WTSFreeMemory(info); }
+    return list.ToArray();
+  }
+
+  public static bool Logoff(int id) { return WTSLogoffSession(IntPtr.Zero, id, false); }
+
+  // MB_OK | MB_ICONWARNING | MB_SETFOREGROUND | MB_TOPMOST; does not wait.
+  public static void Message(int id, string title, string text, int timeoutSeconds) {
+    int response;
+    WTSSendMessage(IntPtr.Zero, id, title, title.Length * 2, text, text.Length * 2, 0x00000030 | 0x00010000 | 0x00040000, timeoutSeconds, out response, false);
+  }
+}
+'@
+}
+
+# Signed-in sessions as { Id, User, Domain, Sid } (Sid $null when it cannot be resolved).
+function Get-InteractiveSessions {
+  Initialize-SessionApi
+  foreach ($s in [OrdinodeSessions]::List()) {
+    $sid = $null
+    try { $sid = (New-Object Security.Principal.NTAccount($s.Domain, $s.User)).Translate([Security.Principal.SecurityIdentifier]).Value } catch { }
+    [pscustomobject]@{ Id = [int]$s.Id; User = [string]$s.User; Domain = [string]$s.Domain; Sid = $sid }
+  }
+}
+
+function Invoke-SessionLogoff([int]$Id) {
+  Initialize-SessionApi
+  if (-not [OrdinodeSessions]::Logoff($Id)) { Write-AgentLog "Lock: signing out session $Id failed" }
+}
+
+function Send-SessionMessage([int]$Id, [string]$Title, [string]$Text) {
+  Initialize-SessionApi
+  try { [OrdinodeSessions]::Message($Id, $Title, $Text, 30) } catch { }
+}
+
+function Wait-SessionsEnded([int[]]$Ids, [int]$Seconds) {
+  $deadline = (Get-Date).AddSeconds($Seconds)
+  while ((Get-Date) -lt $deadline) {
+    $left = @(Get-InteractiveSessions | Where-Object { $_.Id -in $Ids })
+    if (-not $left.Count) { return }
+    Start-Sleep -Seconds 2
+  }
+}
+
+# The built-in Administrator (RID 500) of THIS computer is never signed out: it is disabled by
+# default and, where enabled (LAPS), it is IT's documented on-site break-glass.
+function Test-LockExemptSession($Session) {
+  return [bool]($Session.Sid -and $Session.Sid -match '^S-1-5-21-\d+-\d+-\d+-500$' -and $Session.Domain -ieq $env:COMPUTERNAME)
+}
+
+# ---- lock / unlock / enforce ----
+
+function New-LockReport([string]$Id, [string]$Status) {
+  return [pscustomobject]@{ id = $Id; status = $Status; unlocked_via = ''; break_glass = ''; error = ''; at = (Get-Date).ToUniversalTime().ToString('o') }
+}
+
+# Applies lock $Id. The previous legal notice is recorded before anything changes; when a lock
+# replaces another one the ORIGINAL values are kept. A failure rolls everything back (reported
+# "failed"); a break-glass failure does not stop the lock (reported break_glass "unavailable").
+function Enable-OrdinodeLock([string]$Id, [string]$Message, [string]$Code) {
+  $previous = Get-OrdinodeLockState
+  $oldAccountSid = ''
+  if ((Test-OrdinodeLocked $previous) -and $previous.Restore) {
+    $restore = $previous.Restore
+    $oldAccountSid = $previous.UnlockAccountSid
+  } else {
+    $restore = Get-LegalNotice
+  }
+  $state = [pscustomobject]@{ LockId = $Id; Status = 'locking'; Message = $Message; LockedAt = (Get-Date).ToUniversalTime().ToString('o')
+    UnlockAccountSid = $oldAccountSid; BreakGlass = ''; Restore = $restore; PendingReport = $null }
+  Save-OrdinodeLockState $state
+  try {
+    Set-LegalNotice $LockCaption $Message
+    Register-LockEnforcerTask
+  } catch {
+    $problem = $_.Exception.Message
+    Write-AgentLog "Lock $Id failed, rolling back: $problem"
+    Disable-OrdinodeLock -Via '' -Status 'failed' -ErrorText $problem
+    return
+  }
+  $problem = ''
+  if ($oldAccountSid) {
+    try { Remove-UnlockAccount $oldAccountSid } catch { Write-AgentLog ("Lock: removing the previous break-glass account failed: " + $_.Exception.Message) }
+    $state.UnlockAccountSid = ''
+  }
+  if ($Code -match $UnlockCodePattern) {
+    try { $state.UnlockAccountSid = New-UnlockAccount $Code; $state.BreakGlass = 'ready' }
+    catch { $state.BreakGlass = 'unavailable'; $problem = 'break-glass account: ' + $_.Exception.Message }
+  } else {
+    $state.BreakGlass = 'unavailable'; $problem = 'break-glass account: no unlock code received'
+  }
+  $state.Status = 'locked'
+  $report = New-LockReport $Id 'locked'
+  $report.break_glass = $state.BreakGlass
+  $report.error = $problem
+  $state.PendingReport = $report
+  Save-OrdinodeLockState $state
+  Write-AgentLog ("Locked ({0}); break-glass {1}" -f $Id, $state.BreakGlass)
+  Invoke-LockEnforcement
+}
+
+# Restores normal sign-in: legal notice, break-glass account, then the task (last, so that a
+# break-glass unlock running inside that task finishes first). -NoReport (uninstall, reinstall)
+# forgets the lock; otherwise the result waits in the state until the server has it.
+function Disable-OrdinodeLock([string]$Via, [string]$Status = 'unlocked', [string]$ErrorText = '', [switch]$NoReport) {
+  $state = Get-OrdinodeLockState
+  $problems = @()
+  if ($ErrorText) { $problems += $ErrorText }
+  if ($state -and $state.Restore) {
+    try { Restore-LegalNotice $state.Restore } catch { $problems += 'legal notice: ' + $_.Exception.Message }
+  }
+  if ($state -and $state.UnlockAccountSid) {
+    try { Remove-UnlockAccount $state.UnlockAccountSid } catch { $problems += 'break-glass account: ' + $_.Exception.Message }
+  }
+  if ($state) {
+    if ($NoReport) {
+      Remove-OrdinodeLockState
+    } else {
+      $report = New-LockReport $state.LockId $Status
+      if ($Status -eq 'unlocked') { $report.unlocked_via = $Via }
+      $report.error = ($problems -join '; ')
+      $state.Status = 'unlocked'; $state.Restore = $null; $state.UnlockAccountSid = ''; $state.PendingReport = $report
+      Save-OrdinodeLockState $state
+    }
+    Write-AgentLog ("Unlocked ({0}, {1}){2}" -f $state.LockId, $(if ($Via) { $Via } else { $Status }), $(if ($problems) { ': ' + ($problems -join '; ') } else { '' }))
+  }
+  try { Unregister-LockEnforcerTask } catch { Write-AgentLog ("Unlock: removing the lock task failed: " + $_.Exception.Message) }
+}
+
+# Signs out every session while locked; a sign-in with the break-glass account unlocks instead.
+# Runs at sign-in (task "Ordinode Lock") and at every agent check, also offline.
+function Invoke-LockEnforcement {
+  $state = Get-OrdinodeLockState
+  if (-not (Test-OrdinodeLocked $state)) {
+    if (Test-LockEnforcerTask) { Unregister-LockEnforcerTask }   # left behind: never block sign-in without a lock
+    return
+  }
+  $sessions = @(Get-InteractiveSessions)
+  if ($state.UnlockAccountSid) {
+    $glass = @($sessions | Where-Object { $_.Sid -and $_.Sid -eq $state.UnlockAccountSid })
+    if ($glass.Count) {
+      Write-AgentLog "Break-glass sign-in: unlocking ($($state.LockId))"
+      foreach ($s in $glass) { Invoke-SessionLogoff $s.Id }
+      Wait-SessionsEnded @($glass | ForEach-Object { $_.Id }) 30
+      Disable-OrdinodeLock -Via 'break_glass'
+      return
+    }
+  }
+  # Group Policy may rewrite the legal notice, and an administrator may have deleted the task.
+  try {
+    $now = Get-LegalNotice
+    if ([string]$now.text.value -ne $state.Message -or [string]$now.caption.value -ne $LockCaption) { Set-LegalNotice $LockCaption $state.Message }
+  } catch { Write-AgentLog ("Lock: legal notice: " + $_.Exception.Message) }
+  try { if (-not (Test-LockEnforcerTask)) { Register-LockEnforcerTask } } catch { Write-AgentLog ("Lock: task: " + $_.Exception.Message) }
+  $targets = @($sessions | Where-Object { -not (Test-LockExemptSession $_) })
+  if (-not $targets.Count) { return }
+  foreach ($s in $targets) { Send-SessionMessage $s.Id $LockCaption $state.Message }
+  Start-Sleep -Seconds 5
+  foreach ($s in $targets) {
+    Invoke-SessionLogoff $s.Id
+    Write-AgentLog ("Lock: signed out session {0} ({1}\{2})" -f $s.Id, $s.Domain, $s.User)
+  }
+}
+
+# Applies one instruction from GET /agent/v1/lock. Returns a report to send right away (an unlock
+# of a lock this computer does not apply), or $null; lasting results go to the state.
+function Invoke-LockInstruction($Instruction) {
+  $action = [string]$Instruction.action
+  $id = [string]$Instruction.id
+  $state = Get-OrdinodeLockState
+  if ($action -notin @('lock', 'unlock')) {
+    if (Test-OrdinodeLocked $state) { Invoke-LockEnforcement }
+    return $null
+  }
+  if ($id -notmatch $LockIdPattern) { throw "malformed lock id from the server" }
+  if ($action -eq 'lock') {
+    if ($state -and $state.LockId -eq $id) {
+      if ($state.Status -eq 'locked') { Invoke-LockEnforcement; return $null }
+      # Unlocked locally (break-glass) and not reported yet: a lock is never applied twice.
+      if ($state.Status -eq 'unlocked') { return $null }
+    }
+    Enable-OrdinodeLock $id (ConvertTo-LockMessage $Instruction.message) ([string]$Instruction.unlock_code)
+    return $null
+  }
+  if ((Test-OrdinodeLocked $state) -and $state.LockId -eq $id) {
+    Disable-OrdinodeLock -Via 'console'
+    return $null
+  }
+  if ($state -and $state.LockId -eq $id -and $state.PendingReport) { return $null }   # reported soon
+  $report = New-LockReport $id 'unlocked'
+  $report.unlocked_via = 'console'
+  return $report
+}
+
+function Send-LockResult($Report, $Certificate) {
+  $body = [ordered]@{ status = [string]$Report.status; at = [string]$Report.at }
+  if ($Report.unlocked_via) { $body.unlocked_via = [string]$Report.unlocked_via }
+  if ($Report.break_glass) { $body.break_glass = [string]$Report.break_glass }
+  if ($Report.error) { $body.error = [string]$Report.error }
+  [void](Invoke-Ordinode 'Post' ("/lock/{0}/result" -f $Report.id) $body $Certificate)
+}
+
+# Sends the stored result, if any; forgets an unlocked state once the server has it. A result the
+# server refuses (4xx other than 401/429) is dropped instead of retried forever.
+function Send-PendingLockReport($Certificate) {
+  $state = Get-OrdinodeLockState
+  if (-not $state -or -not $state.PendingReport) { return }
+  try {
+    Send-LockResult $state.PendingReport $Certificate
+  } catch {
+    $code = Get-StatusCode $_
+    if ($code -lt 400 -or $code -ge 500 -or $code -in @(401, 429)) {
+      Write-AgentLog ("Lock: reporting failed, will retry: " + $_.Exception.Message)
+      return
+    }
+    Write-AgentLog "Lock: the server refused the report ($code); dropping it"
+  }
+  $state.PendingReport = $null
+  if ($state.Status -eq 'unlocked') { Remove-OrdinodeLockState } else { Save-OrdinodeLockState $state }
+}
+
+# One lock check: report, ask, apply, report. Offline or on errors the current lock is still enforced.
+function Invoke-OrdinodeLockCheck($Certificate) {
+  $script:LockChecked = $true
+  Send-PendingLockReport $Certificate
+  $state = Get-OrdinodeLockState
+  $applied = ''
+  if (Test-OrdinodeLocked $state) { $applied = $state.LockId }
+  try {
+    $instruction = Invoke-Ordinode 'Get' ('/lock?applied=' + [uri]::EscapeDataString($applied)) $null $Certificate
+  } catch {
+    $code = Get-StatusCode $_
+    if ($code -notin @(404, 501)) { Write-AgentLog ("Lock check failed: " + $_.Exception.Message) }
+    if (Test-OrdinodeLocked $state) { Invoke-LockEnforcement }
+    return
+  }
+  $now = Invoke-LockInstruction $instruction
+  if ($now) {
+    try { Send-LockResult $now $Certificate } catch { Write-AgentLog ("Lock: reporting failed: " + $_.Exception.Message) }
+  }
+  Send-PendingLockReport $Certificate
 }
 
 # --- Popups -------------------------------------------------------------------------------------
@@ -627,6 +1113,7 @@ function Invoke-OrdinodePopups {
   Enable-ServerCAPinning
   $certificate = Get-AgentCertificate
   if (-not $certificate) { return }  # not enrolled yet
+  try { Invoke-OrdinodeLockCheck $certificate } catch { Write-AgentLog ("Lock: " + $_.Exception.Message) }
   Complete-OrdinodePopups $certificate
   if (-not (Test-Path -LiteralPath $PopupScript)) { return }
   if (-not (Test-UserSignedIn)) { return }  # popups stay queued until someone signs in
@@ -658,8 +1145,16 @@ function Invoke-OrdinodePopups {
 }
 
 if ($NoRun) { return }
+if ($EnforceLock) {
+  try { Invoke-LockEnforcement } catch { Write-AgentLog ("Lock enforcement: " + $_.Exception.Message); exit 1 }
+  return
+}
 if ($Popups) {
-  try { Invoke-OrdinodePopups } catch { Write-AgentLog ("Popups: " + $_.Exception.Message); exit 1 }
+  $failed = $false
+  try { Invoke-OrdinodePopups } catch { Write-AgentLog ("Popups: " + $_.Exception.Message); $failed = $true }
+  # Not enrolled, settings unreadable, ...: a lock is still enforced.
+  if (-not $script:LockChecked) { try { Invoke-LockEnforcement } catch { Write-AgentLog ("Lock enforcement: " + $_.Exception.Message) } }
+  if ($failed) { exit 1 }
   return
 }
 if ($Inventory) { Get-OrdinodeInventory | ConvertTo-Json -Depth 6; return }
@@ -667,5 +1162,6 @@ try {
   Invoke-OrdinodeCycle
 } catch {
   Write-AgentLog ("Error: " + $_.Exception.Message)
+  if (-not $script:LockChecked) { try { Invoke-LockEnforcement } catch { Write-AgentLog ("Lock enforcement: " + $_.Exception.Message) } }
   exit 1
 }

@@ -8,12 +8,15 @@ if ! command -v pwsh >/dev/null 2>&1; then
   echo "pwsh not found: PowerShell syntax check skipped (run Test-OrdinodeAgent.ps1 on Windows)."
   exit 0
 fi
-pwsh -NoProfile -NonInteractive -Command '
+# The folder goes through the environment: arguments after -Command are joined into the command.
+ORDINODE_PS_DIR="$dir" pwsh -NoProfile -NonInteractive -Command '
   $failed = 0
-  foreach ($f in Get-ChildItem -Path $args[0] -Filter *.ps1) {
+  $files = @(Get-ChildItem -Path $env:ORDINODE_PS_DIR -Recurse -Filter *.ps1)
+  if (-not $files.Count) { Write-Host "no .ps1 files found"; exit 1 }
+  foreach ($f in $files) {
     $t = $null; $e = $null
     [void][System.Management.Automation.Language.Parser]::ParseFile($f.FullName, [ref]$t, [ref]$e)
     foreach ($x in @($e)) { Write-Host ("{0}:{1}: {2}" -f $f.Name, $x.Extent.StartLineNumber, $x.Message); $failed++ }
   }
-  if ($failed) { exit 1 } else { Write-Host "PowerShell syntax OK" }
-' "$dir"
+  if ($failed) { exit 1 } else { Write-Host ("PowerShell syntax OK ({0} files)" -f $files.Count) }
+'

@@ -9,7 +9,8 @@ A read-only PowerShell agent. Every hour (and at startup) it reports to Ordinode
 - installed apps (machine-wide and per-user) with versions and publishers
 - installed updates (KB numbers), BitLocker status, signed-in user, last reboot, pending reboot
 
-It never installs, removes or changes anything. It runs as the "Ordinode Agent" scheduled task under SYSTEM.
+It never installs, removes or changes anything, except when an administrator **remote-locks** the
+computer from the console (see "Remote lock" below). It runs as the "Ordinode Agent" scheduled task under SYSTEM.
 
 ## Install on a test PC
 
@@ -150,3 +151,20 @@ task's exit code (10 primary, 11 later, 12 no answer), so the agent never
 shares a writable file with the user. The primary button can open a link or
 start a normal restart in 60 seconds (`shutdown /r /t 60`, as the user).
 Reinstall with the new kit to get popups on PCs that already run the agent.
+
+## Remote lock
+
+An admin can lock an agent-managed Windows PC from its computer page (**Lock computer**). Within
+about 2 minutes (the "Ordinode Agent Popups" task also checks for locks) the agent signs every session
+out, shows the admin's message on the sign-in screen and signs out anyone who signs in, until the
+console unlocks it or someone signs in as `.\OrdinodeUnlock` with the one-time unlock code shown in the
+console (works offline). Uninstalling or reinstalling the agent restores normal sign-in. Details,
+limits (Safe Mode, WinRE and USB boot bypass it: BitLocker is the real protection) and the VM test
+checklist: [docs/remote-lock-windows.md](../../docs/remote-lock-windows.md).
+
+Unit tests of the lock logic (Pester 4.10+ or 5; Windows-only parts mocked, runs with pwsh anywhere):
+
+```sh
+sh agents/windows/check-syntax.sh                      # parses every .ps1
+pwsh -NoProfile -Command "Invoke-Pester -Path agents/windows/tests"
+```

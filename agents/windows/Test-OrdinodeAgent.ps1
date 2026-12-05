@@ -9,8 +9,10 @@
     2. Windows PowerShell 5.1+, .NET Framework 4.7.2+, running as administrator;
     3. the CertEnroll COM classes the agent uses can be created;
     4. DPAPI (LocalMachine) protects and unprotects a value;
-    5. the inventory collection returns a serial number, an OS version "10.0.<build>.<ubr>" and apps;
-    6. if the agent is installed: settings, scheduled task, data folder owner/ACL (SYSTEM, no
+    5. remote lock prerequisites (local account cmdlets, WTS session API, session triggers) and the
+       current lock state;
+    6. the inventory collection returns a serial number, an OS version "10.0.<build>.<ubr>" and apps;
+    7. if the agent is installed: settings, scheduled task, data folder owner/ACL (SYSTEM, no
        inheritance, not a reparse point), the server CA pin (rejects a certificate without serverAuth),
        and the client certificate in Cert:\LocalMachine\My with a private key that is NOT exportable.
   -KeyTest additionally creates a throwaway non-exportable key + CSR in the machine key store with the
@@ -67,6 +69,22 @@ foreach ($class in 'X509Enrollment.CX509PrivateKey', 'X509Enrollment.CX509Certif
 Check 'DPAPI LocalMachine round trip' {
   $value = [Guid]::NewGuid().ToString()
   if ((Unprotect-AgentSecret (Protect-AgentSecret $value)) -ne $value) { throw 'mismatch' }
+}
+
+# 4b. Remote lock prerequisites (read-only: nothing is locked, created or changed).
+Check 'local accounts cmdlets (remote lock break-glass)' {
+  if (-not (Get-Command New-LocalUser -ErrorAction SilentlyContinue)) { throw 'Microsoft.PowerShell.LocalAccounts is missing (32-bit PowerShell?)' }
+}
+Check 'WTS session API (remote lock sign-out)' { $s = @(Get-InteractiveSessions); "$($s.Count) signed-in session(s): " + (($s | ForEach-Object { "$($_.Id) $($_.Domain)\$($_.User)" }) -join ', ') }
+Check 'session state triggers (remote lock task)' {
+  [void](Get-CimClass -Namespace 'Root/Microsoft/Windows/TaskScheduler' -ClassName 'MSFT_TaskSessionStateChangeTrigger' -ErrorAction Stop)
+}
+Check 'remote lock state' {
+  $lock = Get-OrdinodeLockState
+  $task = Test-LockEnforcerTask
+  if ($task -and -not (Test-OrdinodeLocked $lock)) { throw "the 'Ordinode Lock' task exists but the computer is not locked (run the agent once to remove it)" }
+  if ((Test-OrdinodeLocked $lock) -and -not $task) { throw "locked ($($lock.LockId)) but the 'Ordinode Lock' task is missing" }
+  if ($lock) { "$($lock.Status) ($($lock.LockId)), break-glass $($lock.BreakGlass)" } else { 'not locked' }
 }
 
 # 5. Inventory.

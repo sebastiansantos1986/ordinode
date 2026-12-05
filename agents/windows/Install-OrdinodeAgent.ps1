@@ -22,8 +22,12 @@
   - -ServerCACertificate pins Ordinode's CA for the server's TLS certificate. The pin is set only here;
     the agent never changes it. Reinstalling without -ServerCACertificate removes the pin.
   - Registers the "Ordinode Agent" scheduled task: runs as SYSTEM at startup and every IntervalMinutes.
-  - Registers "Ordinode Agent Popups" (SYSTEM, every 2 minutes): shows popups from the console to
-    the signed-in user through Show-OrdinodePopup.ps1 and reports which button they clicked.
+  - Registers "Ordinode Agent Popups" (SYSTEM, every 2 minutes): checks for a remote lock or unlock
+    from the console, shows popups from the console to the signed-in user through
+    Show-OrdinodePopup.ps1 and reports which button they clicked.
+  - If this computer is remote-locked, re-running the installer (upgrade) restores normal sign-in
+    first; the new agent locks it again at its next check (about 2 minutes) if the console still
+    says locked. See docs/remote-lock-windows.md.
   - Runs the agent once so the device shows up in Ordinode right away.
   Re-running it updates the agent and settings in place. Remove it with Uninstall-OrdinodeAgent.ps1.
 #>
@@ -118,6 +122,19 @@ function Initialize-OrdinodeDataDirectory([string]$Path) {
 
 Initialize-OrdinodeDataDirectory $dataDirectory
 
+# Upgrade while remote-locked: restore normal sign-in with the NEW agent's code (the lock task of the
+# old version is removed). The server still knows the lock, so the new agent re-applies it at its
+# next check unless it was unlocked meanwhile. A break-glass unlock waiting to be reported is kept.
+try {
+  $lockState = Get-OrdinodeLockState
+  if (Test-OrdinodeLocked $lockState) {
+    Disable-OrdinodeLock -Via 'local' -NoReport
+    Write-Warning "This computer was remote-locked (lock $($lockState.LockId)). Normal sign-in is restored; the agent locks it again within a few minutes if the Ordinode console still says locked."
+  } elseif (-not $lockState) {
+    Unregister-LockEnforcerTask
+  }
+} catch { Write-Warning ("Could not check the remote lock state: " + $_.Exception.Message) }
+
 $existing = $null
 if (Test-Path $SettingsPath) { $existing = Get-Content $SettingsPath -Raw | ConvertFrom-Json }
 # A reinstall always enrolls again with the new token (the server replaces the previous agent of
@@ -151,11 +168,12 @@ $runAs = New-ScheduledTaskPrincipal -UserId 'S-1-5-18' -LogonType ServiceAccount
 $settings = New-ScheduledTaskSettingsSet -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Minutes 30) -MultipleInstances IgnoreNew
 Register-ScheduledTask -TaskName $taskName -Action $action -Trigger @($atStartup, $repeat) -Principal $runAs -Settings $settings -Description 'Ordinode Agent (read-only inventory)' -Force | Out-Null
 
-# Popups from the console: checked every 2 minutes, shown to the signed-in user.
+# Remote lock and popups from the console: checked every 2 minutes (popups are shown to the
+# signed-in user).
 $popupAction = New-ScheduledTaskAction -Execute "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -Argument "-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$agentPath`" -Popups"
 $popupRepeat = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) -RepetitionInterval (New-TimeSpan -Minutes 2)
 $popupSettings = New-ScheduledTaskSettingsSet -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Minutes 5) -MultipleInstances IgnoreNew
-Register-ScheduledTask -TaskName 'Ordinode Agent Popups' -Action $popupAction -Trigger $popupRepeat -Principal $runAs -Settings $popupSettings -Description 'Ordinode Agent: shows popups from the Ordinode console' -Force | Out-Null
+Register-ScheduledTask -TaskName 'Ordinode Agent Popups' -Action $popupAction -Trigger $popupRepeat -Principal $runAs -Settings $popupSettings -Description 'Ordinode Agent: remote lock checks and popups from the Ordinode console' -Force | Out-Null
 
 Write-Host 'Running the first check-in...'
 Start-ScheduledTask -TaskName $taskName
