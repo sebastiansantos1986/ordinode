@@ -768,6 +768,25 @@ func pickOSSource(fallback *core.SourceRecord, candidates []*core.SourceRecord, 
 			precise = other
 		}
 	}
+	// One record per source: a source's newest record supersedes its
+	// older ones (a reimaged PC keeps its stale Intune / MDM record for a
+	// while; its higher pre-wipe version must not hide the new install's
+	// open CVEs).
+	if len(precise) > 1 {
+		newestOf := map[core.SourceKind]*core.SourceRecord{}
+		for _, r := range precise {
+			if o, ok := newestOf[r.Source]; !ok || timeOrZero(r.LastCheckIn) > timeOrZero(o.LastCheckIn) {
+				newestOf[r.Source] = r
+			}
+		}
+		kept := precise[:0:0]
+		for _, r := range precise {
+			if newestOf[r.Source] == r {
+				kept = append(kept, r)
+			}
+		}
+		precise = kept
+	}
 	if len(precise) == 0 {
 		for _, r := range candidates {
 			if r.OS.Version != "" {

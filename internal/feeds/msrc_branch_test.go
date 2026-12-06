@@ -215,3 +215,39 @@ func TestMSRCMonthReparsedAfterParserChange(t *testing.T) {
 		t.Fatalf("re-parsed row = %+v", ev[0])
 	}
 }
+
+// Echo review (false negatives): a sibling's fix only ever lowers a build's
+// fixing UBR to an earlier fix of the same branch; two builds sharing KB
+// and UBR on fewer than 3 CVEs are not one branch; a CVE fixed later on a
+// sibling never makes an earlier-listed build look fixed sooner.
+func TestIndexMSRCBranchNeverHidesOpenCVE(t *testing.T) {
+	row := func(build int, cve string, ubr int, kb string) MSRCRow {
+		return MSRCRow{Build: build, CVE: cve, UBR: ubr, KB: kb, Severity: "high"}
+	}
+	idx := IndexMSRCMonths(map[string][]MSRCRow{
+		"2026-Oct": {row(26100, "CVE-A", 7000, "KB1"), row(28000, "CVE-B", 500, "KB9"), row(26200, "CVE-B", 500, "KB9")},
+		"2026-Nov": {row(26200, "CVE-A", 7171, "KB2"), row(26100, "CVE-C", 7171, "KB2"), row(26200, "CVE-C", 7300, "KB3"),
+			row(28000, "CVE-D", 600, "KB10"), row(26200, "CVE-D", 7171, "KB2"), row(26200, "CVE-E", 7171, "KB2"), row(28000, "CVE-E", 700, "KB11")},
+	})
+	open := func(version, cve string) bool {
+		for _, c := range WindowsCVEsFor(version, idx) {
+			if c.CVE == cve {
+				return true
+			}
+		}
+		return false
+	}
+	if open("10.0.26200.7100", "CVE-A") || !open("10.0.26200.6900", "CVE-A") {
+		t.Error("CVE-A: 26200 fixed since the 24H2/25H2 update 7000, open before it")
+	}
+	if !open("10.0.26100.7100", "CVE-C") || open("10.0.26100.7171", "CVE-C") || open("10.0.26200.7200", "CVE-C") || !open("10.0.26200.7100", "CVE-C") {
+		t.Error("CVE-C: the earlier sibling fix lowers 26200 to 7171; 26100 is never raised")
+	}
+	// 28000 shares KB and UBR with 26200 on one CVE only: not a branch.
+	if !open("10.0.28000.550", "CVE-D") || !open("10.0.28000.650", "CVE-E") {
+		t.Error("28000 must not borrow 26200's UBRs")
+	}
+	if open("10.0.19045.1", "CVE-A") {
+		t.Error("a CVE is never added to a build MSRC does not list it for")
+	}
+}

@@ -78,6 +78,27 @@ func TestParseNVDTargetSoftwareAndEdition(t *testing.T) {
 	}
 }
 
+// Echo review: an unrecognised target_sw ("x64", a typo, a new OS name)
+// must not drop a range; only known non-desktop OSes do.
+func TestTargetPlatformUnknownIsAny(t *testing.T) {
+	for tsw, want := range map[string][2]any{
+		"*": {"", true}, "-": {"", true}, "": {"", true}, "x64": {"", true}, "desktop": {"", true},
+		"windows": {"windows", true}, "mac_os_x": {"macos", true}, "osx": {"macos", true},
+		"android": {"", false}, "iphone_os": {"", false}, "linux": {"", false},
+	} {
+		p, ok := targetPlatform(tsw)
+		if p != want[0] || ok != want[1] {
+			t.Errorf("%q: %q %v", tsw, p, ok)
+		}
+	}
+	cutoff := time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC)
+	_, entries, _, _ := parseNVD(nvdJSON(1, 0, vuln("CVE-2025-1111", "2025-08-12T18:15:00.000", "Analyzed", 8.8,
+		m("cpe:2.3:a:teamviewer:teamviewer:*:*:*:*:*:x64:*:*", "versionEndExcluding", "15.60"))), "teamviewer:teamviewer", cutoff)
+	if e := entries["CVE-2025-1111"]; e == nil || len(e.Ranges) != 1 || len(e.Ranges[0].Platforms) != 0 {
+		t.Fatalf("unknown target_sw kept for every platform: %+v", e)
+	}
+}
+
 func entries2(t *testing.T, cutoff time.Time) []vrange {
 	_, e, _, _ := parseNVD(nvdJSON(1, 0, vuln("CVE-2025-49457", "2025-08-12T18:15:00.000", "Analyzed", 9.8,
 		m("cpe:2.3:a:zoom:workplace_desktop:*:*:*:*:*:windows:*:*", "versionEndExcluding", "6.3.10"),

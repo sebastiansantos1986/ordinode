@@ -271,19 +271,31 @@ func configPlatforms(operator string, nodes []nvdNode) (platforms []string, appl
 }
 
 // targetPlatform maps a CPE target_sw to a device platform: "" with ok
-// for any ("*", "-", empty), "macos" / "windows", or ok false for a build
-// of the product for an OS Ordinode never scans (android, iphone_os,
-// ipados, linux, chrome_os, ...).
+// for any ("*", "-", empty, or a value not known here), "macos" /
+// "windows", or ok false for a build of the product for an OS Ordinode
+// never scans (android, iphone_os, ipados, linux, chrome_os, ...).
+// Unknown values count as any platform: a missed CVE is worse than an
+// extra one (Echo review, issue #15).
 func targetPlatform(tsw string) (platform string, ok bool) {
-	switch strings.ToLower(strings.TrimSpace(tsw)) {
-	case "", "*", "-":
-		return "", true
+	t := strings.ToLower(strings.TrimSpace(tsw))
+	switch t {
 	case "windows", "microsoft_windows", "windows_10", "windows_11":
 		return "windows", true
-	case "macos", "mac_os_x", "mac_os", "macos_x", "mac":
+	case "macos", "mac_os_x", "mac_os", "macos_x", "mac", "os_x", "osx", "apple_macos":
 		return "macos", true
 	}
-	return "", false
+	if nonScannedTargetSW[t] {
+		return "", false
+	}
+	return "", true
+}
+
+// nonScannedTargetSW: CPE target_sw values of OSes Ordinode never scans
+// apps on.
+var nonScannedTargetSW = map[string]bool{
+	"android": true, "iphone_os": true, "ios": true, "ipados": true, "ipad_os": true, "linux": true, "linux_kernel": true,
+	"chrome_os": true, "chromeos": true, "android_tv": true, "tvos": true, "watchos": true, "visionos": true,
+	"fire_os": true, "harmonyos": true, "freebsd": true, "ubuntu": true, "debian": true,
 }
 
 func containsString(list []string, v string) bool {

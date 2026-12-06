@@ -219,7 +219,12 @@ func TestPickOSSource(t *testing.T) {
 		{"agent only a fallback on an MDM device", []*core.SourceRecord{intune, agent}, true, intune},
 		{"agent when nothing else is precise", []*core.SourceRecord{csApprox, agent}, true, agent},
 		{"approximate only", []*core.SourceRecord{csApprox}, false, csApprox},
+		// Echo review: a reimaged PC (older base image) keeps its pre-wipe
+		// Intune record for days; the same source's newer record wins.
+		{"reimaged: a source's newest record supersedes its older one",
+			[]*core.SourceRecord{rec(core.SourceIntune, "10.0.26100.1742", time.Hour, false), rec(core.SourceIntune, "10.0.26200.8457", 3*24*time.Hour, false)}, false, nil},
 	}
+	cases[len(cases)-1].want = cases[len(cases)-1].list[0]
 	for _, c := range cases {
 		if got := pickOSSource(c.list[0], c.list, c.mdm); got != c.want {
 			t.Errorf("%s: got %s %s", c.name, got.Source, got.OS.Version)

@@ -65,3 +65,23 @@ func TestAdobeTrackAndRange(t *testing.T) {
 		t.Fatal("4-part compare")
 	}
 }
+
+// Echo review: regular Firefox releases (N.0, N.0.x, with build suffixes)
+// stay Firefox; ESR point releases (128.1.0) are ESR.
+func TestFirefoxESREdgeCases(t *testing.T) {
+	for v, want := range map[string]string{
+		"140.0.1": "firefox", "128.0.3": "firefox", "145.0": "firefox", "145.0.2": "firefox", "99.1.0": "firefox",
+		"128.1.0": "firefox-esr", "115.30.0": "firefox-esr", "140.5.0esr": "firefox-esr",
+	} {
+		p, _ := Identify(core.SourceApp{Name: "Firefox", Version: v, BundleID: "org.mozilla.firefox"})
+		if p == nil || p.ID != want {
+			t.Errorf("%s: %v, want %s", v, p, want)
+		}
+	}
+	// Chrome exclusions are prefixes of the name, not substrings.
+	for _, n := range []string{"Google Chrome", "Google Chrome (x64)"} {
+		if p, _ := Identify(core.SourceApp{Name: n, Version: "142.0.7444.176", Publisher: "Google LLC"}); p == nil || p.ID != "chrome" {
+			t.Errorf("%s: %v", n, p)
+		}
+	}
+}
