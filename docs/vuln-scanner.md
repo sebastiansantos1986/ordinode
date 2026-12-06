@@ -211,7 +211,7 @@ DisplayVersion 3.12.1150.0 -> 3.12.1) and Java ("Java 8 Update 471" ->
   Office (NVD lists editions, not builds) are identified but not matched.
   Firefox ESR 140.0 (the first ESR of a major) is the same build as
   Firefox 140.0 and is matched as Firefox.
-* Windows: only client builds the MSRC feed covers (12 months by
+* Windows: only client builds the MSRC feed covers (36 months by
   default, `MDM_CVE_MSRC_MONTHS`); Office and other MSRC products are not
   mapped to inventory yet.
 * The workspace that builds Ordinode cannot reach NVD: the NVD parser is

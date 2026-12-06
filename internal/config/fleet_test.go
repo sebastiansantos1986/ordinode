@@ -15,7 +15,7 @@ func TestFleetDefaults(t *testing.T) {
 		t.Fatal(err)
 	}
 	if !c.AgentAPI || c.PostureStaleDays != 14 || c.PostureSyncMinutes != 30 || c.PostureMinWindowsBuild != 22000 ||
-		!c.CVEFeeds || c.CVEMSRCMonths != 12 || c.CVERefreshHours != 24 ||
+		!c.CVEFeeds || c.CVEMSRCMonths != 36 || c.CVERefreshHours != 24 ||
 		!c.IntuneIncludeApps || c.IntuneAppConcurrency != 4 || c.JamfPageSize != 200 ||
 		!c.CrowdStrikeApps || !c.CrowdStrikeVulnerabilities || c.CrowdStrikeFullSyncHours != 24 || c.CrowdStrikeIncludeServers {
 		t.Fatalf("defaults: %+v", c)
