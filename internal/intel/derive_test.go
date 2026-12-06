@@ -39,6 +39,9 @@ func TestDeriveRanges(t *testing.T) {
 		{"firefox and one ESR line", descFirefox1ESR, map[string][]vrange{"firefox": {{EE: "133"}}, "firefox-esr": {{EE: "128.7"}}}},
 		{"firefox for iOS", descFirefoxIOS, nil},
 		{"thunderbird only", descThunderbird, nil},
+		// Two-item lists use "and" without a comma (as descThunderbird).
+		{"firefox and thunderbird", "A crash. This vulnerability affects Firefox < 137 and Thunderbird < 137.", map[string][]vrange{"firefox": {{EE: "137"}}}},
+		{"ESR and firefox", "A crash. This vulnerability affects Firefox ESR < 128.5 and Firefox < 133.", map[string][]vrange{"firefox": {{EE: "133"}}, "firefox-esr": {{EE: "128.5"}}}},
 		{"another vendor", "A flaw in Microsoft Edge (Chromium-based) prior to 131.0.2903.70 allows ...", nil},
 		{"no fixed version", "Use after free in Google Chrome allowed a remote attacker ...", nil},
 	} {

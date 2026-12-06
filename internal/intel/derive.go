@@ -55,6 +55,9 @@ var (
 	reChromeSeverity  = regexp.MustCompile(`\(Chromium security severity: (Critical|High|Medium|Low)\)`)
 	reMozillaAffects  = regexp.MustCompile(`\bThis vulnerability affects ([^\n]{1,600}?)\.(?:\s|$)`)
 	reMozillaFirefoxV = regexp.MustCompile(`^(?:and )?(Firefox ESR|Firefox) < (\d{2,4}(?:\.\d{1,4}){0,3})$`)
+	// reMozillaItemSep splits the list: "A, B, and C" and also the
+	// two-item form "Firefox < 137 and Thunderbird < 137".
+	reMozillaItemSep = regexp.MustCompile(`,|\s+and\s+`)
 )
 
 // deriveRanges reads product ID -> ranges from a CVE description (nil
@@ -97,7 +100,7 @@ func deriveRanges(desc string) map[string][]vrange {
 	// Mozilla: "Firefox < N" and every "Firefox ESR < N.M" of the list.
 	var esr []string
 	for _, m := range reMozillaAffects.FindAllStringSubmatch(desc, 2) {
-		for _, item := range strings.Split(m[1], ",") {
+		for _, item := range reMozillaItemSep.Split(m[1], -1) {
 			f := reMozillaFirefoxV.FindStringSubmatch(strings.TrimSpace(item))
 			if f == nil {
 				continue // Thunderbird, Firefox for iOS, Focus, ...
