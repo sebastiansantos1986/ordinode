@@ -1140,6 +1140,13 @@
   function sourceList(sources) {
     return ['mdm', 'agent', 'intune', 'jamf', 'crowdstrike'].filter(function (k) { return sources && sources[k]; });
   }
+  // sourceTag names source k of a posture sources map (labels: SOURCE_SHORT
+  // by default). An Ordinode Agent joined by an unconfirmed serial claim
+  // (unconfirmed) is seen, but it is not agent coverage: say so.
+  function sourceTag(sources, k, labels) {
+    var t = (labels || SOURCE_SHORT)[k] || k;
+    return sources && sources[k] && sources[k].unconfirmed ? t + ' (unconfirmed)' : t;
+  }
 
   function viewDevices(ctx) {
     var q = ctx.query;
@@ -1158,7 +1165,7 @@
       get('/posture').catch(function () { return null; })
     ]).then(function (res) {
       var seenBy = {};
-      if (res[3]) (res[3].devices || []).forEach(function (fd) { if (fd.device_id) seenBy[fd.device_id] = sourceList(fd.sources); });
+      if (res[3]) (res[3].devices || []).forEach(function (fd) { if (fd.device_id) seenBy[fd.device_id] = sourceList(fd.sources).map(function (k) { return sourceTag(fd.sources, k); }); });
       var list = items(res[0]);
       var next = res[0] && res[0].next_offset;
       var all = items(res[1]);
@@ -1255,7 +1262,7 @@
           h('td', { class: 'mono td-trunc', title: d.serial_number || null }, d.serial_number || dash()),
           h('td', null, statusText(st[0], st[1])),
           h('td', { class: 'td-trunc', title: deviceUser(d) || null }, deviceUser(d) || dash()),
-          h('td', null, seenBy[d.id] ? seenBy[d.id].map(function (k) { return SOURCE_SHORT[k]; }).join(' · ') : dash()));
+          h('td', null, seenBy[d.id] ? seenBy[d.id].join(' · ') : dash()));
         cb.addEventListener('change', function () {
           if (cb.checked) sel[d.id] = true; else delete sel[d.id];
           tr.className = cb.checked ? 'selected' : '';
@@ -2694,7 +2701,7 @@
     // closing the tab) first asks fn(); a non-empty answer is shown in a
     // confirmation. guardLeave(null) removes it.
     guardLeave: guardLeave,
-    SOURCE_LABELS: SOURCE_LABELS, SOURCE_SHORT: SOURCE_SHORT, sourceList: sourceList,
+    SOURCE_LABELS: SOURCE_LABELS, SOURCE_SHORT: SOURCE_SHORT, sourceList: sourceList, sourceTag: sourceTag,
     // route registers a hash route: re matches the path after "#",
     // section is the sidebar entry (data-section) to highlight, title names
     // the page in error and "not available" states.

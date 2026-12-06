@@ -442,6 +442,11 @@ type SourcePresence struct {
 	// encryption (Jamf FileVault, Intune isEncrypted).
 	Encrypted       *bool  `json:"encrypted,omitempty"`
 	EncryptionState string `json:"encryption_state,omitempty"`
+	// Unconfirmed (Ordinode Agent only): the agent joined this device by
+	// an unconfirmed serial claim (FleetDevice.AgentJoin AgentJoinClaim).
+	// It is listed as seen, but it is not agent coverage and its data is
+	// not used.
+	Unconfirmed bool `json:"unconfirmed,omitempty"`
 }
 
 // PostureIssue is one failed check on a device.
@@ -667,9 +672,12 @@ const (
 	AgentJoinClaim   = "claim"
 )
 
-// AgentActionable reports whether agent actions (popups, notifications)
-// may target this device through its Ordinode Agent: it has one, and the
-// agent did not join by an unconfirmed claim (AgentJoinClaim).
+// AgentActionable reports whether the device has the Ordinode Agent: it
+// has an agent record, and the agent did not join by an unconfirmed claim
+// (AgentJoinClaim). It is the one test for agent coverage ("With agent",
+// "No Ordinode Agent", the HasAgent query field, OS updates "managed by")
+// and for agent actions (popups, notifications). A claim-joined agent is
+// still listed among the sources, marked SourcePresence.Unconfirmed.
 func (d *FleetDevice) AgentActionable() bool {
 	_, ok := d.Sources[SourceAgent]
 	return ok && d.AgentJoin != AgentJoinClaim

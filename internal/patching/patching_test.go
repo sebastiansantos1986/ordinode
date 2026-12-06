@@ -908,3 +908,17 @@ func TestFutureRingIsUpcomingEvenWhenUpdated(t *testing.T) {
 		t.Fatalf("state = %s, want upcoming", res.Rings[0].State)
 	}
 }
+
+// A claim-joined agent (core.AgentJoinClaim) is listed in the evidence
+// sources as unconfirmed, not as agent coverage (Echo review, #27).
+func TestEvidenceSourceNamesUnconfirmedAgent(t *testing.T) {
+	d := &core.FleetDevice{AgentJoin: core.AgentJoinClaim, Sources: map[core.SourceKind]core.SourcePresence{
+		core.SourceJamf: {ID: "j1"}, core.SourceAgent: {ID: "a1", Unconfirmed: true}}}
+	if got := sourceNames(d); got != "agent (unconfirmed), jamf" {
+		t.Fatalf("claim: %q", got)
+	}
+	d.AgentJoin, d.Sources[core.SourceAgent] = core.AgentJoinTrusted, core.SourcePresence{ID: "a1"}
+	if got := sourceNames(d); got != "agent, jamf" {
+		t.Fatalf("trusted: %q", got)
+	}
+}

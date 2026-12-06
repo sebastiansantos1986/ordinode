@@ -470,7 +470,7 @@ func osUpdateRow(d *core.FleetDevice, jamfURL string) OSUpdateRow {
 		r.MacOSUpdate = core.MacOSUpdate{Status: core.MacUpdateUnknown, Current: d.OS.Version, Hardware: "unknown"}
 	}
 	for _, k := range []core.SourceKind{core.SourceMDM, core.SourceJamf, core.SourceIntune, core.SourceAgent, core.SourceCrowdStrike} {
-		if _, ok := d.Sources[k]; ok {
+		if _, ok := d.Sources[k]; ok && (k != core.SourceAgent || d.AgentActionable()) { // a claim-joined agent does not manage the Mac
 			r.ManagedBy = append(r.ManagedBy, k)
 		}
 	}

@@ -174,8 +174,12 @@ func deviceMatches(d *core.FleetDevice, f core.FleetDeviceFilter, text string) b
 	}
 	switch f.Source {
 	case "":
-	case "no-agent":
-		if _, ok := d.Sources[core.SourceAgent]; ok {
+	case "no-agent": // a claim-joined agent is not coverage (AgentActionable)
+		if d.AgentActionable() {
+			return false
+		}
+	case string(core.SourceAgent):
+		if !d.AgentActionable() {
 			return false
 		}
 	default:

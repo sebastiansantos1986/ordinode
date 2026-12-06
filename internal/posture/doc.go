@@ -34,8 +34,10 @@
 // CrowdStrike group only by the corroborated serial rule of
 // joinAgentOnlyDevices (serial + hostname, or model with TrustSerial; one
 // claimant; no MDM record). TrustSerial: agent fallback-only for every
-// field (AgentJoin "trusted"); otherwise none of the agent's data is used
-// and popups skip the device (AgentJoin "claim"); "serial_claim" conflict
+// field (AgentJoin "trusted"); otherwise none of the agent's data is used,
+// popups skip the device and it is not agent coverage (AgentJoin "claim",
+// FleetDevice.AgentActionable; the agent source is SourcePresence
+// Unconfirmed); "serial_claim" conflict
 // when refused or unconfirmed. Field precedence per
 // platform: macOS mdm > jamf > agent > intune > crowdstrike; Windows
 // intune > mdm > agent > crowdstrike > jamf; first non-empty wins. OS

@@ -304,7 +304,7 @@ func TestAgentOnlyClaimJoinFillsNoSecurityGaps(t *testing.T) {
 		t.Fatalf("conflicts = %+v", d.Conflicts)
 	}
 	snap := compute(t, []core.SourceRecord{intune, ag}, Input{DeviceIDs: ids})
-	if snap.Summary.Devices != 1 || snap.Coverage.WithAgent != 1 {
+	if snap.Summary.Devices != 1 || snap.Coverage.WithAgent != 0 || snap.Coverage.WithoutAgent != 1 { // a claim is not agent coverage
 		t.Fatalf("summary %+v coverage %+v", snap.Summary, snap.Coverage)
 	}
 }

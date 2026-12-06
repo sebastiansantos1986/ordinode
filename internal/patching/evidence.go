@@ -43,7 +43,11 @@ func (s *Service) newReport(kind, title string) *core.EvidenceReport {
 
 func sourceNames(d *core.FleetDevice) string {
 	names := make([]string, 0, len(d.Sources))
-	for k := range d.Sources {
+	for k, p := range d.Sources {
+		if p.Unconfirmed { // claim-joined agent: seen, not coverage
+			names = append(names, string(k)+" (unconfirmed)")
+			continue
+		}
 		names = append(names, string(k))
 	}
 	sort.Strings(names)

@@ -457,7 +457,7 @@
             h('td', { class: 'cell-trunc' }, link,
               O.trunc([(d.user || {}).name || (d.user || {}).email, d.serial_number].filter(Boolean).join(' · '))),
             h('td', null, osLabel(d.os, d.platform), h('div', { class: 'cell-sub', text: (OS_STATUS[d.os_status] || OS_STATUS.unknown)[0] })),
-            h('td', { text: O.sourceList(d.sources).map(function (k) { return O.SOURCE_SHORT[k]; }).join(' · ') || '—' }),
+            h('td', { text: O.sourceList(d.sources).map(function (k) { return O.sourceTag(d.sources, k); }).join(' · ') || '—' }),
             h('td', null, timeEl(d.last_check_in, true)),
             h('td', { text: boolText(d.encrypted) }),
             h('td', null, riskText(d.risk_level), h('div', { class: 'cell-sub', text: 'score ' + d.risk_score })),
@@ -560,7 +560,7 @@
     var out = [];
     var srcRows = Object.keys(fd.sources || {}).map(function (k) {
       var p = fd.sources[k] || {};
-      return h('tr', null, h('td', { text: O.SOURCE_LABELS[k] || k }), h('td', { class: 'mono', text: O.short(p.id) || '—' }),
+      return h('tr', null, h('td', { text: O.sourceTag(fd.sources, k, O.SOURCE_LABELS) }), h('td', { class: 'mono', text: O.short(p.id) || '—' }),
         h('td', null, timeEl(p.last_check_in, true)), h('td', { text: p.os_version || '—' }),
         h('td', { text: (p.compliance && p.compliance !== 'unknown' ? p.compliance : '') || (p.managed === true ? 'Managed' : p.managed === false ? 'Not managed' : '—') }));
     });
@@ -750,7 +750,7 @@
   function exportDevices(list) {
     var rows = [['Device', 'Serial number', 'Platform', 'OS', 'User', 'Last check-in', 'Risk level', 'Risk score', 'Sources']];
     list.forEach(function (d) {
-      rows.push([d.hostname, d.serial_number, d.platform, osLabel(d.os, d.platform), (d.user || {}).email || (d.user || {}).name, d.last_check_in || '', d.risk_level, d.risk_score, O.sourceList(d.sources).join(' ')]);
+      rows.push([d.hostname, d.serial_number, d.platform, osLabel(d.os, d.platform), (d.user || {}).email || (d.user || {}).name, d.last_check_in || '', d.risk_level, d.risk_score, O.sourceList(d.sources).map(function (k) { return O.sourceTag(d.sources, k, {}); }).join(' ')]);
     });
     O.saveBlob(new Blob([rows.map(function (r) { return r.map(O.csvCell).join(','); }).join('\r\n')], { type: 'text/csv' }), 'devices.csv');
   }

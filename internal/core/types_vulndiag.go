@@ -83,6 +83,9 @@ type VulnDiagnosisOSSource struct {
 	Version     string     `json:"version"`
 	LastCheckIn *time.Time `json:"last_check_in,omitempty"`
 	Used        bool       `json:"used"`
+	// Unconfirmed: an Ordinode Agent joined by an unconfirmed serial claim
+	// (SourcePresence.Unconfirmed); its version is not the device's.
+	Unconfirmed bool `json:"unconfirmed,omitempty"`
 }
 
 // VulnDiagnosisApp is one installed app of a curated product.

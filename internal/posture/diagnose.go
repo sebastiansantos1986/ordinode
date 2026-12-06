@@ -83,7 +83,7 @@ func diagnose(snap *core.PostureSnapshot, d *core.FleetDevice, req core.VulnDiag
 	for _, k := range kinds {
 		p := d.Sources[core.SourceKind(k)]
 		out.OS.Sources = append(out.OS.Sources, core.VulnDiagnosisOSSource{Source: core.SourceKind(k), Version: p.OSVersion,
-			LastCheckIn: copyTime(p.LastCheckIn), Used: core.SourceKind(k) == d.OSSource})
+			LastCheckIn: copyTime(p.LastCheckIn), Used: core.SourceKind(k) == d.OSSource, Unconfirmed: p.Unconfirmed})
 	}
 	osx, _ := feeds.(core.OSVulnExplainer)
 	if osx != nil {

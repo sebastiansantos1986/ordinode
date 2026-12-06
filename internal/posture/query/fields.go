@@ -307,7 +307,7 @@ func init() {
 			{name: "MDMStatus", typ: typeString, get: func(r any) any { return string(dev(r).MDMStatus) }, desc: "Ordinode device status: pending, enrolled, unenrolling or unmanaged (agent only)"},
 			{name: "InIntune", typ: typeBool, get: func(r any) any { return has(dev(r), core.SourceIntune) }, desc: "Present in Intune"},
 			{name: "InJamf", typ: typeBool, get: func(r any) any { return has(dev(r), core.SourceJamf) }, desc: "Present in Jamf"},
-			{name: "HasAgent", typ: typeBool, get: func(r any) any { return has(dev(r), core.SourceAgent) }, desc: "Ordinode Agent installed"},
+			{name: "HasAgent", typ: typeBool, get: func(r any) any { return dev(r).AgentActionable() }, desc: "Ordinode Agent installed (not an unconfirmed serial claim)"},
 			{name: "DiscoveredBy", typ: typeList, get: func(r any) any {
 				d := dev(r)
 				out := []string{}

@@ -982,6 +982,7 @@ func mergeGroup(key string, all []*core.SourceRecord, join string) core.FleetDev
 		d.Sources[r.Source] = p
 		if join == core.AgentJoinClaim && r.Source == core.SourceAgent {
 			p.Encrypted, p.EncryptionState = nil, "" // not the device's
+			p.Unconfirmed = true
 			d.Sources[r.Source] = p
 		} else {
 			d.ExtensionAttributes = append(d.ExtensionAttributes, r.ExtensionAttributes...)
@@ -1809,7 +1810,7 @@ func evaluateDevice(d *core.FleetDevice, in *Input, base osBaseline, apps map[st
 		add(core.PostureIssue{ID: "no_compliance_signal", Severity: core.SeverityLow, Title: "No Intune compliance signal", Detail: "Mac is managed by Jamf but not registered with Intune, so Conditional Access cannot evaluate it."})
 	}
 	// Ordinode: the agent stopped reporting although MDM still sees the device.
-	if agent, ok := d.Sources[core.SourceAgent]; ok {
+	if agent, ok := d.Sources[core.SourceAgent]; ok && d.AgentActionable() {
 		if mdm, ok := d.Sources[core.SourceMDM]; ok {
 			threshold := in.AgentStaleAfter
 			if threshold <= 0 {
@@ -2123,7 +2124,7 @@ func Compute(records []core.SourceRecord, in Input) (*core.PostureSnapshot, erro
 
 	snap.Coverage = core.PostureCoverage{
 		InMDM:                count(func(d *core.FleetDevice) bool { return has(d, core.SourceMDM) }),
-		WithAgent:            count(func(d *core.FleetDevice) bool { return has(d, core.SourceAgent) }),
+		WithAgent:            count(func(d *core.FleetDevice) bool { return d.AgentActionable() }), // not a claim join
 		InJamf:               count(func(d *core.FleetDevice) bool { return has(d, core.SourceJamf) }),
 		InIntune:             count(func(d *core.FleetDevice) bool { return has(d, core.SourceIntune) }),
 		InCrowdStrike:        count(func(d *core.FleetDevice) bool { return has(d, core.SourceCrowdStrike) }),
@@ -2131,7 +2132,7 @@ func Compute(records []core.SourceRecord, in Input) (*core.PostureSnapshot, erro
 		JamfAndIntune:        count(func(d *core.FleetDevice) bool { return has(d, core.SourceJamf) && has(d, core.SourceIntune) }),
 		MacsMissingJamf:      count(func(d *core.FleetDevice) bool { return d.Platform == "macos" && !has(d, core.SourceJamf) }),
 		PCsMissingIntune:     count(func(d *core.FleetDevice) bool { return d.Platform == "windows" && !has(d, core.SourceIntune) }),
-		WithoutAgent:         count(func(d *core.FleetDevice) bool { return !has(d, core.SourceAgent) }),
+		WithoutAgent:         count(func(d *core.FleetDevice) bool { return !d.AgentActionable() }),
 		AppInventory:         count(func(d *core.FleetDevice) bool { return d.AppsSource != "" }),
 	}
 	snap.Baselines = core.PostureBaselines{MacOSLatest: base.macLatest, MacOSMinimum: base.macMinimum, WindowsLatest: base.winLatest,
