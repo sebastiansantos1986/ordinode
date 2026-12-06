@@ -76,13 +76,15 @@ func macOSUpdate(d *core.FleetDevice, b osBaseline, models map[string][]int) *co
 			u.MajorTarget = b.macLatest
 		}
 	}
+	// No longer supported: the newest major it can run, else at least the
+	// last release of its own major (closes what that line fixed).
 	switch {
 	case !supported && u.Hardware == "unsupported":
 		u.Status = core.MacUnsupported
-		u.Target = u.MajorTarget
+		u.Target = firstNonEmpty(u.MajorTarget, u.SecurityTarget)
 	case !supported:
 		u.Status = core.MacMajorUpgrade
-		u.Target = u.MajorTarget
+		u.Target = firstNonEmpty(u.MajorTarget, u.SecurityTarget)
 	case u.SecurityTarget != "":
 		u.Status = core.MacSecurityUpdate
 		u.Target = u.SecurityTarget
@@ -128,6 +130,7 @@ type OSUpdatesQuery struct {
 	Source    string // "" | mdm | agent | jamf | intune | crowdstrike : only Macs that source reports
 	Exploited bool   // only Macs where the update closes an actively exploited CVE
 	MinCVEs   int    // only Macs where the update closes at least this many CVEs
+	Major     int    // only Macs on this macOS major (0 = any)
 	Search    string // computer, user or serial contains
 	Offset    int
 	Limit     int // 0 -> 100, max 1000
@@ -339,6 +342,9 @@ func osUpdateRows(devices []core.FleetDevice, q OSUpdatesQuery, opts OSUpdatesOp
 			continue
 		}
 		if q.MinCVEs > 0 && r.CVEsClosed < q.MinCVEs {
+			continue
+		}
+		if q.Major > 0 && r.Major != q.Major {
 			continue
 		}
 		if needle != "" && !strings.Contains(strings.ToLower(r.Computer+" "+r.User+" "+r.Serial), needle) {

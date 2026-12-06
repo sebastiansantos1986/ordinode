@@ -5937,6 +5937,15 @@
             }
           },
           {
+            "name": "major",
+            "in": "query",
+            "required": false,
+            "description": "Only Macs on this macOS major, e.g. 26",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
             "name": "q",
             "in": "query",
             "required": false,
@@ -6040,6 +6049,15 @@
             "in": "query",
             "required": false,
             "description": "Only Macs whose update closes at least this many CVEs",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "major",
+            "in": "query",
+            "required": false,
+            "description": "Only Macs on this macOS major, e.g. 26",
             "schema": {
               "type": "string"
             }

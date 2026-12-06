@@ -38,8 +38,8 @@ var FleetRoutes = []FleetRoute{
 	{"GET", "posture/query.csv", "Posture", "?q=&tz=&name=", "text/csv, every matching device (Power BI feed; 400 on syntax errors)", false},
 	{"GET", "posture/encryption", "Posture", "?status=&platform=&source=&q=&offset=&limit=", "EncryptionResult", false},
 	{"GET", "posture/encryption.csv", "Posture", "?status=&platform=&source=&q=&tz=", "text/csv", false},
-	{"GET", "posture/os-updates", "Posture", "?platform=macos&status=&source=&exploited=&min_cves=&q=&offset=&limit=", "OSUpdatesResult (read-only macOS updates)", false},
-	{"GET", "posture/os-updates.csv", "Posture", "?status=&source=&exploited=&min_cves=&q=&tz=&format=jamf_serials", "text/csv", false},
+	{"GET", "posture/os-updates", "Posture", "?platform=macos&status=&source=&exploited=&min_cves=&major=&q=&offset=&limit=", "OSUpdatesResult (read-only macOS updates)", false},
+	{"GET", "posture/os-updates.csv", "Posture", "?status=&source=&exploited=&min_cves=&major=&q=&tz=&format=jamf_serials", "text/csv", false},
 	{"GET", "compliance/baselines", "Compliance", "", "{items: ComplianceBaseline[]}", false},
 	// Computer groups and end-user popup rules
 	{"GET", "groups", "Popups", "", "{items: ComputerGroup[]} (with count)", false},

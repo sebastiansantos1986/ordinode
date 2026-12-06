@@ -177,6 +177,26 @@ deferred feature scripts can register their routes first.
   hash change first asks `fn()`; a non-empty answer is shown in a confirmation
   and Cancel puts the address back (`history.replaceState`, no re-render).
   `beforeunload` asks too. `O.guardLeave(null)` removes it.
+* **macOS updates (issue #27, Phase 0 of docs/plans/mac-updates.md).** A tab
+  next to Vulnerabilities (`SUBNAV.vulnerabilities`, `#/posture/macos-updates`;
+  no new sidebar entry). Four summary cards (Up to date / Need a security
+  update / Need a major upgrade / Unsupported; each filters the table, again
+  to clear, `aria-pressed`), a line with the OS CVE findings the updates
+  close and the Macs with actively exploited ones, filters (status, managed
+  by, macOS release, CVEs closed ≥ N, actively exploited only, search; all in the
+  URL),
+  the table (computer + model/serial, user, current → target with the status
+  and the reporting source, CVEs closed, exploited, managed by, link) and
+  CSV. Jamf Macs get **Open in Jamf** (`jamf_url` from the server:
+  `<jamf_url>/computers.html?id=<id>&o=r`, opens a new tab) and a **Macs
+  managed by Jamf** card with **Download serials (CSV)** for Jamf Pro's own
+  managed software updates. There is deliberately no button that installs,
+  schedules or sends anything. Fix first macOS cards get "See Macs to
+  update" (status=needs_update and the card's major, plus exploited=true when
+  the card has exploited CVEs). Criteria rows: "macOS update needed" (is / is not; "Any
+  update" = `in (security_update, major_upgrade, unsupported)`), "macOS
+  CVEs closed by update" and "Exploited macOS CVEs closed by update"
+  (numbers). Starter dashboard "macOS updates" uses them.
 * `update-plans/{id}` progress is turned back into an `UpdatePlan` the same way
   (`planBody`) for status changes (activate, pause, done).
 
@@ -203,6 +223,8 @@ New calls in **app.js**:
 * `GET /posture/export.csv` (download)
 * `GET /posture/encryption` (Encryption page: `status`, `platform`, `source`, `q`, `offset`, `limit`)
 * `GET /posture/encryption.csv?` (download, same filters plus `tz`)
+* `GET /posture/os-updates` (Vulnerabilities › macOS updates, read-only: `platform=macos`, `status` (`needs_update` = security_update + major_upgrade + unsupported), `source`, `exploited=true`, `min_cves`, `major`, `q`, `offset`, `limit`)
+* `GET /posture/os-updates.csv?` (download, same filters plus `tz`; `format=jamf_serials` = one "Serial Number" column, Jamf-managed Macs only)
 * `GET /posture/query.csv?` (download / Power BI feed: `q`, `tz`, `name`)
 * `GET /posture/apps?` (App inventory page: `name` (repeatable, exact), `app`, `version`, `show=missing`, `platform`, `sort`, `offset`, `limit`)
 * `GET /posture/apps.csv?` (download, same filters plus `tz`)

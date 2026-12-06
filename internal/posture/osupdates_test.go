@@ -14,10 +14,15 @@ import (
 func TestMacOSUpdates(t *testing.T) {
 	feeds := feedFake{kev: map[string]bool{"CVE-2026-111497": true}}
 	pub := feeds.Baselines()
+	pub.MacLatestByMajor = map[int]string{14: "14.8.9"}
+	for m, v := range fixtureBaselines.MacLatestByMajor {
+		pub.MacLatestByMajor[m] = v
+	}
 	pub.MacModelMajors = map[string][]int{
 		"mac14,2": {27, 26, 15}, "macbook air (m2, 2022)": {27, 26, 15},
 		"macbookpro11,4": {12}, // Mid 2015: Monterey at most
 		"macbookpro15,1": {15, 14},
+		"macbookair8,1":  {14, 13, 12}, // 2018: Sonoma at most
 	}
 	in := Input{Feeds: feeds, Published: pub}
 	snap := compute(t, []core.SourceRecord{
@@ -34,6 +39,7 @@ func TestMacOSUpdates(t *testing.T) {
 		}),
 		mac("MAJ005", "14.8", nil, func(r *core.SourceRecord) { r.ModelIdentifier = "MacBookPro15,1" }),
 		mac("NOV006", "", nil, nil),
+		mac("AIR008", "14.7.2", nil, func(r *core.SourceRecord) { r.ModelIdentifier = "MacBookAir8,1" }),
 		win("WIN007", "10.0.26200.9711", nil),
 	}, in)
 	h := byHost(snap)
@@ -47,7 +53,7 @@ func TestMacOSUpdates(t *testing.T) {
 		t.Fatalf("current = %+v", cur)
 	}
 	old := h["OLD003"].MacOSUpdate
-	if old.Status != core.MacUnsupported || old.Hardware != "unsupported" || old.HardwareMaxMajor != 12 || *old.MajorSupported {
+	if old.Status != core.MacUnsupported || old.Hardware != "unsupported" || old.HardwareMaxMajor != 12 || *old.MajorSupported || old.Target != "" {
 		t.Fatalf("unsupported hardware = %+v", old)
 	}
 	maj := h["MAJ004"].MacOSUpdate
@@ -61,6 +67,10 @@ func TestMacOSUpdates(t *testing.T) {
 	if n := h["NOV006"].MacOSUpdate; n.Status != core.MacUpdateUnknown || n.Target != "" || n.MajorSupported != nil {
 		t.Fatalf("no version = %+v", n)
 	}
+	// Cannot leave Sonoma: at least its last release.
+	if a := h["AIR008"].MacOSUpdate; a.Status != core.MacUnsupported || a.Target != "14.8.9" || a.MajorTarget != "" || a.SecurityTarget != "14.8.9" {
+		t.Fatalf("unsupported, own line = %+v", a)
+	}
 	if h["WIN007"].MacOSUpdate != nil {
 		t.Fatal("Windows has no macOS update")
 	}
@@ -68,12 +78,12 @@ func TestMacOSUpdates(t *testing.T) {
 	// Query fields (dashboards, smart groups, criteria rows).
 	for q, want := range map[string][]string{
 		"e/ Device f/ MacOSUpdate = security_update":                 {"SEC001"},
-		"e/ Device f/ MacOSUpdate in (major_upgrade, unsupported)":   {"MAJ004", "MAJ005", "OLD003"},
+		"e/ Device f/ MacOSUpdate in (major_upgrade, unsupported)":   {"AIR008", "MAJ004", "MAJ005", "OLD003"},
 		"e/ Device f/ MacOSCVEsClosed >= 2":                          {"SEC001"},
 		"e/ Device f/ MacOSExploitedClosed > 0":                      {"SEC001"},
-		"e/ Device f/ MacOSUpdate exists":                            {"CUR002", "MAJ004", "MAJ005", "NOV006", "OLD003", "SEC001"},
-		"e/ Device f/ MacOSCVEsClosed exists":                        {"CUR002", "MAJ004", "MAJ005", "OLD003", "SEC001"},
-		"e/ Device f/ Platform = macos f/ MacOSUpdate != up_to_date": {"MAJ004", "MAJ005", "NOV006", "OLD003", "SEC001"},
+		"e/ Device f/ MacOSUpdate exists":                            {"AIR008", "CUR002", "MAJ004", "MAJ005", "NOV006", "OLD003", "SEC001"},
+		"e/ Device f/ MacOSCVEsClosed exists":                        {"AIR008", "CUR002", "MAJ004", "MAJ005", "OLD003", "SEC001"},
+		"e/ Device f/ Platform = macos f/ MacOSUpdate != up_to_date": {"AIR008", "MAJ004", "MAJ005", "NOV006", "OLD003", "SEC001"},
 	} {
 		if got := run(t, q, snap.Devices); strings.Join(got, ",") != strings.Join(want, ",") {
 			t.Errorf("%s = %v, want %v", q, got, want)
@@ -98,10 +108,10 @@ func TestMacOSUpdates(t *testing.T) {
 		t.Fatal(err)
 	}
 	a := res.All
-	if a.Total != 6 || a.UpToDate != 1 || a.SecurityUpdate != 1 || a.MajorUpgrade != 2 || a.Unsupported != 1 || a.Unknown != 1 || a.Exploited != 1 || a.MajorNotSupported != 3 || a.HardwareUnknown != 2 {
+	if a.Total != 7 || a.UpToDate != 1 || a.SecurityUpdate != 1 || a.MajorUpgrade != 2 || a.Unsupported != 2 || a.Unknown != 1 || a.Exploited != 1 || a.MajorNotSupported != 4 || a.HardwareUnknown != 2 {
 		t.Fatalf("counts = %+v", a)
 	}
-	if res.Rows[0].Computer != "OLD003" || res.Rows[len(res.Rows)-1].Computer != "CUR002" || res.LatestMajor != 27 || res.Latest["26"] != "26.7.3" || res.From != "apple" || !res.ModelData || !res.JamfLinks {
+	if res.Rows[0].Computer != "AIR008" || res.Rows[len(res.Rows)-1].Computer != "CUR002" || res.LatestMajor != 27 || res.Latest["26"] != "26.7.3" || res.From != "apple" || !res.ModelData || !res.JamfLinks {
 		t.Fatalf("order/meta = %v … %v, %+v", res.Rows[0].Computer, res.Rows[len(res.Rows)-1].Computer, res)
 	}
 	var secRow *OSUpdateRow
@@ -114,8 +124,8 @@ func TestMacOSUpdates(t *testing.T) {
 		t.Fatalf("row = %+v", secRow)
 	}
 	for q, want := range map[OSUpdatesQuery]int{
-		{Status: "needs_update"}: 4, {Status: "security_update"}: 1, {Status: "unsupported"}: 1, {Source: "agent"}: 1, {Source: "jamf"}: 5,
-		{Exploited: true}: 1, {MinCVEs: 2}: 1, {MinCVEs: 3}: 0, {Search: "maj"}: 2, {Search: "alex@"}: 1,
+		{Status: "needs_update"}: 5, {Status: "security_update"}: 1, {Status: "unsupported"}: 2, {Source: "agent"}: 1, {Source: "jamf"}: 6,
+		{Exploited: true}: 1, {MinCVEs: 2}: 1, {Major: 14}: 3, {Major: 26}: 1, {MinCVEs: 3}: 0, {Search: "maj"}: 2, {Search: "alex@"}: 1,
 	} {
 		r, err := OSUpdates(snap.Devices, q, opts)
 		if err != nil || r.Total != want {
@@ -140,7 +150,7 @@ func TestMacOSUpdates(t *testing.T) {
 		t.Fatal(err)
 	}
 	// MAJ004 is agent-only (not in Jamf): not in Jamf's list.
-	if got := buf.String(); got != "Serial Number\nOLD003\nMAJ005\nSEC001\n" {
+	if got := buf.String(); got != "Serial Number\nAIR008\nOLD003\nMAJ005\nSEC001\n" {
 		t.Fatalf("serials = %q", got)
 	}
 }

@@ -585,7 +585,7 @@ func TestPostureOSUpdates(t *testing.T) {
 	if w.Body.String() != "Serial Number\nC02AAA\n" || !strings.Contains(w.Header().Get("Content-Disposition"), "ordinode-jamf-serials-") {
 		t.Fatalf("serials %q", w.Body.String())
 	}
-	for _, bad := range []string{"platform=windows", "status=weird", "source=sccm", "exploited=maybe", "min_cves=-1", "min_cves=x"} {
+	for _, bad := range []string{"platform=windows", "status=weird", "source=sccm", "exploited=maybe", "min_cves=-1", "min_cves=x", "major=0", "major=abc"} {
 		wantError(t, h.do("GET", "/api/v1/posture/os-updates?"+bad, nil), 400, "bad_request")
 	}
 	wantError(t, h.do("GET", "/api/v1/posture/os-updates.csv?format=xlsx", nil), 400, "bad_request")

@@ -785,7 +785,17 @@
       { title: 'OS updates waiting to install', type: 'number', series: [sr('Updates waiting', 'warn', [{ crit: 'updates', op: 'any' }])] },
       { title: 'Not restarted in 14 days', type: 'trend', series: [sr('Not restarted', 'warn', [{ crit: 'rebooted', op: 'over', value: '14' }])] },
       { title: 'Windows by release', type: 'breakdown', group_by: 'OSRelease', series: [sr('Windows seen in 30 days', 'neutral', [plat('windows'), seen(30)])] }] };
-    return [vulns, agents, patch];
+    var mu = function (v) { return { crit: 'macupdate', op: 'is', value: v }; };
+    var macos = { name: 'macOS updates', widgets: [
+      { title: 'macOS update needed', type: 'donut', series: [
+        sr('Up to date', 'good', [plat('macos'), seen(30), mu('up_to_date')]),
+        sr('Security update', 'warn', [plat('macos'), seen(30), mu('security_update')]),
+        sr('Major upgrade', 'bad', [plat('macos'), seen(30), mu('major_upgrade')]),
+        sr('Hardware unsupported', 'bad', [plat('macos'), seen(30), mu('unsupported')])] },
+      { title: 'Macs whose update closes actively exploited CVEs', type: 'trend', series: [sr('Macs exposed', 'bad', [plat('macos'), { crit: 'macexploited', op: 'gt', value: '0' }])] },
+      { title: 'Macs whose update closes 10 or more CVEs', type: 'number', series: [sr('Macs', 'warn', [plat('macos'), { crit: 'maccves', op: 'ge', value: '10' }])] },
+      { title: 'Macs needing an update by macOS release', type: 'breakdown', group_by: 'OSRelease', series: [sr('Macs needing an update', 'warn', [plat('macos'), mu('security_update,major_upgrade,unsupported')])] }] };
+    return [vulns, agents, patch, macos];
   }
   function starterButton(have, cls) {
     return actionButton('Add starter dashboards', cls || '', function () {
@@ -796,7 +806,7 @@
         toast('Starter dashboards added');
         if (first) location.hash = '#/posture/dashboards/' + enc(first.id); else O.render();
       });
-    }, { 'data-write': true, title: 'Vulnerability scanners, Security agents and Patch status' });
+    }, { 'data-write': true, title: 'Vulnerability scanners, Security agents, Patch status and macOS updates' });
   }
 
   function viewDashboards(ctx) {
@@ -810,7 +820,7 @@
         list.length ? tableCard(null, table('', 'Dashboards', ['Dashboard', 'Widgets'], list.map(function (d) {
           return h('tr', null, h('td', null, h('a', { class: 'name', href: '#/posture/dashboards/' + enc(d.id), text: d.name })), h('td', { text: String(d.widget_count) }));
         }))) : h('section', { class: 'card' }, h('div', { class: 'empty-state' }, h('p', { text: 'No dashboards yet.' }),
-          h('p', { class: 'small', text: 'Start with three ready-made dashboards: Vulnerability scanners (CrowdStrike and Ordinode), Security agents and Patch status. You can change every chart afterwards.' }),
+          h('p', { class: 'small', text: 'Start with four ready-made dashboards: Vulnerability scanners (CrowdStrike and Ordinode), Security agents, Patch status and macOS updates. You can change every chart afterwards.' }),
           h('p', null, starterButton(names, 'btn-primary')))));
       return null;
     });
@@ -1455,7 +1465,15 @@
     } else if ((r.top_cves || []).length) {
       acts.push(h('a', { class: 'btn btn-small', href: exploreHref('e/ Device r/ ( e/ Vulnerability f/ CVE = ' + r.top_cves[0] + ' )') }, 'See devices'));
     }
-    if (r.kind === 'os' && r.platform === 'macos') acts.push(h('a', { class: 'btn btn-small', href: '#/patch-tuesday' }, 'Patch Tuesday'));
+    if (r.kind === 'os' && r.platform === 'macos') {
+      // macOS updates lists every Mac with the release that fixes it.
+      var mq = new URLSearchParams({ status: 'needs_update' });
+      var major = (/^macOS (\d+)$/.exec(r.product || '') || [])[1];
+      if (major) mq.set('major', major);
+      if (r.exploited) mq.set('exploited', 'true');
+      acts.unshift(h('a', { class: 'btn btn-small btn-primary', href: '#/posture/macos-updates?' + mq.toString() }, 'See Macs to update'));
+      acts.push(h('a', { class: 'btn btn-small', href: '#/patch-tuesday' }, 'Patch Tuesday'));
+    }
     return acts;
   }
 
@@ -2616,12 +2634,195 @@
     return load();
   }
 
+  // ---------------------------------------------------------------------
+  // macOS updates (issue #27): which macOS release fixes each Mac, the OS
+  // CVEs it closes, Apple support and hardware. Read-only: there is no
+  // button that installs anything (docs/plans/mac-updates.md, Phase 0).
+
+  var MAC_UPDATE = {
+    up_to_date: ['Up to date', 'gray'], security_update: ['Security update', 'orange'], major_upgrade: ['Major upgrade', 'red'],
+    unsupported: ['Hardware unsupported', 'red'], unknown: ['Unknown', 'gray']
+  };
+  var MAC_SOURCES = [['', 'Managed by: any'], ['mdm', 'Ordinode MDM'], ['agent', 'Ordinode Agent'], ['jamf', 'Jamf'], ['intune', 'Intune'], ['crowdstrike', 'CrowdStrike']];
+
+  function macUpdateStatus(st) {
+    var v = MAC_UPDATE[st] || MAC_UPDATE.unknown;
+    return v[1] === 'gray' ? h('span', { class: st === 'unknown' ? 'muted' : null, text: v[0] }) : pill(v[0], v[1]);
+  }
+  function macVersionText(v) { return v ? 'macOS ' + v : '—'; }
+
+  function viewMacUpdates(ctx) {
+    var q = ctx.query;
+    var filt = { status: q.get('status') || '', source: q.get('source') || '', exploited: q.get('exploited') === 'true' ? 'true' : '',
+      min_cves: q.get('min_cves') || '', major: q.get('major') || '', q: q.get('q') || '' };
+    var PAGE = 50, shown = PAGE, seq = 0;
+    var statusSel = select([['', 'All Macs'], ['needs_update', 'Need an update'], ['security_update', 'Need a security update'], ['major_upgrade', 'Need a major upgrade'],
+      ['unsupported', 'Hardware unsupported'], ['up_to_date', 'Up to date'], ['unknown', 'Unknown']], filt.status, { 'aria-label': 'Status' });
+    var srcSel = select(MAC_SOURCES, filt.source, { 'aria-label': 'Managed by' });
+    var cvesSel = select([['', 'Any number of CVEs'], ['1', 'Closes 1 or more CVEs'], ['5', 'Closes 5 or more'], ['10', 'Closes 10 or more'], ['25', 'Closes 25 or more']], filt.min_cves, { 'aria-label': 'CVEs closed' });
+    var majorSel = select([['', 'Any macOS release']].concat(filt.major ? [[filt.major, 'macOS ' + filt.major]] : []), filt.major, { 'aria-label': 'macOS release' });
+    var explBox = h('input', { type: 'checkbox', id: 'mu-exploited', checked: filt.exploited === 'true' });
+    var searchIn = h('input', { type: 'search', placeholder: 'Computer, user or serial', 'aria-label': 'Search', value: filt.q });
+    var top = h('div'), jamfSlot = h('div'), body = h('tbody'), foot = h('div', { class: 'table-foot' }), countEl = h('span', { class: 'count', role: 'status' });
+    var err = h('p', { class: 'form-error', role: 'alert' });
+    var refreshed = h('p', { class: 'refreshed', 'aria-live': 'polite' });
+
+    function params(extra) {
+      var p = { platform: 'macos' };
+      Object.keys(filt).forEach(function (k) { if (filt[k]) p[k] = filt[k]; });
+      Object.keys(extra || {}).forEach(function (k) { p[k] = extra[k]; });
+      return p;
+    }
+    function setFilter(ch) {
+      Object.keys(ch).forEach(function (k) { filt[k] = ch[k]; });
+      statusSel.value = filt.status; srcSel.value = filt.source; cvesSel.value = filt.min_cves; majorSel.value = filt.major; explBox.checked = filt.exploited === 'true';
+      if (ch.q !== undefined && searchIn.value.trim() !== filt.q) searchIn.value = filt.q;
+      O.setQuery(function (sq) { Object.keys(filt).forEach(function (k) { if (filt[k]) sq.set(k, filt[k]); else sq.delete(k); }); });
+      shown = PAGE; load();
+    }
+    function stat(label, value, sub, onClick, tone, pressed) {
+      return h('button', { type: 'button', class: 'stat stat-link' + (tone ? ' stat-' + tone : ''), 'aria-pressed': pressed ? 'true' : 'false', onClick: onClick },
+        h('div', { class: 'stat-label', text: label }), h('div', { class: 'stat-value', text: value }), sub ? h('div', { class: 'stat-sub', text: sub }) : null);
+    }
+    function toggleStatus(st) { return function () { setFilter({ status: filt.status === st ? '' : st }); }; }
+
+    // targetCell: "current → target", then the status and one short reason.
+    function targetCell(x) {
+      var from = x.current_source ? 'Reported by ' + (O.SOURCE_LABELS[x.current_source] || x.current_source) : null;
+      var kids = [h('span', { class: 'mono', title: from, text: x.current || '—' })];
+      if (x.target) kids.push(h('span', { 'aria-hidden': 'true', text: ' → ' }), srOnly(' should move to '), h('b', { class: 'mono', text: x.target }));
+      var why = '';
+      if (x.status === 'unsupported') why = 'runs macOS ' + x.hardware_max_major + ' at most: replace it';
+      else if (x.status === 'major_upgrade') why = 'macOS ' + x.major + ' no longer gets security fixes' + (x.hardware === 'unknown' ? ' · hardware support unknown' : '');
+      else if (x.status === 'up_to_date' && x.major_target) why = 'macOS ' + String(x.major_target).split('.')[0] + ' available';
+      return h('td', null, h('div', null, kids), h('div', { class: 'cell-sub' }, macUpdateStatus(x.status), why ? (x.status === 'up_to_date' ? ' · ' : ' ') + why : null));
+    }
+    function linkCell(x) {
+      if (x.jamf_url) {
+        return h('td', null, h('a', { class: 'btn btn-small', href: x.jamf_url, target: '_blank', rel: 'noopener noreferrer' }, 'Open in Jamf', srOnly(' for ' + (x.computer || x.serial) + ' (opens in a new tab)')));
+      }
+      return h('td', null, h('a', { class: 'btn btn-small', href: '#/posture/devices/' + enc(x.device_id) }, 'Details', srOnly(' for ' + (x.computer || x.serial))));
+    }
+
+    function jamfCard(r) {
+      var c = (r.by_source || {}).jamf;
+      clear(jamfSlot);
+      if (!c || !c.total) return;
+      var need = c.security_update + c.major_upgrade + c.unsupported;
+      var dl = button('Download serials (CSV)', null, 'btn-small');
+      dl.addEventListener('click', O.busy(dl, function () {
+        var p = params({ format: 'jamf_serials' });
+        if (!p.status) p.status = 'needs_update';
+        delete p.platform;
+        return O.download('/posture/os-updates.csv?' + new URLSearchParams(p).toString(), 'jamf-serials.csv').catch(function (e) { toast(errMsg(e), true); });
+      }));
+      jamfSlot.append(h('section', { class: 'card', 'aria-labelledby': 'mu-jamf-h' },
+        h('div', { class: 'card-head' }, h('h2', { id: 'mu-jamf-h', text: 'Macs managed by Jamf' }),
+          h('span', { class: 'muted small', text: plural(need, 'Mac') + ' of ' + nf(c.total) + ' need an update' })),
+        h('p', { class: 'small', text: 'Ordinode does not change anything in Jamf. To update these Macs with Jamf Pro’s own managed software updates, download their serial numbers, ' +
+          'import them into a static computer group in Jamf Pro, and send the update to that group.' }),
+        h('p', { class: 'small muted', text: 'The download follows the filters above (all Macs that need an update when no status is chosen) and keeps only Macs that Jamf reports.' +
+          (r.jamf_links ? ' Each Jamf Mac in the table has an Open in Jamf link.' : '') }),
+        h('div', { class: 'form-actions' }, dl)));
+    }
+
+    function load() {
+      var my = ++seq;
+      err.textContent = '';
+      return get('/posture/os-updates', params({ limit: shown })).then(function (r) {
+        if (my !== seq || !ctx.alive()) return;
+        var a = r.all || {};
+        // macOS releases the targets come from (newest first).
+        var majors = Object.keys(r.latest || {}).map(Number).filter(function (m) { return m > 0; }).sort(function (x, y) { return y - x; });
+        if (filt.major && majors.indexOf(Number(filt.major)) < 0) majors.push(Number(filt.major));
+        clear(majorSel);
+        [['', 'Any macOS release']].concat(majors.map(function (m) { return [String(m), 'macOS ' + m]; })).forEach(function (o) { majorSel.append(h('option', { value: o[0], text: o[1] })); });
+        majorSel.value = filt.major;
+        clear(top);
+        var latest = r.latest_major ? 'Newest: macOS ' + (r.latest || {})[String(r.latest_major)] : '';
+        add(top, [
+          r.from === 'fleet' && a.total ? h('p', { class: 'notice', role: 'status', text: 'Apple’s release data (SOFA feed) is not loaded, so targets are the newest macOS versions seen on your own Macs and CVE counts may be missing. Check Settings › Integrations & sources › Public vulnerability feeds.' }) : null,
+          h('div', { class: 'stats' },
+            stat('Up to date', nf(a.up_to_date), 'on the latest security release', toggleStatus('up_to_date'), null, filt.status === 'up_to_date'),
+            stat('Need a security update', nf(a.security_update), 'same major, newer release', toggleStatus('security_update'), a.security_update ? 'warn' : null, filt.status === 'security_update'),
+            stat('Need a major upgrade', nf(a.major_upgrade), 'major no longer gets security fixes', toggleStatus('major_upgrade'), a.major_upgrade ? 'bad' : null, filt.status === 'major_upgrade'),
+            stat('Unsupported', nf(a.unsupported), 'hardware cannot run a supported macOS', toggleStatus('unsupported'), a.unsupported ? 'bad' : null, filt.status === 'unsupported')),
+          h('p', { class: 'small' },
+            h('b', { text: nf(a.cves_closed) }), ' OS vulnerability findings close when these Macs update; ',
+            a.exploited ? h('button', { type: 'button', class: 'btn-link', onClick: function () { setFilter({ exploited: 'true' }); }, text: plural(a.exploited, 'Mac') + ' carry actively exploited CVEs' }) : 'no Mac carries an actively exploited OS CVE',
+            '. ', latest ? latest + '. ' : '',
+            a.unknown ? plural(a.unknown, 'Mac') + ' without a known macOS version. ' : '',
+            a.hardware_unknown && r.model_data ? plural(a.hardware_unknown, 'Mac') + ' with a model Apple’s list does not name (hardware support unknown).' : '',
+            !r.model_data && a.total ? 'Hardware support is unknown until Apple’s model list (SOFA) is loaded.' : '')]);
+        jamfCard(r);
+        clear(refreshed);
+        refreshed.append(O.svg([['circle', { cx: '12', cy: '12', r: '9' }], ['path', { d: 'M12 7v5l3 2' }]], 14), ' Data refreshed ',
+          r.generated_at ? h('b', { text: fmtAgo(r.generated_at) }) : h('b', { text: 'not yet' }));
+        clear(body);
+        (r.rows || []).forEach(function (x) {
+          body.append(h('tr', null,
+            h('td', { class: 'cell-trunc' }, h('a', { class: 'name', href: '#/posture/devices/' + enc(x.device_id), text: x.computer || x.serial || x.device_id }),
+              O.trunc([x.model, x.serial].filter(Boolean).join(' · '))),
+            h('td', null, O.trunc(x.user || '—', 'trunc-cell')),
+            targetCell(x),
+            h('td', { class: 'right' }, x.status === 'unknown' && !x.cves_closed ? dash() : x.cves_closed ? nf(x.cves_closed) : h('span', { class: 'muted', text: '0' })),
+            h('td', { class: 'right' }, x.exploited_closed ? pill(nf(x.exploited_closed), 'red') : h('span', { class: 'muted', text: '0' })),
+            h('td', null, (x.managed_by || []).map(function (k) { return O.SOURCE_SHORT[k] || k; }).join(', ') || '—'),
+            linkCell(x)));
+        });
+        if (!(r.rows || []).length) body.append(h('tr', null, h('td', { class: 'empty', colspan: 7, text: a.total ? 'No Macs match these filters.' : 'No Macs yet. Macs appear here from Ordinode MDM, the Ordinode Agent, Jamf, Intune or CrowdStrike.' })));
+        clear(countEl); countEl.append(h('b', { text: nf(r.total) }), ' Macs');
+        clear(foot);
+        foot.append(h('span', { class: 'muted', text: 'Showing ' + nf(Math.min((r.rows || []).length, r.total)) + ' of ' + nf(r.total) }));
+        if (r.total > (r.rows || []).length) foot.append(button('Show more', function () { shown += PAGE; load(); }, 'btn-small'));
+      }, function (e) { if (my === seq) err.textContent = errMsg(e); });
+    }
+
+    statusSel.addEventListener('change', function () { setFilter({ status: statusSel.value }); });
+    srcSel.addEventListener('change', function () { setFilter({ source: srcSel.value }); });
+    cvesSel.addEventListener('change', function () { setFilter({ min_cves: cvesSel.value }); });
+    majorSel.addEventListener('change', function () { setFilter({ major: majorSel.value }); });
+    explBox.addEventListener('change', function () { setFilter({ exploited: explBox.checked ? 'true' : '' }); });
+    var t = null;
+    searchIn.addEventListener('input', function () { clearTimeout(t); t = setTimeout(function () { setFilter({ q: searchIn.value.trim() }); }, 300); });
+    var csvBtn = button('Download CSV', null);
+    csvBtn.addEventListener('click', O.busy(csvBtn, function () {
+      var p = params(); delete p.platform;
+      try { p.tz = Intl.DateTimeFormat().resolvedOptions().timeZone; } catch (e) { /* no tz */ }
+      return O.download('/posture/os-updates.csv?' + new URLSearchParams(p).toString(), 'macos-updates.csv').catch(function (e) { toast(errMsg(e), true); });
+    }));
+    var clearBtn = button('Clear filters', function () { searchIn.value = ''; setFilter({ status: '', source: '', exploited: '', min_cves: '', major: '', q: '' }); }, 'btn-small');
+
+    ctx.mount(crumbs([['Security posture'], ['Vulnerabilities', '#/posture/vulnerabilities'], ['macOS updates']]),
+      pageHead('macOS updates', 'Which macOS release fixes each Mac and how many vulnerabilities that closes, whoever manages the Mac. Read-only: Ordinode installs nothing.', [csvBtn]),
+      refreshed,
+      top,
+      h('section', { class: 'table-card', 'aria-label': 'Macs' },
+        h('div', { class: 'toolbar' }, h('label', { class: 'filter-box' }, O.svg([['circle', { cx: '11', cy: '11', r: '7' }], ['path', { d: 'm20 20-3.5-3.5' }]], 14), searchIn),
+          statusSel, majorSel, srcSel, cvesSel, h('label', { class: 'check', for: 'mu-exploited' }, explBox, ' Actively exploited only'), clearBtn, countEl),
+        err,
+        h('div', { class: 'scroll-x' }, h('table', { class: 'tbl tbl-min-960' }, h('caption', { class: 'sr-only', text: 'macOS updates by Mac' }),
+          h('thead', null, h('tr', null, [['Computer'], ['User'], ['macOS: current → target'], ['CVEs closed', 'right'], ['Exploited', 'right'], ['Managed by'], [h('span', { class: 'sr-only', text: 'Link' })]].map(function (x) {
+            return h('th', { scope: 'col', class: x[1] || null }, x[0]);
+          }))), body)),
+        foot),
+      jamfSlot,
+      h('details', { class: 'card' }, h('summary', { text: 'Where these numbers come from' }),
+        h('p', { class: 'small', text: 'Current version: the macOS version Ordinode MDM, Jamf, the Ordinode Agent, Intune or CrowdStrike reports (the most precise and freshest source wins; the source is named under the version).' }),
+        h('p', { class: 'small', text: 'Target: the latest security release of the same major in Apple’s release data (the SOFA feed). A major more than two releases behind the newest no longer gets security fixes; then the target is the newest major the Mac can run.' }),
+        h('p', { class: 'small', text: 'CVEs closed: the open OS vulnerabilities on the Mac (Apple security releases and CrowdStrike) that the target fixes. Exploited: those on the CISA Known Exploited Vulnerabilities list or that Apple says may have been actively exploited.' }),
+        h('p', { class: 'small', text: 'Hardware: Apple’s list of supported models per macOS (SOFA). When a Mac’s model is not in the list, hardware support is shown as unknown.' }),
+        h('p', { class: 'small' }, 'More in the Knowledge Base: ', h('a', { href: '#/help/macos-updates', text: 'Find Macs that need a macOS update' }), '.')));
+    return load();
+  }
+
   O.route(/^\/posture$/, viewPosture, 'posture', 'Posture');
   O.route(/^\/posture\/devices\/([^/]+)$/, viewFleetDevice, 'posture', 'Device posture');
   O.route(/^\/posture\/explore$/, viewExplore, 'explore', 'Search');
   O.route(/^\/posture\/dashboards$/, viewDashboards, 'dashboards', 'Dashboards');
   O.route(/^\/posture\/dashboards\/([^/]+)$/, viewDashboard, 'dashboards', 'Dashboard');
   O.route(/^\/posture\/vulnerabilities$/, viewVulnerabilities, 'vulnerabilities', 'Vulnerabilities');
+  O.route(/^\/posture\/macos-updates$/, viewMacUpdates, 'macos-updates', 'macOS updates');
   O.route(/^\/fix-first$/, viewFixFirst, 'fixfirst', 'Fix first');
   O.route(/^\/compliance$/, viewCompliance, 'compliance', 'Compliance');
   O.route(/^\/posture\/rules$/, viewRules, 'rules', 'Device rules');

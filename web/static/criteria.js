@@ -146,6 +146,11 @@
     { id: 'osversion', label: 'OS version', cat: 'Operating system and updates', value: { kind: 'version', placeholder: 'e.g. 15.5 or 10.0.26100' }, ops: cmpOps('OSVersion', ['is', 'lt', 'ge', 'gt']) },
     { id: 'osrelease', label: 'OS release', cat: 'Operating system and updates', note: 'Windows 10 or 11; macOS 15, 26…', value: { kind: 'number', placeholder: 'e.g. 11', suggest: ['10', '11', '14', '15', '26'] }, ops: cmpOps('OSRelease', ['is', 'lt', 'ge']) },
     { id: 'osstatus', label: 'OS update status', cat: 'Operating system and updates', value: { kind: 'select', options: [['current', 'Up to date'], ['update_available', 'Update available'], ['older_release', 'Older release'], ['below_minimum', 'Below minimum'], ['unsupported', 'Unsupported'], ['unknown', 'Unknown']] }, ops: eqOps('OSStatus', ['is', 'is_not']) },
+    { id: 'macupdate', label: 'macOS update needed', cat: 'Operating system and updates', note: 'Macs: from Apple’s security releases (SOFA); see Vulnerabilities › macOS updates', enumerate: true,
+      value: { kind: 'select', options: [['security_update,major_upgrade,unsupported', 'Any update (security, major or new hardware)'], ['security_update', 'Security update (same major)'],
+        ['major_upgrade', 'Major upgrade'], ['unsupported', 'Hardware unsupported (replace)'], ['up_to_date', 'None: up to date'], ['unknown', 'Unknown']] }, ops: [
+        { id: 'is', label: 'is', build: function (v) { return v.indexOf(',') >= 0 ? F('MacOSUpdate', 'in', v.split(',')) : F('MacOSUpdate', '=', v); } },
+        { id: 'is_not', label: 'is not', build: function (v) { return v.indexOf(',') >= 0 ? F('MacOSUpdate', 'not_in', v.split(',')) : F('MacOSUpdate', '!=', v); } }] },
     { id: 'updates', label: 'OS updates waiting to install', cat: 'Operating system and updates', note: 'Reported by the Ordinode Agent', value: { kind: 'number', placeholder: '1' }, ops: [
       { id: 'any', label: 'any', none: true, build: function () { return F('PendingUpdates', '>', '0'); } },
       { id: 'none', label: 'none', none: true, build: function () { return F('PendingUpdates', '=', '0'); } },
@@ -190,6 +195,8 @@
     countCrit('cves', 'Number of open vulnerabilities', 'Vulnerabilities', 'OpenCVEs'),
     countCrit('critical', 'Number of critical vulnerabilities', 'Vulnerabilities', 'CriticalCVEs'),
     countCrit('exploited', 'Number of exploited vulnerabilities', 'Vulnerabilities', 'ExploitedCVEs', 'On the CISA KEV list or actively used'),
+    { id: 'maccves', label: 'macOS CVEs closed by update', cat: 'Vulnerabilities', note: 'Macs: OS vulnerabilities the macOS update closes', value: { kind: 'number', placeholder: '10' }, ops: cmpOps('MacOSCVEsClosed', ['ge', 'gt', 'is', 'lt']) },
+    { id: 'macexploited', label: 'Exploited macOS CVEs closed by update', cat: 'Vulnerabilities', note: 'On the CISA KEV list or actively exploited per Apple', value: { kind: 'number', placeholder: '0' }, ops: cmpOps('MacOSExploitedClosed', ['gt', 'ge', 'is']) },
     // Applications
     // Application name: "contains" (the default, like Ordinode search's
     // app:) or "is" (exact name); each is read back only into itself.

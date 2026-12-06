@@ -486,6 +486,13 @@ func osUpdatesQuery(r *http.Request) (posture.OSUpdatesQuery, error) {
 	default:
 		return out, fmt.Errorf("%w: exploited must be true or false", core.ErrInvalid)
 	}
+	if v := q.Get("major"); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil || n < 1 || n > 1000 {
+			return out, fmt.Errorf("%w: major must be a macOS major version such as 26", core.ErrInvalid)
+		}
+		out.Major = n
+	}
 	if v := q.Get("min_cves"); v != "" {
 		n, err := strconv.Atoi(v)
 		if err != nil || n < 0 || n > 100000 {
@@ -505,7 +512,7 @@ func (a *API) osUpdatesOptions() posture.OSUpdatesOptions {
 }
 
 // postureOSUpdates is the macOS updates page (read-only, issue #27):
-// ?platform=macos&status=&source=&exploited=&min_cves=&q=&offset=&limit=.
+// ?platform=macos&status=&source=&exploited=&min_cves=&major=&q=&offset=&limit=.
 func (a *API) postureOSUpdates(w http.ResponseWriter, r *http.Request) {
 	s := a.cfg.Services.Posture
 	if !a.available(w, r, s) {

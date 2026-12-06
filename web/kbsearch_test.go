@@ -279,7 +279,7 @@ process.stdout.write(JSON.stringify(INPUT.map(function (l) { return !!have[l[0]]
 			t.Errorf("help.js CONTEXT links to %s#%s, which does not exist", l[0], l[1])
 		}
 	}
-	for _, page := range []string{`\/groups`, `\/popups`, `\/agents`, `\/enrollment`, `\/settings\/sources`, `\/posture\/explore`, `\/fix-first`, `\/posture\/vulnerabilities`, `\/posture\/dashboards`} {
+	for _, page := range []string{`\/groups`, `\/popups`, `\/agents`, `\/enrollment`, `\/settings\/sources`, `\/posture\/explore`, `\/fix-first`, `\/posture\/vulnerabilities`, `\/posture\/macos-updates`, `\/posture\/dashboards`} {
 		if !strings.Contains(string(src), "[/^"+page) {
 			t.Errorf("help.js CONTEXT has no entry for %s", page)
 		}
