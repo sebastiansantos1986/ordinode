@@ -685,7 +685,7 @@ func (s *Service) Ready() bool {
 func (s *Service) Baselines() core.OSBaselines {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return core.OSBaselines{MacLatestByMajor: LatestMacByMajor(s.sofa), WinLatestUBRByBuild: LatestUBRByBuild(s.msrc)}
+	return core.OSBaselines{MacLatestByMajor: LatestMacByMajor(s.sofa), WinLatestUBRByBuild: LatestUBRByBuild(s.msrc), MacModelMajors: MacModelMajors(s.sofa)}
 }
 
 // OSVulnerabilities implements core.FeedService. The result is a copy the

@@ -40,10 +40,14 @@ type fakePosture struct {
 	callLog
 	err      error
 	queryErr error
+	snap     *core.PostureSnapshot // nil = empty
 }
 
 func (f *fakePosture) Snapshot(_ context.Context, fresh bool) (*core.PostureSnapshot, error) {
 	f.add("Snapshot(%v)", fresh)
+	if f.snap != nil {
+		return f.snap, f.err
+	}
 	return &core.PostureSnapshot{}, f.err
 }
 func (f *fakePosture) Overview(context.Context) (*core.PostureOverview, error) {

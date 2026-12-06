@@ -23,6 +23,7 @@
     ['integration', 'source', 'connector', 'connect', 'api client', 'credentials'],
     ['computer', 'device', 'mac', 'pc', 'endpoint', 'machine'],
     ['search', 'find', 'filter', 'query', 'explore'],
-    ['version', 'build', 'release']
+    ['version', 'build', 'release'],
+    ['macos update', 'software update', 'os update', 'managed software update', 'upgrade', 'ddm', 'nudge']
   ].map(function (g) { return Object.freeze(g.slice()); }));
 })();

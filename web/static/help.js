@@ -38,6 +38,7 @@
     [/^\/posture\/explore$/, 'search-and-save', 'search', 'Search computers and save the result'],
     [/^\/fix-first$/, 'fix-first-and-vulnerabilities', 'fix-first-what-to-patch-first', 'Fix first'],
     [/^\/posture\/vulnerabilities$/, 'fix-first-and-vulnerabilities', 'vulnerabilities-every-open-cve', 'Vulnerabilities'],
+    [/^\/posture\/macos-updates$/, 'macos-updates', '1-open-macos-updates', 'Find Macs that need a macOS update'],
     [/^\/posture\/dashboards(?:\/[^/]+)?$/, 'track-a-software-rollout', 'create-the-dashboard', 'Track a software rollout']
   ];
 

@@ -28,6 +28,9 @@ type SOFAMajor struct {
 	Name     string        `json:"name"`   // OSVersion, e.g. "Tahoe 26"
 	Latest   string        `json:"latest"` // Latest.ProductVersion
 	Releases []SOFARelease `json:"releases"`
+	// Models: Mac model identifier -> marketing name of every Mac this
+	// major supports (SupportedModels). Empty in feeds without the list.
+	Models map[string]string `json:"models,omitempty"`
 }
 
 // SOFAData maps the macOS major (trailing number of OSVersion) to its line.
@@ -88,6 +91,9 @@ func ParseSOFA(data []byte) (SOFAData, error) {
 				CVEs                  json.RawMessage `json:"CVEs"`
 				ActivelyExploitedCVEs []string        `json:"ActivelyExploitedCVEs"`
 			} `json:"SecurityReleases"`
+			SupportedModels []struct {
+				Identifiers map[string]string `json:"Identifiers"`
+			} `json:"SupportedModels"`
 		} `json:"OSVersions"`
 	}
 	if err := json.Unmarshal(data, &feed); err != nil {
@@ -106,6 +112,16 @@ func ParseSOFA(data []byte) (SOFAData, error) {
 		line := SOFAMajor{Name: entry.OSVersion, Releases: []SOFARelease{}}
 		if entry.Latest != nil {
 			line.Latest = entry.Latest.ProductVersion
+		}
+		for _, m := range entry.SupportedModels {
+			for id, name := range m.Identifiers {
+				if id = strings.TrimSpace(id); id != "" && len(id) <= 64 && len(name) <= 200 {
+					if line.Models == nil {
+						line.Models = map[string]string{}
+					}
+					line.Models[id] = strings.TrimSpace(name)
+				}
+			}
 		}
 		for _, r := range entry.SecurityReleases {
 			if r.ProductVersion == "" {
@@ -794,6 +810,34 @@ func LatestUBRByBuild(idx MSRCIndex) map[int]int {
 		for _, r := range byCVE {
 			if !r.Hotpatch && r.UBR > out[build] {
 				out[build] = r.UBR
+			}
+		}
+	}
+	return out
+}
+
+// MacModelMajors maps each lower-cased model identifier and marketing name
+// of the feed's SupportedModels to the majors that support it, newest
+// first (core.OSBaselines.MacModelMajors). nil when the feed has no models.
+func MacModelMajors(sofa SOFAData) map[string][]int {
+	var out map[string][]int
+	majors := make([]int, 0, len(sofa))
+	for m := range sofa {
+		majors = append(majors, m)
+	}
+	sort.Sort(sort.Reverse(sort.IntSlice(majors)))
+	for _, major := range majors {
+		for id, name := range sofa[major].Models {
+			for _, k := range []string{strings.ToLower(id), strings.ToLower(name)} {
+				if k == "" {
+					continue
+				}
+				if out == nil {
+					out = map[string][]int{}
+				}
+				if l := out[k]; len(l) == 0 || l[len(l)-1] != major {
+					out[k] = append(l, major)
+				}
 			}
 		}
 	}

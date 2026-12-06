@@ -55,6 +55,8 @@ var simpleFields = []simpleField{
 	{SearchField{Name: "rebooted", Kind: "date", Desc: "Last restart (Ordinode Agent). rebooted:>14d = not restarted in 14 days", Examples: []string{"rebooted:>14d"}}, "LastRebootAt", "", ""},
 	{SearchField{Name: "firewall", Kind: "yesno", Desc: "Firewall on", Examples: []string{"firewall:no"}}, "Firewall", "", ""},
 	{SearchField{Name: "updates", Kind: "number", Desc: "OS updates waiting to install (Ordinode Agent)", Examples: []string{"updates:>0"}}, "PendingUpdates", "", ""},
+	{SearchField{Name: "macos.update", Kind: "text", Desc: "macOS update needed: up_to_date, security_update, major_upgrade, unsupported, unknown", Examples: []string{"macos.update:security_update"}}, "MacOSUpdate", "", ""},
+	{SearchField{Name: "macos.cves", Kind: "number", Desc: "OS vulnerabilities the macOS update closes", Examples: []string{"macos.cves:>=10"}}, "MacOSCVEsClosed", "", ""},
 	{SearchField{Name: "failing", Kind: "number", Desc: "Compliance baseline rules failing (Ordinode Agent, macOS)", Examples: []string{"failing:>0"}}, "FailedComplianceRules", "", ""},
 	{SearchField{Name: "jamf.encrypted", Kind: "yesno", Desc: "FileVault on, as Jamf reports", Examples: []string{"jamf.encrypted:no"}}, "JamfEncrypted", "", ""},
 	{SearchField{Name: "intune.encrypted", Kind: "yesno", Desc: "Disk encrypted, as Intune reports", Examples: []string{"intune.encrypted:no"}}, "IntuneEncrypted", "", ""},

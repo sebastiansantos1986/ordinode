@@ -164,6 +164,7 @@ func buildHandler(a app) (http.Handler, error) {
 		Log:          a.log.With("component", "api"),
 		ClientIP:     clientIPFunc(certs),
 		RefreshFeeds: refreshFeeds,
+		JamfURL:      cfg.JamfURL,
 		Info: api.Info{Version: a.version, APNsTopic: a.topic, PushConfigured: a.topic != "",
 			Platforms: []core.Platform{core.PlatformMacOS, core.PlatformWindows}},
 	})

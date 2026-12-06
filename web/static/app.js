@@ -648,6 +648,7 @@
   // sidebar entry stays highlighted.
   var SUBNAV = {
     posture: [['posture', '#/posture', 'Overview'], ['explore', '#/posture/explore', 'Search'], ['rules', '#/posture/rules', 'Device rules']],
+    vulnerabilities: [['vulnerabilities', '#/posture/vulnerabilities', 'Vulnerabilities'], ['macos-updates', '#/posture/macos-updates', 'macOS updates']],
     'patch-tuesday': [['patch-tuesday', '#/patch-tuesday', 'Patch Tuesday'], ['findings', '#/findings', 'Findings'], ['catalog', '#/catalog', 'Patch catalog'], ['remediations', '#/remediations', 'Remediation drafts']],
     popups: [['popups', '#/popups', 'User popups'], ['notifications', '#/notifications', 'Patch notifications']],
     evidence: [['evidence', '#/reports/evidence', 'Evidence reports'], ['audit', '#/audit', 'Audit log']],

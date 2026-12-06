@@ -559,3 +559,49 @@ func TestPostureVulnDiagnoseRoute(t *testing.T) {
 	wantError(t, h.do("GET", "/api/v1/posture/vulnerabilities/diagnose?device=x&limit=-1", nil), 400, "bad_request")
 	wantStatus(t, h.do("POST", "/api/v1/posture/vulnerabilities/diagnose?device=x", nil), 405)
 }
+
+// macOS updates (issue #27): read-only list, CSV and Jamf serials.
+func TestPostureOSUpdates(t *testing.T) {
+	h := newHarness(t)
+	f := withFleet(h)
+	h.api.cfg.JamfURL = "https://acme.jamfcloud.com"
+	f.posture.snap = &core.PostureSnapshot{Devices: []core.FleetDevice{
+		{ID: "m1", Hostname: "ACME-MB-0142", SerialNumber: "C02AAA", Platform: "macos", OS: core.SourceOS{Version: "26.1"},
+			Sources:     map[core.SourceKind]core.SourcePresence{core.SourceJamf: {ID: "17"}},
+			MacOSUpdate: &core.MacOSUpdate{Status: core.MacSecurityUpdate, Current: "26.1", Target: "26.2", CVEsClosed: 12, ExploitedClosed: 2, Hardware: "supported"}},
+		{ID: "m2", Hostname: "ACME-MB-0155", SerialNumber: "C02BBB", Platform: "macos", OS: core.SourceOS{Version: "26.2"},
+			Sources:     map[core.SourceKind]core.SourcePresence{core.SourceAgent: {ID: "a2"}},
+			MacOSUpdate: &core.MacOSUpdate{Status: core.MacUpToDate, Current: "26.2", Hardware: "unknown"}},
+		{ID: "w1", Hostname: "ACME-LT-0168", Platform: "windows"},
+	}}
+	w := h.do("GET", "/api/v1/posture/os-updates?platform=macos&status=needs_update", nil)
+	wantStatus(t, w, 200)
+	var res struct {
+		All       struct{ Total, SecurityUpdate, UpToDate int } `json:"all"`
+		Total     int                                           `json:"total"`
+		JamfLinks bool                                          `json:"jamf_links"`
+		Rows      []map[string]any                              `json:"rows"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &res); err != nil {
+		t.Fatal(err)
+	}
+	if res.All.Total != 2 || res.Total != 1 || !res.JamfLinks || len(res.Rows) != 1 || res.Rows[0]["jamf_url"] != "https://acme.jamfcloud.com/computers.html?id=17&o=r" ||
+		res.Rows[0]["target"] != "26.2" || res.Rows[0]["cves_closed"] != float64(12) {
+		t.Fatalf("%s", w.Body.String())
+	}
+	w = h.do("GET", "/api/v1/posture/os-updates.csv?exploited=true", nil)
+	wantStatus(t, w, 200)
+	if !strings.Contains(w.Body.String(), "ACME-MB-0142,C02AAA") || strings.Contains(w.Body.String(), "ACME-MB-0155") ||
+		!strings.Contains(w.Header().Get("Content-Disposition"), "ordinode-macos-updates-") {
+		t.Fatalf("csv %q", w.Body.String())
+	}
+	w = h.do("GET", "/api/v1/posture/os-updates.csv?status=needs_update&format=jamf_serials", nil)
+	wantStatus(t, w, 200)
+	if w.Body.String() != "Serial Number\nC02AAA\n" || !strings.Contains(w.Header().Get("Content-Disposition"), "ordinode-jamf-serials-") {
+		t.Fatalf("serials %q", w.Body.String())
+	}
+	for _, bad := range []string{"platform=windows", "status=weird", "source=sccm", "exploited=maybe", "min_cves=-1", "min_cves=x", "major=0", "major=abc"} {
+		wantError(t, h.do("GET", "/api/v1/posture/os-updates?"+bad, nil), 400, "bad_request")
+	}
+	wantError(t, h.do("GET", "/api/v1/posture/os-updates.csv?format=xlsx", nil), 400, "bad_request")
+}

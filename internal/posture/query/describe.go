@@ -15,7 +15,7 @@ var fieldWords = map[string]string{
 	"Hostname": "name", "SerialNumber": "serial number", "OSName": "operating system", "OSVersion": "OS version", "OSRelease": "OS release",
 	"OSBuild": "Windows build", "OSRevision": "Windows patch level",
 	"IntuneOSVersion": "Intune OS version", "IntuneOSRevision": "Intune patch level", "CrowdStrikeOSVersion": "CrowdStrike OS version",
-	"CrowdStrikeOSRevision": "CrowdStrike patch level", "JamfOSVersion": "Jamf OS version", "JamfEncrypted": "FileVault on (Jamf)", "IntuneEncrypted": "encrypted (Intune)", "AppCount": "installed app count", "OSStatus": "OS status", "User": "user", "Email": "user email",
+	"CrowdStrikeOSRevision": "CrowdStrike patch level", "JamfOSVersion": "Jamf OS version", "JamfEncrypted": "FileVault on (Jamf)", "IntuneEncrypted": "encrypted (Intune)", "AppCount": "installed app count", "OSStatus": "OS status", "MacOSUpdate": "macOS update", "MacOSCVEsClosed": "macOS CVEs closed by update", "MacOSExploitedClosed": "exploited macOS CVEs closed by update", "User": "user", "Email": "user email",
 	"LastSeenAt": "last seen", "Encrypted": "disk encrypted", "Compliance": "Intune compliance", "RiskLevel": "risk level", "RiskScore": "risk score",
 	"InIntune": "in Intune", "InJamf": "in Jamf", "HasAgent": "Ordinode Agent installed", "InMDM": "in Ordinode MDM", "MDMStatus": "MDM status",
 	"InCrowdStrike": "in CrowdStrike", "CrowdStrikeReporting": "Falcon sensor reporting", "CrowdStrikeLastSeenAt": "Falcon last seen",

@@ -161,6 +161,31 @@ func copyTime(t *time.Time) *time.Time {
 
 func boolp(b bool) *bool { return &b }
 
+// reModelIdentifier matches an Apple model identifier ("Mac14,2",
+// "MacBookPro18,3").
+var reModelIdentifier = regexp.MustCompile(`^[A-Za-z]+\d+,\d+$`)
+
+// modelIdentifier is the Apple model identifier of an Ordinode MDM device
+// (DeviceInformation ProductName, else Model when it is one), "" if none.
+func modelIdentifier(d core.Device) string {
+	if d.Apple != nil && reModelIdentifier.MatchString(d.Apple.ProductName) {
+		return d.Apple.ProductName
+	}
+	if reModelIdentifier.MatchString(d.Model) {
+		return d.Model
+	}
+	return ""
+}
+
+// osSourceKind: the source of the OS version a merged device shows ("" when
+// no record reports one).
+func osSourceKind(r *core.SourceRecord) core.SourceKind {
+	if r == nil || r.OS.Version == "" {
+		return ""
+	}
+	return r.Source
+}
+
 // MDMRecords converts Ordinode MDM devices and their inventory snapshots
 // (newest first, any sources) into SourceRecords with Source core.SourceMDM.
 // Devices with status unenrolled or unmanaged produce no record.
@@ -211,7 +236,8 @@ func MDMRecords(devices []core.Device, inventory map[string][]core.InventorySnap
 			SerialNumber: firstNonEmpty(d.SerialNumber, pick(func(s *core.InventorySnapshot) string { return s.SerialNumber })),
 			Model: firstNonEmpty(pick(func(s *core.InventorySnapshot) string { return s.ModelName }), d.Model,
 				pick(func(s *core.InventorySnapshot) string { return s.Model })),
-			Manufacturer: manufacturer,
+			ModelIdentifier: modelIdentifier(d),
+			Manufacturer:    manufacturer,
 			OS: core.SourceOS{Name: osName, Version: firstNonEmpty(pick(func(s *core.InventorySnapshot) string { return s.OSVersion }), d.OSVersion),
 				Build: pick(func(s *core.InventorySnapshot) string { return s.BuildVersion })},
 			LastCheckIn: copyTime(d.LastSeenAt), EnrolledAt: copyTime(d.EnrolledAt),
@@ -608,14 +634,16 @@ func mergeGroup(key string, group []*core.SourceRecord) core.FleetDevice {
 		osVersion = reMacPointZero.ReplaceAllString(osVersion, "$1")
 	}
 	d := core.FleetDevice{
-		Key:          key,
-		Hostname:     first(func(r *core.SourceRecord) string { return r.Hostname }),
-		SerialNumber: first(func(r *core.SourceRecord) string { return r.SerialNumber }),
-		Platform:     platform,
-		Model:        first(func(r *core.SourceRecord) string { return r.Model }),
-		Manufacturer: first(func(r *core.SourceRecord) string { return r.Manufacturer }),
-		Architecture: first(func(r *core.SourceRecord) string { return r.Architecture }),
-		OS:           core.SourceOS{Name: osSource.OS.Name, Version: osVersion, Build: osSource.OS.Build},
+		Key:             key,
+		Hostname:        first(func(r *core.SourceRecord) string { return r.Hostname }),
+		SerialNumber:    first(func(r *core.SourceRecord) string { return r.SerialNumber }),
+		Platform:        platform,
+		Model:           first(func(r *core.SourceRecord) string { return r.Model }),
+		ModelIdentifier: first(func(r *core.SourceRecord) string { return r.ModelIdentifier }),
+		Manufacturer:    first(func(r *core.SourceRecord) string { return r.Manufacturer }),
+		Architecture:    first(func(r *core.SourceRecord) string { return r.Architecture }),
+		OS:              core.SourceOS{Name: osSource.OS.Name, Version: osVersion, Build: osSource.OS.Build},
+		OSSource:        osSourceKind(osSource),
 		User: core.SourceUser{Name: first(func(r *core.SourceRecord) string { return r.User.Name }),
 			Email: first(func(r *core.SourceRecord) string { return r.User.Email })},
 		LastCheckIn: copyTime(freshest.LastCheckIn),
@@ -635,9 +663,6 @@ func mergeGroup(key string, group []*core.SourceRecord) core.FleetDevice {
 	}
 	if d.Hostname == "" {
 		d.Hostname = "Unknown device"
-	}
-	if osSource.OS.Version != "" {
-		d.OSSource = osSource.Source
 	}
 	if r := bySource(core.SourceIntune); r != nil {
 		d.Compliance = r.Compliance
@@ -1607,6 +1632,7 @@ func evaluateDevice(d *core.FleetDevice, in *Input, base osBaseline, apps map[st
 	}
 	d.Issues = issues
 	d.OSStatus = status
+	d.MacOSUpdate = macOSUpdate(d, base, in.Published.MacModelMajors)
 	if haveAge {
 		v := math.Round(age*10) / 10
 		d.CheckInAgeDays = &v

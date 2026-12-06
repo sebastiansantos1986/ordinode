@@ -58,6 +58,13 @@
 // of 100 - risk. App targets: catalog approved version, else newest version
 // in the fleet (macOS built-in com.apple.* apps skipped except Safari).
 //
+// macOS updates (osupdates.go, issue #27, read-only): per Mac
+// FleetDevice.MacOSUpdate from the same OS baselines (status up_to_date |
+// security_update | major_upgrade | unsupported | unknown, the target
+// release, OS CVEs it closes and how many are exploited, Apple support of
+// the major, hardware support from SOFA SupportedModels); OSUpdates /
+// WriteOSUpdatesCSV / WriteJamfSerialsCSV serve GET /posture/os-updates.
+//
 // Caching and history: stale-while-revalidate (issue #12, see
 // readSnapshot). Readers get the cached snapshot at once; a background
 // build (single flight) replaces it when it is 5 minutes old, the catalog

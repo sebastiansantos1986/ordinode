@@ -500,8 +500,9 @@ var opsByType = map[string][]string{
 
 var suggestions = map[string][]string{
 	"Device.Platform": {"windows", "macos"}, "Device.RiskLevel": {"critical", "high", "medium", "low", "healthy"},
-	"Device.OSStatus":   {"current", "update_available", "older_release", "below_minimum", "unsupported", "unknown"},
-	"Device.Compliance": {"compliant", "noncompliant", "ingraceperiod"}, "Device.Ownership": {"company", "personal"},
+	"Device.OSStatus":    {"current", "update_available", "older_release", "below_minimum", "unsupported", "unknown"},
+	"Device.MacOSUpdate": {"up_to_date", "security_update", "major_upgrade", "unsupported", "unknown"},
+	"Device.Compliance":  {"compliant", "noncompliant", "ingraceperiod"}, "Device.Ownership": {"company", "personal"},
 	"Device.DiscoveredBy":        {"Ordinode MDM", "Ordinode Agent", "Intune", "Jamf", "CrowdStrike Falcon"},
 	"Device.MDMStatus":           {"pending", "enrolled", "unenrolling", "unmanaged"},
 	"Device.CrowdStrikeHostType": {"Workstation", "Server", "Domain Controller"},

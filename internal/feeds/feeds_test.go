@@ -672,3 +672,25 @@ func TestMSRCCvrfURLMustStayOnMSRC(t *testing.T) {
 		}
 	}
 }
+
+func TestParseSOFASupportedModels(t *testing.T) {
+	doc := `{"OSVersions":[
+	 {"OSVersion":"Tahoe 26","Latest":{"ProductVersion":"26.2"},"SecurityReleases":[],
+	  "SupportedModels":[{"Model":"MacBook Air","Identifiers":{"Mac14,2":"MacBook Air (M2, 2022)"}}]},
+	 {"OSVersion":"Sequoia 15","Latest":{"ProductVersion":"15.7.3"},"SecurityReleases":[],
+	  "SupportedModels":[{"Model":"MacBook Air","Identifiers":{"Mac14,2":"MacBook Air (M2, 2022)","MacBookAir9,1":"MacBook Air (Retina, 13-inch, 2020)"}}]},
+	 {"OSVersion":"Monterey 12","Latest":{"ProductVersion":"12.7.6"},"SecurityReleases":[],
+	  "SupportedModels":[{"Model":"MacBook Pro","Identifiers":{"MacBookPro11,4":"MacBook Pro (15-inch, Mid 2015)"}}]}]}`
+	sofa, err := ParseSOFA([]byte(doc))
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := MacModelMajors(sofa)
+	if !reflect.DeepEqual(m["mac14,2"], []int{26, 15}) || !reflect.DeepEqual(m["macbook air (m2, 2022)"], []int{26, 15}) ||
+		!reflect.DeepEqual(m["macbookair9,1"], []int{15}) || !reflect.DeepEqual(m["macbookpro11,4"], []int{12}) {
+		t.Fatalf("models = %v", m)
+	}
+	if got := MacModelMajors(SOFAData{26: {Latest: "26.2"}}); got != nil {
+		t.Fatalf("no models = %v", got)
+	}
+}

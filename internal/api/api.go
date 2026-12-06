@@ -52,6 +52,10 @@ type Config struct {
 	// from this server (GET agents/install-info).
 	AgentInstall func() AgentInstallInfo
 
+	// JamfURL is the Jamf Pro base URL (config jamf_url), used only to
+	// build read-only "Open in Jamf" links (posture/os-updates). "" = none.
+	JamfURL string
+
 	// Settings, if set, stores the knowledge-base searches that found no
 	// article (kb/unmatched-searches, handlers_kb.go); 501 without it.
 	Settings SettingStore

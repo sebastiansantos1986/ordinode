@@ -279,6 +279,7 @@ func normalize(raw json.RawMessage) (core.SourceRecord, any, error) {
 		SerialNumber:    core.NormalizeSerial(str("hardware", "serialNumber")),
 		Platform:        "macos",
 		Model:           connectors.Str(connectors.Coalesce(get("hardware", "model"), get("hardware", "modelIdentifier"))),
+		ModelIdentifier: str("hardware", "modelIdentifier"),
 		Manufacturer:    "Apple",
 		Architecture:    NormalizeArchitecture(connectors.Str(connectors.Coalesce(get("hardware", "processorArchitecture"), get("hardware", "processorType")))),
 		OS:              core.SourceOS{Name: "macOS", Version: str("operatingSystem", "version"), Build: str("operatingSystem", "build")},

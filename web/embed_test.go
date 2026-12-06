@@ -137,7 +137,7 @@ func TestSidebarRoutes(t *testing.T) {
 	sidebar := []string{"#/dashboard", "#/fix-first", "#/posture/dashboards", "#/devices", "#/apps", "#/groups", "#/posture",
 		"#/posture/vulnerabilities", "#/encryption", "#/compliance", "#/patch-tuesday", "#/update-plans",
 		"#/popups", "#/reports/evidence", "#/settings/sources", "#/help"}
-	tabs := []string{"#/posture/explore", "#/posture/rules", "#/findings", "#/catalog",
+	tabs := []string{"#/posture/explore", "#/posture/rules", "#/posture/macos-updates", "#/findings", "#/catalog",
 		"#/remediations", "#/notifications", "#/audit", "#/agents", "#/settings/agent", "#/enrollment",
 		"#/settings/users", "#/settings"}
 	visible := 0
@@ -327,5 +327,36 @@ func TestHelpUsesAbsoluteKBPaths(t *testing.T) {
 	}
 	if !strings.Contains(js, "var src = KB + m[2];") || !strings.Contains(js, "h('a', { href: src,") {
 		t.Error("help.js: the full-size screenshot link must use the absolute KB path")
+	}
+}
+
+// macOS updates (issue #27) is read-only: the page only reads
+// posture/os-updates and downloads CSVs; it offers Open in Jamf and the Jamf
+// serials download, and no button that installs or sends anything.
+func TestMacOSUpdatesReadOnly(t *testing.T) {
+	b, _ := fs.ReadFile(FS(), "fleet.js")
+	js := string(b)
+	i := strings.Index(js, "function viewMacUpdates(ctx)")
+	j := strings.Index(js, "O.route(/^\\/posture$/")
+	if i < 0 || j < i {
+		t.Fatal("viewMacUpdates not found")
+	}
+	view := js[i:j]
+	for _, bad := range []string{"api(", "'POST'", "data-write", "Install", "Schedule", "innerHTML"} {
+		if strings.Contains(view, bad) {
+			t.Errorf("macOS updates page contains %q", bad)
+		}
+	}
+	for _, want := range []string{"get('/posture/os-updates'", "O.download('/posture/os-updates.csv?", "format: 'jamf_serials'", "'Open in Jamf'", "'Download serials (CSV)'", "rel: 'noopener noreferrer'"} {
+		if !strings.Contains(view, want) {
+			t.Errorf("macOS updates page lacks %s", want)
+		}
+	}
+	app, _ := fs.ReadFile(FS(), "app.js")
+	if !strings.Contains(string(app), "vulnerabilities: [['vulnerabilities', '#/posture/vulnerabilities', 'Vulnerabilities'], ['macos-updates', '#/posture/macos-updates', 'macOS updates']]") {
+		t.Error("macOS updates must be a tab next to Vulnerabilities")
+	}
+	if !strings.Contains(js, "href: '#/posture/macos-updates?' + mq.toString()") {
+		t.Error("Fix first macOS cards must link to macOS updates")
 	}
 }
