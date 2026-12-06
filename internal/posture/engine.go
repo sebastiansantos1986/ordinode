@@ -767,11 +767,14 @@ func corroborated(c agentClaim, ext []*core.SourceRecord) bool {
 	return c.trusted && !hostKnown && !modelKnown
 }
 
-var reNotAlnum = regexp.MustCompile(`[^a-z0-9]+`)
+var reNotAlnum = regexp.MustCompile(`[^\p{L}\p{N}]+`)
 
 // hostToken: lower-case host name without domain / ".local", and without
 // anything but letters and digits (macOS derives the local host name
 // "Janes-MacBook-Pro" from the computer name "Jane's MacBook Pro").
+// Letters and digits of any script: "ПК-Иван" and "ПК-Петр" must not both
+// become "" (no hostname), which with TrustSerial reads as "nothing
+// contradicts" (Echo review).
 func hostToken(h string) string {
 	return reNotAlnum.ReplaceAllString(reHostSuffix.ReplaceAllString(strings.ToLower(strings.TrimSpace(h)), ""), "")
 }

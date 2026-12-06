@@ -405,3 +405,20 @@ func TestMDMDeviceUnchangedByAgentJoin(t *testing.T) {
 		t.Fatalf("agent-only device joined an MDM device: %+v", out)
 	}
 }
+
+// Host names in other scripts keep their letters (Echo review): two
+// different Cyrillic names disagree, so a serial-matching token does not
+// join on "nothing contradicts"; the same name corroborates. Punctuation
+// only ("-", "") is no host name.
+func TestAgentOnlyJoinNonLatinHostnames(t *testing.T) {
+	if hostToken("ПК-Иван.local") != "пкиван" || hostToken("-") != "" || hostToken("") != "" {
+		t.Fatalf("hostToken: %q %q", hostToken("ПК-Иван.local"), hostToken("-"))
+	}
+	ext := core.SourceRecord{Source: core.SourceIntune, SourceID: "i1", Platform: "macos", SerialNumber: joinSerial, Hostname: "ПК-Петр"}
+	for host, want := range map[string]int{"ПК-Иван": 2, "пк петр": 1} {
+		ag := joinAgent("agt-1", joinSerial, host, "", func(r *core.SourceRecord) { r.TrustSerial = true })
+		if out := Merge([]core.SourceRecord{ext, ag}, map[string]string{"agent:agt-1": joinDev}); len(out) != want {
+			t.Fatalf("%s: devices = %d, want %d", host, len(out), want)
+		}
+	}
+}
