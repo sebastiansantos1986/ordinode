@@ -755,12 +755,73 @@ func mergeGroup(key string, group []*core.SourceRecord) core.FleetDevice {
 	if agent := bySource(core.SourceAgent); agent != nil && len(group) > 1 {
 		d.Conflicts = agentConflicts(&d, agent, osSource, ordered)
 	}
+	if c := osRollbackConflict(group, osSource); c != nil && !hasConflictFrom(d.Conflicts, "os_version", c) {
+		d.Conflicts = append(d.Conflicts, *c)
+	}
 	return d
 }
 
 // osRecentWindow: an OS version reported this much before the newest
-// report of the device still counts (see pickOSSource).
-const osRecentWindow = 14 * 24 * time.Hour
+// report of the device still counts (see pickOSSource). 7 days (was 14):
+// every source that reports a precise version checks in at least daily
+// while the device is on (Intune ~8 h, Jamf and Ordinode MDM/agent
+// hourly or more often), so a week covers a source's own outage, and the
+// window is relative to the device's newest report, so a laptop that was
+// off for a month is not affected. Longer only keeps a reimaged or
+// rolled-back device on its old, higher version for longer (its CVEs
+// hidden); osRollbackConflict makes that case visible meanwhile.
+const osRecentWindow = 7 * 24 * time.Hour
+
+// winWithoutUBR: a Windows version without its update build revision
+// ("10.0.26200"): it says nothing about the installed updates.
+func winWithoutUBR(v string) bool {
+	return strings.HasPrefix(v, "10.0.") && strings.Count(v, ".") == 2
+}
+
+// osRollbackConflict: the most recent precise OS report of the device is
+// lower than the version used (a higher report of up to osRecentWindow
+// ago won). OS versions only go up, so this is a reimage, a restore or a
+// stale source: shown as an "os_version" conflict. nil otherwise.
+func osRollbackConflict(group []*core.SourceRecord, used *core.SourceRecord) *core.SourceConflict {
+	if used == nil || used.OS.Version == "" || used.OSApproximate || used.LastCheckIn == nil {
+		return nil
+	}
+	var freshest *core.SourceRecord
+	for _, r := range group {
+		if r.OS.Version == "" || r.OSApproximate || r.LastCheckIn == nil || winWithoutUBR(r.OS.Version) && !winWithoutUBR(used.OS.Version) {
+			continue
+		}
+		if freshest == nil || r.LastCheckIn.After(*freshest.LastCheckIn) {
+			freshest = r
+		}
+	}
+	if freshest == nil || freshest == used || freshest.Source == used.Source || !freshest.LastCheckIn.After(*used.LastCheckIn) ||
+		core.CompareVersions(freshest.OS.Version, used.OS.Version) >= 0 {
+		return nil
+	}
+	return &core.SourceConflict{Field: "os_version", Used: used.Source, Note: "rollback",
+		Values: map[core.SourceKind]string{used.Source: used.OS.Version, freshest.Source: freshest.OS.Version}}
+}
+
+// hasConflictFrom: list already has a field conflict naming every source
+// of c (the agent's OS conflict covers the agent's rollback).
+func hasConflictFrom(list []core.SourceConflict, field string, c *core.SourceConflict) bool {
+	for _, x := range list {
+		if x.Field != field {
+			continue
+		}
+		all := true
+		for k, v := range c.Values {
+			if x.Values[k] != v {
+				all = false
+			}
+		}
+		if all {
+			return true
+		}
+	}
+	return false
+}
 
 // pickOSSource chooses the record whose OS version the device shows and
 // is scanned with. Among the records with a precise version (not
@@ -769,8 +830,9 @@ const osRecentWindow = 14 * 24 * time.Hour
 // a source that refreshes its inventory rarely (an Intune or MDM
 // snapshot of last month) must not hide the cumulative update another
 // source already sees (issue #15: a stale 26200 UBR made Ordinode report
-// months of fixed CVEs). Ties keep the candidates' order (freshest, then
-// source priority). On an MDM device the agent's version is used only
+// months of fixed CVEs). A Windows version without UBR loses to one with
+// a UBR. Ties keep the candidates' order (freshest, then source
+// priority). On an MDM device the agent's version is used only
 // when no other source has a precise one (agent hardening). Without any
 // precise version the first approximate one is used.
 func pickOSSource(fallback *core.SourceRecord, candidates []*core.SourceRecord, mdmDevice bool) *core.SourceRecord {
@@ -832,11 +894,26 @@ func pickOSSource(fallback *core.SourceRecord, candidates []*core.SourceRecord, 
 		}
 		return r.LastCheckIn != nil && newest.Sub(*r.LastCheckIn) <= osRecentWindow
 	}
+	// A Windows version without UBR ("10.0.26200") never beats one with a
+	// UBR ("10.0.26100.7171"): it would compare higher by build alone yet
+	// say nothing about the updates installed.
+	withUBR := false
+	for _, r := range precise {
+		if recent(r) && strings.HasPrefix(r.OS.Version, "10.0.") && !winWithoutUBR(r.OS.Version) {
+			withUBR = true
+		}
+	}
 	var best *core.SourceRecord
 	for _, r := range precise {
-		if recent(r) && (best == nil || core.CompareVersions(r.OS.Version, best.OS.Version) > 0) {
+		if !recent(r) || withUBR && winWithoutUBR(r.OS.Version) {
+			continue
+		}
+		if best == nil || core.CompareVersions(r.OS.Version, best.OS.Version) > 0 {
 			best = r
 		}
+	}
+	if best == nil {
+		return precise[0] // unreachable: the newest record is recent
 	}
 	return best
 }

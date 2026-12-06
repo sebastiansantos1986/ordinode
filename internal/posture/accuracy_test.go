@@ -225,6 +225,29 @@ func TestPickOSSource(t *testing.T) {
 			[]*core.SourceRecord{rec(core.SourceIntune, "10.0.26100.1742", time.Hour, false), rec(core.SourceIntune, "10.0.26200.8457", 3*24*time.Hour, false)}, false, nil},
 	}
 	cases[len(cases)-1].want = cases[len(cases)-1].list[0]
+	// A Windows version without UBR never beats one with a UBR.
+	noUBR := rec(core.SourceAgent, "10.0.26200", 0, false)
+	intune26100 := rec(core.SourceIntune, "10.0.26100.7171", time.Hour, false)
+	cases = append(cases, struct {
+		name string
+		list []*core.SourceRecord
+		mdm  bool
+		want *core.SourceRecord
+	}{"UBR-less 10.0.26200 does not beat 10.0.26100.7171", []*core.SourceRecord{noUBR, intune26100}, false, intune26100},
+		struct {
+			name string
+			list []*core.SourceRecord
+			mdm  bool
+			want *core.SourceRecord
+		}{"UBR-less alone is used", []*core.SourceRecord{noUBR}, false, noUBR},
+		// 7-day window: a higher version reported 10 days before the
+		// newest report no longer wins.
+		struct {
+			name string
+			list []*core.SourceRecord
+			mdm  bool
+			want *core.SourceRecord
+		}{"10 days old record no longer wins", []*core.SourceRecord{intune, rec(core.SourceMDM, "10.0.26200.9900", 10*24*time.Hour, false)}, false, intune})
 	for _, c := range cases {
 		if got := pickOSSource(c.list[0], c.list, c.mdm); got != c.want {
 			t.Errorf("%s: got %s %s", c.name, got.Source, got.OS.Version)
@@ -270,5 +293,49 @@ func TestRecKeyVendorOSOnDeviceBuild(t *testing.T) {
 		if got != c.want {
 			t.Errorf("%q: %q, want %q", c.product, got, c.want)
 		}
+	}
+}
+
+// Echo review (#15): when a higher, older report wins (reimage, restore,
+// stale source), the device's most recent lower report shows as an
+// os_version conflict.
+func TestOSRollbackConflict(t *testing.T) {
+	base := func(src core.SourceKind, id, v string, ago time.Duration) core.SourceRecord {
+		return core.SourceRecord{Source: src, SourceID: id, Hostname: "PC9", SerialNumber: "PC9SERIAL", Platform: "windows",
+			OS: core.SourceOS{Name: "Windows 11", Version: v}, LastCheckIn: timeAgo(ago)}
+	}
+	devs := Merge([]core.SourceRecord{
+		base(core.SourceIntune, "in-9", "10.0.26200.9711", 3*24*time.Hour),
+		base(core.SourceJamf, "x", "", 0), // no OS: ignored
+		base(core.SourceMDM, "mdm-9", "10.0.26100.1742", time.Hour),
+	}, nil)
+	if len(devs) != 1 {
+		t.Fatalf("%d devices", len(devs))
+	}
+	d := devs[0]
+	if d.OS.Version != "10.0.26200.9711" || len(d.Conflicts) != 1 {
+		t.Fatalf("os %s conflicts %+v", d.OS.Version, d.Conflicts)
+	}
+	c := d.Conflicts[0]
+	if c.Field != "os_version" || c.Used != core.SourceIntune || c.Note != "rollback" || c.Values[core.SourceMDM] != "10.0.26100.1742" || c.Values[core.SourceIntune] != "10.0.26200.9711" {
+		t.Fatalf("conflict %+v", c)
+	}
+	// Fresher and higher, a UBR-less fresher report, or the same version:
+	// no conflict.
+	for name, recs := range map[string][]core.SourceRecord{
+		"freshest is used": {base(core.SourceIntune, "in-9", "10.0.26200.9711", time.Hour), base(core.SourceMDM, "mdm-9", "10.0.26200.9000", 3*time.Hour)},
+		"UBR-less fresher": {base(core.SourceIntune, "in-9", "10.0.26200.9711", 3*time.Hour), base(core.SourceMDM, "mdm-9", "10.0.26100", time.Hour)},
+		"same version":     {base(core.SourceIntune, "in-9", "10.0.26200.9711", 3*time.Hour), base(core.SourceMDM, "mdm-9", "10.0.26200.9711", time.Hour)},
+	} {
+		if d := Merge(recs, nil)[0]; len(d.Conflicts) != 0 {
+			t.Errorf("%s: %+v", name, d.Conflicts)
+		}
+	}
+	// The agent's OS conflict already covers the agent's lower report.
+	ag := base(core.SourceAgent, "ag-9", "10.0.26100.1742", time.Hour)
+	ag.TrustSerial = true
+	d = Merge([]core.SourceRecord{base(core.SourceIntune, "in-9", "10.0.26200.9711", 3*24*time.Hour), ag}, nil)[0]
+	if len(d.Conflicts) != 1 || d.Conflicts[0].Note != "" {
+		t.Fatalf("agent conflict once: %+v", d.Conflicts)
 	}
 }

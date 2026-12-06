@@ -556,6 +556,8 @@ type FleetDevice struct {
 	// Conflicts lists fields where the Ordinode Agent reports something
 	// else than the device's other sources. On an MDM-managed device the
 	// agent never overrides MDM's OS and app data; its value is shown here.
+	// Also an "os_version" rollback: the most recent report of any source
+	// is lower than the OS version used.
 	Conflicts []SourceConflict `json:"conflicts,omitempty"`
 
 	// Evaluation.
@@ -634,6 +636,9 @@ type SourceConflict struct {
 	Field  string                `json:"field"` // "os_version" | "encrypted" | "apps" | "hostname" | "serial_number"
 	Used   SourceKind            `json:"used"`
 	Values map[SourceKind]string `json:"values"`
+	// Note: "rollback" when the device's most recent OS report is lower
+	// than the version used (reimage, restore or stale source).
+	Note string `json:"note,omitempty"`
 }
 
 // FleetDeviceSummary is the list form of FleetDevice (PatchOps
