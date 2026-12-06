@@ -177,7 +177,7 @@ deferred feature scripts can register their routes first.
   hash change first asks `fn()`; a non-empty answer is shown in a confirmation
   and Cancel puts the address back (`history.replaceState`, no re-render).
   `beforeunload` asks too. `O.guardLeave(null)` removes it.
-* **macOS updates (issue #27, Phase 0 of docs/plans/mac-updates.md).** A tab
+* **macOS updates (issue #27, Phase 0).** A tab
   next to Vulnerabilities (`SUBNAV.vulnerabilities`, `#/posture/macos-updates`;
   no new sidebar entry). Four summary cards (Up to date / Need a security
   update / Need a major upgrade / Unsupported; each filters the table, again

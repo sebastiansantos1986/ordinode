@@ -2637,7 +2637,7 @@
   // ---------------------------------------------------------------------
   // macOS updates (issue #27): which macOS release fixes each Mac, the OS
   // CVEs it closes, Apple support and hardware. Read-only: there is no
-  // button that installs anything (docs/plans/mac-updates.md, Phase 0).
+  // button that installs anything (issue #27, Phase 0).
 
   var MAC_UPDATE = {
     up_to_date: ['Up to date', 'gray'], security_update: ['Security update', 'orange'], major_upgrade: ['Major upgrade', 'red'],

@@ -13,7 +13,7 @@ import (
 	"github.com/sebastiansantos1986/ordinode/internal/core"
 )
 
-// macOS updates (issue #27, Phase 0 of docs/plans/mac-updates.md). Read
+// macOS updates (issue #27, Phase 0). Read
 // only: this says which release fixes each Mac and how many OS CVEs it
 // closes; nothing is installed and no MDM command or Jamf write is made.
 //
