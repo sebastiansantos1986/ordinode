@@ -1260,7 +1260,7 @@ func agentConflicts(d *core.FleetDevice, agent, osSource *core.SourceRecord, ord
 		add("os_version", osSource.Source, osSource.OS.Version, agent.OS.Version)
 	}
 	if r, v := firstOther(func(r *core.SourceRecord) string { return r.Hostname }); r != nil && agent.Hostname != "" &&
-		!strings.EqualFold(DeviceKey(core.SourceRecord{Hostname: v}), DeviceKey(core.SourceRecord{Hostname: agent.Hostname})) {
+		!sameAgentHost(agent.Hostname, v, ordered) {
 		add("hostname", r.Source, v, agent.Hostname)
 	}
 	if r, v := firstOther(func(r *core.SourceRecord) string { return r.SerialNumber }); r != nil && agent.SerialNumber != "" &&
@@ -1281,6 +1281,33 @@ func agentConflicts(d *core.FleetDevice, agent, osSource *core.SourceRecord, ord
 		add("apps", d.AppsSource, strconv.Itoa(len(d.Apps))+" apps", strconv.Itoa(len(agent.Apps))+" apps")
 	}
 	return out
+}
+
+// sameAgentHost reports whether the agent's host name agrees with the
+// device's other sources (agentConflicts "hostname"). With an Ordinode MDM
+// record (the agent is linked to that device) it compares with the name
+// used, as before: lower case, without domain / ".local" (DeviceKey), so
+// "Jane's MacBook Pro" and "Janes-MacBook-Pro" still differ there.
+// Otherwise (an agent-only device joined to Jamf / Intune / CrowdStrike
+// records, joinAgentOnlyDevices) it is the join's own test: the agent's
+// hostToken equals that of any external record. A join that matched the
+// name must not be shown next to "Names differ" (Echo review).
+func sameAgentHost(agentHost, used string, ordered []*core.SourceRecord) bool {
+	for _, r := range ordered {
+		if r.Source == core.SourceMDM {
+			return strings.EqualFold(DeviceKey(core.SourceRecord{Hostname: used}), DeviceKey(core.SourceRecord{Hostname: agentHost}))
+		}
+	}
+	ah := hostToken(agentHost)
+	for _, r := range ordered {
+		if r.Source == core.SourceAgent {
+			continue
+		}
+		if eh := hostToken(r.Hostname); eh != "" && eh == ah {
+			return true
+		}
+	}
+	return false
 }
 
 // sameApps reports whether two app lists have the same apps (AppKey) and

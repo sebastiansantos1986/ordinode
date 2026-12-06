@@ -1,6 +1,7 @@
 package posture
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -86,6 +87,55 @@ func TestClaimJoinIsNotAgentCoverage(t *testing.T) {
 		}
 		if !found {
 			t.Fatalf("trusted=%v diagnose lists no agent row: %+v", trusted, diag.OS.Sources)
+		}
+		// Same name as the join saw it (hostToken): no "Names differ".
+		if c, ok := conflictFields(*d)["hostname"]; ok {
+			t.Fatalf("trusted=%v hostname conflict next to a name match: %+v", trusted, c)
+		}
+	}
+}
+
+// The agent's name is checked against every external record, as the join
+// does: when Intune has the agent's name but Jamf (used, higher priority)
+// has another, the join matched the name, so no "Names differ". A trusted
+// join by model with no name match still shows it.
+func TestAgentHostnameConflictUsesJoinComparison(t *testing.T) {
+	jamf := joinJamf(joinSerial, "IT-MAC-0042", nil)
+	in := core.SourceRecord{Source: core.SourceIntune, SourceID: "i-mac", Platform: "macos", SerialNumber: joinSerial, Hostname: "janes-macbook-pro.local"}
+	ag := joinAgent("agt-1", joinSerial, "Jane's MacBook Pro", "MacBookPro18,3", nil)
+	out := Merge([]core.SourceRecord{jamf, in, ag}, map[string]string{"agent:agt-1": joinDev})
+	if len(out) != 1 || out[0].AgentJoin != core.AgentJoinClaim || out[0].Hostname != "IT-MAC-0042" {
+		t.Fatalf("devices = %+v", out)
+	}
+	if c, ok := conflictFields(out[0])["hostname"]; ok {
+		t.Fatalf("hostname conflict = %+v", c)
+	}
+
+	ag.TrustSerial = true
+	out = Merge([]core.SourceRecord{jamf, ag}, map[string]string{"agent:agt-1": joinDev})
+	if c, ok := conflictFields(out[0])["hostname"]; len(out) != 1 || !ok || c.Used != core.SourceJamf || c.Values[core.SourceAgent] != "Jane's MacBook Pro" {
+		t.Fatalf("model join: %+v", out)
+	}
+}
+
+// On an Ordinode MDM device (agent linked to it) the hostname conflict is
+// unchanged: the name used vs the agent's, lower case without domain, so
+// "Jane's MacBook Pro" and "Janes-MacBook-Pro" still differ there (MDM's
+// DeviceName vs the local host name is worth showing on a managed Mac).
+func TestMDMHostnameConflictUnchanged(t *testing.T) {
+	seen := now.Add(-time.Hour)
+	mdm := core.SourceRecord{Source: core.SourceMDM, SourceID: "dev-mdm", Platform: "macos", SerialNumber: joinSerial, Hostname: "Jane's MacBook Pro",
+		OS: core.SourceOS{Version: "26.9"}, LastCheckIn: &seen}
+	ids := map[string]string{"mdm:dev-mdm": "dev-mdm", "agent:agt-1": "dev-mdm"}
+	for host, want := range map[string]bool{"Janes-MacBook-Pro": true, "jane's macbook pro.local": false, "JANE'S MACBOOK PRO": false} {
+		ag := joinAgent("agt-1", joinSerial, host, "MacBookPro18,3", nil)
+		out := Merge([]core.SourceRecord{mdm, ag}, ids)
+		if len(out) != 1 || out[0].AgentJoin != "" || !out[0].AgentActionable() || out[0].Sources[core.SourceAgent].Unconfirmed {
+			t.Fatalf("%s: devices = %+v", host, out)
+		}
+		c, ok := conflictFields(out[0])["hostname"]
+		if ok != want || ok && (c.Used != core.SourceMDM || !strings.EqualFold(c.Values[core.SourceAgent], host)) {
+			t.Fatalf("%s: hostname conflict %v %+v", host, ok, c)
 		}
 	}
 }
