@@ -200,6 +200,13 @@ func (s *Service) restore(st *core.FeedState) error {
 			return err
 		}
 		s.sofa, s.sofaETag, s.sofaMod = d, st.ETag, st.LastModified
+		if !sofaHasModels(d) {
+			// Saved by a version that did not read SupportedModels (or
+			// from a feed without them): forget the validators so the
+			// next refresh downloads and parses the feed again instead
+			// of getting "304 Not Modified" and keeping no model list.
+			s.sofaETag, s.sofaMod = "", ""
+		}
 		s.osCache = nil
 	case core.FeedMicrosoft:
 		var m map[string]msrcMonthState
@@ -229,6 +236,16 @@ func (s *Service) restore(st *core.FeedState) error {
 		c.restore(st.Capability)
 	}
 	return nil
+}
+
+// sofaHasModels reports whether any major of d has a supported-model list.
+func sofaHasModels(d SOFAData) bool {
+	for _, line := range d {
+		if len(line.Models) > 0 {
+			return true
+		}
+	}
+	return false
 }
 
 func indexMonths(m map[string]msrcMonthState) MSRCIndex {

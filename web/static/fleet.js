@@ -2693,7 +2693,11 @@
       if (x.target) kids.push(h('span', { 'aria-hidden': 'true', text: ' → ' }), srOnly(' should move to '), h('b', { class: 'mono', text: x.target }));
       var why = '';
       if (x.status === 'unsupported') why = 'runs macOS ' + x.hardware_max_major + ' at most: replace it';
-      else if (x.status === 'major_upgrade') why = 'macOS ' + x.major + ' no longer gets security fixes' + (x.hardware === 'unknown' ? ' · hardware support unknown' : '');
+      else if (x.status === 'major_upgrade' && x.check_hardware) {
+        // Model unknown: the target stays on its own macOS; a newer one may not install.
+        why = 'macOS ' + x.major + ' no longer gets security fixes · check the hardware' +
+          (x.major_target ? ': macOS ' + String(x.major_target).split('.')[0] + ' only if this model supports it' : '');
+      } else if (x.status === 'major_upgrade') why = 'macOS ' + x.major + ' no longer gets security fixes' + (x.hardware === 'unknown' ? ' · hardware support unknown' : '');
       else if (x.status === 'up_to_date' && x.major_target) why = 'macOS ' + String(x.major_target).split('.')[0] + ' available';
       return h('td', null, h('div', null, kids), h('div', { class: 'cell-sub' }, macUpdateStatus(x.status), why ? (x.status === 'up_to_date' ? ' · ' : ' ') + why : null));
     }
@@ -2814,7 +2818,8 @@
         h('p', { class: 'small', text: 'Current version: the macOS version Ordinode MDM, Jamf, the Ordinode Agent, Intune or CrowdStrike reports (the most precise and freshest source wins; the source is named under the version).' }),
         h('p', { class: 'small', text: 'Target: the latest security release of the same major in Apple’s release data (the SOFA feed). A major more than two releases behind the newest no longer gets security fixes; then the target is the newest major the Mac can run.' }),
         h('p', { class: 'small', text: 'CVEs closed: the open OS vulnerabilities on the Mac (Apple security releases and CrowdStrike) that the target fixes. Exploited: those on the CISA Known Exploited Vulnerabilities list or that Apple says may have been actively exploited.' }),
-        h('p', { class: 'small', text: 'Hardware: Apple’s list of supported models per macOS (SOFA). When a Mac’s model is not in the list, hardware support is shown as unknown.' }),
+        h('p', { class: 'small', text: 'Hardware: Apple’s list of supported models per macOS (SOFA), found by the model identifier any source reports (for example MacBookPro14,1) or by the model name. ' +
+          'When the model is not known, hardware support is unknown and the target stays on the Mac’s own macOS until you check which macOS the hardware can run.' }),
         h('p', { class: 'small' }, 'More in the Knowledge Base: ', h('a', { href: '#/help/macos-updates', text: 'Find Macs that need a macOS update' }), '.')));
     return load();
   }

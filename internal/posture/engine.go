@@ -941,6 +941,7 @@ type osBaseline struct {
 	winMinimumBuild       int
 	winLatestUBRByBuild   map[int]int
 	winPublished          bool
+	macModels             *macModelIndex // SOFA supported models (nil = none)
 }
 
 const supportedMacMajors = 3
@@ -960,7 +961,8 @@ func osBaselines(devices []core.FleetDevice, s core.PostureSettings, published c
 		publishedMac = append(publishedMac, v)
 	}
 	b := osBaseline{macMinimum: s.MinMacOS, macLatestByMajor: map[int]string{}, winLatestUBRByBuild: map[int]int{},
-		macPublished: len(publishedMac) > 0, winPublished: len(published.WinLatestUBRByBuild) > 0}
+		macPublished: len(publishedMac) > 0, winPublished: len(published.WinLatestUBRByBuild) > 0,
+		macModels: newMacModelIndex(published.MacModelMajors)}
 	b.macLatest = firstNonEmpty(s.LatestMacOS, newest(publishedMac), newest(macVersions))
 	b.macLatestMajor = majorOf(b.macLatest)
 	b.winLatest = newest(winVersions)
@@ -1632,7 +1634,7 @@ func evaluateDevice(d *core.FleetDevice, in *Input, base osBaseline, apps map[st
 	}
 	d.Issues = issues
 	d.OSStatus = status
-	d.MacOSUpdate = macOSUpdate(d, base, in.Published.MacModelMajors)
+	d.MacOSUpdate = macOSUpdate(d, base, base.macModels)
 	if haveAge {
 		v := math.Round(age*10) / 10
 		d.CheckInAgeDays = &v

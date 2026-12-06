@@ -2,9 +2,11 @@ package posture
 
 import (
 	"encoding/csv"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/url"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -25,7 +27,7 @@ import (
 // supported-model list (core.OSBaselines.MacModelMajors).
 
 // macOSUpdate computes MacOSUpdate for a Mac (nil for other platforms).
-func macOSUpdate(d *core.FleetDevice, b osBaseline, models map[string][]int) *core.MacOSUpdate {
+func macOSUpdate(d *core.FleetDevice, b osBaseline, models *macModelIndex) *core.MacOSUpdate {
 	if d.Platform != "macos" {
 		return nil
 	}
@@ -39,10 +41,11 @@ func macOSUpdate(d *core.FleetDevice, b osBaseline, models map[string][]int) *co
 		u.TargetFrom = "fleet"
 	}
 	// Hardware: the newest supported major SOFA lists for the model.
-	if majors := modelMajors(d, models); majors != nil {
-		u.HardwareMaxMajor = majors[0]
+	if hw := models.lookup(d); hw.maxMajor != 0 {
+		u.HardwareMaxMajor = hw.maxMajor
+		u.HardwareModel = hw.model
 		u.Hardware = "unsupported"
-		if b.macLatestMajor != 0 && supportedMajor(majors[0], b.macLatestMajor) {
+		if b.macLatestMajor != 0 && supportedMajor(hw.maxMajor, b.macLatestMajor) {
 			u.Hardware = "supported"
 		}
 	}
@@ -83,6 +86,15 @@ func macOSUpdate(d *core.FleetDevice, b osBaseline, models map[string][]int) *co
 	case !supported && u.Hardware == "unsupported":
 		u.Status = core.MacUnsupported
 		u.Target = firstNonEmpty(u.MajorTarget, u.SecurityTarget)
+	case !supported && u.Hardware == "unknown":
+		// The model is not known: a newer major may not install on it
+		// (a 2017 MacBook Pro stops at Ventura), so the target is the
+		// last release of its own major and the row asks to check the
+		// hardware. MajorTarget still names the newest major, for when
+		// the hardware turns out to support it.
+		u.Status = core.MacMajorUpgrade
+		u.CheckHardware = true
+		u.Target = u.SecurityTarget
 	case !supported:
 		u.Status = core.MacMajorUpgrade
 		u.Target = firstNonEmpty(u.MajorTarget, u.SecurityTarget)
@@ -94,8 +106,9 @@ func macOSUpdate(d *core.FleetDevice, b osBaseline, models map[string][]int) *co
 	}
 	if u.Target == "" {
 		// Up to date (CrowdStrike may still list OS CVEs it has not
-		// re-checked since the last update), or an unsupported Mac already
-		// on the last release it can run: no update closes anything.
+		// re-checked since the last update), an unsupported Mac already on
+		// the last release it can run, or a Mac of unknown hardware already
+		// on the last release of its major: no update closes anything.
 		u.CVEsClosed, u.ExploitedClosed = 0, 0
 	}
 	return u
@@ -106,20 +119,217 @@ func supportedMajor(major, latestMajor int) bool {
 	return core.MacReleaseIndex(latestMajor)-core.MacReleaseIndex(major) < supportedMacMajors
 }
 
-// modelMajors returns the majors SOFA lists for the Mac's model identifier
-// or marketing name (newest first), nil when the model is not listed.
-func modelMajors(d *core.FleetDevice, models map[string][]int) []int {
+// ---------------------------------------------------------------------------
+// Hardware support (SOFA supported models)
+
+// macModelIndex answers "which macOS majors does this Mac's hardware
+// support" from SOFA's model list (core.OSBaselines.MacModelMajors: model
+// identifiers and marketing names, lower-cased). Built once per snapshot.
+type macModelIndex struct {
+	byKey map[string][]int
+	// names: the marketing names as token sets, for names a source writes
+	// differently ("MacBook Pro (16-inch, 2021)" in Jamf, "MacBook Pro
+	// (16-inch, M1 Pro, 2021)" in SOFA).
+	names []modelName
+	// familyMin: identifier family ("macbookpro") -> the oldest listed
+	// identifier's numbers; an older identifier of the family predates
+	// every major the feed lists.
+	familyMin   map[string][2]int
+	oldestMajor int // oldest major the feed lists models for
+}
+
+type modelName struct {
+	name   string
+	tokens map[string]bool
+	majors []int
+}
+
+func newMacModelIndex(models map[string][]int) *macModelIndex {
 	if len(models) == 0 {
 		return nil
 	}
-	for _, k := range []string{d.ModelIdentifier, d.Model} {
-		if k = strings.ToLower(strings.TrimSpace(k)); k != "" {
-			if m := models[k]; len(m) > 0 {
-				return m
+	x := &macModelIndex{byKey: models, familyMin: map[string][2]int{}}
+	keys := make([]string, 0, len(models))
+	for k := range models {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys) // deterministic name order
+	for _, k := range keys {
+		majors := models[k]
+		if len(majors) == 0 {
+			continue
+		}
+		if m := majors[len(majors)-1]; x.oldestMajor == 0 || m < x.oldestMajor {
+			x.oldestMajor = m
+		}
+		if fam, nums, ok := splitModelIdentifier(k); ok {
+			if cur, seen := x.familyMin[fam]; !seen || nums[0] < cur[0] || nums[0] == cur[0] && nums[1] < cur[1] {
+				x.familyMin[fam] = nums
+			}
+			continue
+		}
+		if strings.HasPrefix(k, "mac") || strings.HasPrefix(k, "imac") {
+			x.names = append(x.names, modelName{name: k, tokens: modelTokens(k), majors: majors})
+		}
+	}
+	return x
+}
+
+// splitModelIdentifier splits "MacBookPro18,3" into ("macbookpro", [18 3]).
+func splitModelIdentifier(id string) (string, [2]int, bool) {
+	id = strings.ToLower(strings.TrimSpace(id))
+	if !reModelIdentifier.MatchString(id) {
+		return "", [2]int{}, false
+	}
+	i := strings.IndexAny(id, "0123456789")
+	a, b, _ := strings.Cut(id[i:], ",")
+	x, err1 := strconv.Atoi(a)
+	y, err2 := strconv.Atoi(b)
+	if err1 != nil || err2 != nil {
+		return "", [2]int{}, false
+	}
+	return id[:i], [2]int{x, y}, true
+}
+
+var (
+	reModelInch  = regexp.MustCompile(`(\d+(?:\.\d+)?)\s*-?\s*(?:inch(?:es)?\b|in\b|"|”|″)`)
+	reModelPunct = regexp.MustCompile(`[^a-z0-9.]+`)
+)
+
+// modelTokens normalizes a marketing name to its words: lower case,
+// punctuation dropped, "16-inch" / "16 inch" / 16" as "16inch".
+func modelTokens(name string) map[string]bool {
+	n := strings.ToLower(name)
+	n = reModelInch.ReplaceAllString(n, " ${1}inch ")
+	n = reModelPunct.ReplaceAllString(n, " ")
+	out := map[string]bool{}
+	for _, t := range strings.Fields(n) {
+		if t = strings.Trim(t, "."); t != "" {
+			out[t] = true
+		}
+	}
+	return out
+}
+
+// macHardware is what the model list says about a Mac.
+type macHardware struct {
+	maxMajor int    // newest major the hardware runs (0 = not known)
+	model    string // the identifier or name it was found by
+}
+
+// lookup finds the Mac's model: an identifier from any source first
+// (Ordinode MDM, Jamf hardware.modelIdentifier, CrowdStrike or Intune
+// when their model is an identifier), then a marketing name, exactly and
+// then by words. An identifier older than every listed one of its family
+// predates the feed's oldest major.
+func (x *macModelIndex) lookup(d *core.FleetDevice) macHardware {
+	if x == nil {
+		return macHardware{}
+	}
+	// Fast path: the merged identifier (no raw record to read).
+	for _, id := range []string{d.ModelIdentifier, d.Model} {
+		if id = strings.TrimSpace(id); reModelIdentifier.MatchString(id) {
+			if m := x.byKey[strings.ToLower(id)]; len(m) > 0 {
+				return macHardware{maxMajor: m[0], model: id}
 			}
 		}
 	}
-	return nil
+	ids, names := macModelCandidates(d)
+	for _, id := range ids {
+		if m := x.byKey[strings.ToLower(id)]; len(m) > 0 {
+			return macHardware{maxMajor: m[0], model: id}
+		}
+	}
+	for _, id := range ids {
+		fam, nums, _ := splitModelIdentifier(id)
+		if min, ok := x.familyMin[fam]; ok && x.oldestMajor > 1 && (nums[0] < min[0] || nums[0] == min[0] && nums[1] < min[1]) {
+			return macHardware{maxMajor: x.oldestMajor - 1, model: id}
+		}
+	}
+	for _, n := range names {
+		if m := x.byKey[strings.ToLower(strings.TrimSpace(n))]; len(m) > 0 {
+			return macHardware{maxMajor: m[0], model: n}
+		}
+	}
+	for _, n := range names {
+		if top := x.matchName(n); top != 0 {
+			return macHardware{maxMajor: top, model: n}
+		}
+	}
+	return macHardware{}
+}
+
+// matchName: the listed names that contain every word of name; their
+// newest supported major when they all agree, else 0 (ambiguous: "MacBook
+// Pro" alone names Macs of very different ages).
+func (x *macModelIndex) matchName(name string) int {
+	want := modelTokens(name)
+	if len(want) < 3 { // "MacBook Pro", "iMac": too vague
+		return 0
+	}
+	top := 0
+	for _, c := range x.names {
+		all := true
+		for t := range want {
+			if !c.tokens[t] {
+				all = false
+				break
+			}
+		}
+		if !all {
+			continue
+		}
+		if top != 0 && c.majors[0] != top {
+			return 0
+		}
+		top = c.majors[0]
+	}
+	return top
+}
+
+// macModelCandidates returns the Mac's model identifiers and marketing
+// names from every source: the merged fields, then each source's raw
+// record (a source lower in the field priority may be the only one with
+// an identifier: CrowdStrike's system_product_name "MacBookPro14,1" under
+// Jamf's "MacBook Pro (13-inch, 2017, ...)").
+func macModelCandidates(d *core.FleetDevice) (ids, names []string) {
+	seen := map[string]bool{}
+	add := func(v string) {
+		v = strings.TrimSpace(v)
+		if v == "" || len(v) > 200 || seen[strings.ToLower(v)] {
+			return
+		}
+		seen[strings.ToLower(v)] = true
+		if reModelIdentifier.MatchString(v) {
+			ids = append(ids, v)
+		} else {
+			names = append(names, v)
+		}
+	}
+	add(d.ModelIdentifier)
+	add(d.Model)
+	for _, k := range []core.SourceKind{core.SourceJamf, core.SourceCrowdStrike, core.SourceIntune, core.SourceMDM} {
+		raw := d.Raw[k]
+		if len(raw) == 0 {
+			continue
+		}
+		var r struct {
+			Hardware struct {
+				Model           string `json:"model"`
+				ModelIdentifier string `json:"modelIdentifier"`
+			} `json:"hardware"`
+			SystemProductName string `json:"system_product_name"` // CrowdStrike
+			Model             string `json:"model"`               // Intune, Ordinode MDM
+		}
+		if json.Unmarshal(raw, &r) != nil {
+			continue
+		}
+		add(r.Hardware.ModelIdentifier)
+		add(r.SystemProductName)
+		add(r.Hardware.Model)
+		add(r.Model)
+	}
+	return ids, names
 }
 
 // ---------------------------------------------------------------------------

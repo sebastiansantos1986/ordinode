@@ -392,7 +392,8 @@ func TestFeedsProduceOSCVEsAndBaselines(t *testing.T) {
 // again and Microsoft months are reused" (state through StateStore + Load).
 func TestConditionalGETReuseAfterLoad(t *testing.T) {
 	f := newFakeFeeds(t)
-	f.sofa = []byte(`{"OSVersions":[{"OSVersion":"Tahoe 26","Latest":{"ProductVersion":"26.7.3"},"SecurityReleases":[{"ProductVersion":"26.7.3","CVEs":{"CVE-2026-9":false},"ActivelyExploitedCVEs":[]}]}]}`)
+	f.sofa = []byte(`{"OSVersions":[{"OSVersion":"Tahoe 26","Latest":{"ProductVersion":"26.7.3"},"SecurityReleases":[{"ProductVersion":"26.7.3","CVEs":{"CVE-2026-9":false},"ActivelyExploitedCVEs":[]}],` +
+		`"SupportedModels":[{"Model":"MacBook Air","Identifiers":{"Mac14,2":"MacBook Air (M2, 2022)"}}]}]}`)
 	f.kev = []byte(`{"vulnerabilities":[{"cveID":"CVE-2026-9"}]}`)
 	f.updates = `{"value":[{"ID":"2026-Nov","InitialReleaseDate":"2026-11-10T08:00:00Z","CurrentReleaseDate":"2026-11-10T08:00:00Z","CvrfUrl":"BASE/cvrf/2026-Nov"}]}`
 	f.cvrf["2026-Nov"] = `{"ProductTree":{"FullProductName":[{"ProductID":"1","Value":"Windows 11 Version 25H2 for x64-based Systems"}]},"Vulnerability":[{"CVE":"CVE-2026-50001","Remediations":[{"Type":2,"Description":{"Value":"5070001"},"FixedBuild":"10.0.26200.9974","ProductID":["1"]}]}]}`
@@ -693,4 +694,57 @@ func TestParseSOFASupportedModels(t *testing.T) {
 	if got := MacModelMajors(SOFAData{26: {Latest: "26.2"}}); got != nil {
 		t.Fatalf("no models = %v", got)
 	}
+}
+
+// Live after the #27 deploy: the SOFA state saved by the previous version
+// had no model lists and the feed answered "304 Not Modified", so the
+// models were never parsed (model_data false). Saved state without models
+// is downloaded again without validators.
+func TestSOFAStateWithoutModelsIsDownloadedAgain(t *testing.T) {
+	f := newFakeFeeds(t)
+	f.sofa = sofaModelsFixture(t)
+	f.kev = []byte(`{"vulnerabilities":[]}`)
+	f.updates = `{"value":[]}`
+	old, _ := json.Marshal(SOFAData{26: {Name: "Tahoe 26", Latest: "26.7.3", Releases: []SOFARelease{}}})
+	store := &memStore{}
+	_ = store.PutFeedState(context.Background(), &core.FeedState{Kind: core.FeedApple, ETag: `"sofa-1"`, FetchedAt: &now, Data: old})
+	s, _ := New(Config{Enabled: true, Store: store, URLs: f.urls(), Clock: core.NewFixedClock(now.Add(48 * time.Hour))})
+	if err := s.Load(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if s.Baselines().MacModelMajors != nil {
+		t.Fatal("old state has no models")
+	}
+	if err := s.Refresh(context.Background(), true); err != nil {
+		t.Fatal(err)
+	}
+	if reqs := f.take(); !contains(reqs, "/sofa ") {
+		t.Fatalf("SOFA must be fetched without validators: %v", reqs)
+	}
+	m := s.Baselines().MacModelMajors
+	if !reflect.DeepEqual(m["macbookpro14,1"], []int{13, 12}) || !reflect.DeepEqual(m["mac17,3"], []int{27, 26}) ||
+		!reflect.DeepEqual(m["macbook air (13-inch, m4, 2025)"], []int{27, 26, 15}) {
+		t.Fatalf("models = %v %v %v", m["macbookpro14,1"], m["mac17,3"], m["macbook air (13-inch, m4, 2025)"])
+	}
+	// Saved again with models: the next refresh is conditional.
+	second, _ := New(Config{Enabled: true, Store: store, URLs: f.urls(), Clock: core.NewFixedClock(now.Add(96 * time.Hour))})
+	_ = second.Load(context.Background())
+	if second.Baselines().MacModelMajors == nil {
+		t.Fatal("models restored")
+	}
+	_ = second.Refresh(context.Background(), true)
+	if reqs := f.take(); !contains(reqs, `/sofa "sofa-1"`) {
+		t.Fatalf("validators not sent: %v", reqs)
+	}
+}
+
+// sofaModelsFixture: the live SOFA v1 feed's OSVersions (macOS 12 to 27)
+// with their SupportedModels as published, security releases left out.
+func sofaModelsFixture(t *testing.T) []byte {
+	t.Helper()
+	b, err := os.ReadFile("testdata/sofa-macos-models-sample.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
 }

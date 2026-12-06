@@ -975,11 +975,19 @@ func normalizeHost(h any) core.SourceRecord {
 			Tags:        tags,
 		},
 	}
+	if platform == "macos" && reMacModelIdentifier.MatchString(rec.Model) {
+		// Falcon's system_product_name of a Mac is Apple's model
+		// identifier ("MacBookPro14,1"): hardware support (issue #27).
+		rec.ModelIdentifier = rec.Model
+	}
 	if b, err := json.Marshal(connectors.Redact(h)); err == nil {
 		rec.Raw = b
 	}
 	return rec
 }
+
+// reMacModelIdentifier matches an Apple model identifier ("Mac14,2").
+var reMacModelIdentifier = regexp.MustCompile(`^[A-Za-z]+\d+,\d+$`)
 
 // AppKind classifies a Falcon asset: "application", "package" (libraries,
 // dev packages) or "browser_extension". Only applications are kept.

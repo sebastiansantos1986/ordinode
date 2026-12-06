@@ -2,10 +2,13 @@ package posture
 
 import (
 	"bytes"
+	"encoding/json"
+	"os"
 	"strings"
 	"testing"
 
 	"github.com/sebastiansantos1986/ordinode/internal/core"
+	"github.com/sebastiansantos1986/ordinode/internal/feeds"
 	"github.com/sebastiansantos1986/ordinode/internal/posture/query"
 )
 
@@ -57,7 +60,9 @@ func TestMacOSUpdates(t *testing.T) {
 		t.Fatalf("unsupported hardware = %+v", old)
 	}
 	maj := h["MAJ004"].MacOSUpdate
-	if maj.Status != core.MacMajorUpgrade || maj.Target != "27.2.1" || maj.Hardware != "unknown" || maj.CurrentSource != core.SourceAgent {
+	// Hardware unknown on an unsupported major: no major the Mac may not
+	// run; the last release of its own major, and "check hardware".
+	if maj.Status != core.MacMajorUpgrade || maj.Target != "14.8.9" || maj.MajorTarget != "27.2.1" || !maj.CheckHardware || maj.Hardware != "unknown" || maj.CurrentSource != core.SourceAgent {
 		t.Fatalf("major upgrade, hardware unknown = %+v", maj)
 	}
 	// Hardware stops at 15: the newest it can run is Sequoia's latest.
@@ -179,15 +184,82 @@ func TestMacOSUpdateNoTargetClosesNothing(t *testing.T) {
 	models := map[string][]int{"macbookpro11,4": {12}}
 	vulns := []core.Vulnerability{{CVE: "CVE-2026-0001", Feed: string(core.FeedApple), KEV: true}, {CVE: "CVE-2026-0002", Product: "macOS Monterey"}}
 	d := &core.FleetDevice{Platform: "macos", ModelIdentifier: "MacBookPro11,4", OS: core.SourceOS{Version: "12.7.6"}, Vulnerabilities: vulns}
-	if u := macOSUpdate(d, b, models); u.Status != core.MacUnsupported || u.Target != "" || u.CVEsClosed != 0 || u.ExploitedClosed != 0 {
+	if u := macOSUpdate(d, b, newMacModelIndex(models)); u.Status != core.MacUnsupported || u.Target != "" || u.CVEsClosed != 0 || u.ExploitedClosed != 0 {
 		t.Fatalf("unsupported, no target = %+v", u)
 	}
 	d.OS.Version = "12.7.4"
-	if u := macOSUpdate(d, b, models); u.Status != core.MacUnsupported || u.Target != "12.7.6" || u.CVEsClosed != 2 || u.ExploitedClosed != 1 {
+	if u := macOSUpdate(d, b, newMacModelIndex(models)); u.Status != core.MacUnsupported || u.Target != "12.7.6" || u.CVEsClosed != 2 || u.ExploitedClosed != 1 {
 		t.Fatalf("unsupported, own line = %+v", u)
 	}
 	d.OS.Version = ""
-	if u := macOSUpdate(d, b, models); u.Status != core.MacUpdateUnknown || u.CVEsClosed != 0 || u.ExploitedClosed != 0 {
+	if u := macOSUpdate(d, b, newMacModelIndex(models)); u.Status != core.MacUpdateUnknown || u.CVEsClosed != 0 || u.ExploitedClosed != 0 {
 		t.Fatalf("no version = %+v", u)
+	}
+}
+
+// Hardware support with the live SOFA model list (feeds testdata: the
+// v1 feed's SupportedModels for macOS 12 to 27) and the model fields the
+// sources really send: Jamf marketing names without the chip, CrowdStrike's
+// identifier in system_product_name, Jamf's hardware.modelIdentifier only
+// in the raw record (saved before the field was read).
+func TestMacHardwareFromLiveModelList(t *testing.T) {
+	data, err := os.ReadFile("../feeds/testdata/sofa-macos-models-sample.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sofa, err := feeds.ParseSOFA(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	idx := newMacModelIndex(feeds.MacModelMajors(sofa))
+	b := osBaseline{macLatest: "27.2.1", macLatestMajor: 27, macPublished: true, macModels: idx, macLatestByMajor: feeds.LatestMacByMajor(sofa)}
+	raw := func(k core.SourceKind, js string) map[core.SourceKind]json.RawMessage {
+		return map[core.SourceKind]json.RawMessage{k: json.RawMessage(js)}
+	}
+	for _, c := range []struct {
+		name      string
+		d         core.FleetDevice
+		hw        string
+		max       int
+		status    string
+		target    string
+		checkHW   bool
+		fromModel string
+	}{
+		{"Jamf name without the chip", core.FleetDevice{Model: "MacBook Pro (16-inch, 2021)", OS: core.SourceOS{Version: "26.7.3"}},
+			"supported", 27, core.MacUpToDate, "", false, "MacBook Pro (16-inch, 2021)"},
+		{"Jamf name, exact", core.FleetDevice{Model: "MacBook Air (13-inch, M4, 2025)", OS: core.SourceOS{Version: "26.7.1"}},
+			"supported", 27, core.MacSecurityUpdate, "26.7.3", false, "MacBook Air (13-inch, M4, 2025)"},
+		{"Jamf name, M5 without a year", core.FleetDevice{Model: "MacBook Air (13-inch, M5)", OS: core.SourceOS{Version: "27.2.1"}},
+			"supported", 27, core.MacUpToDate, "", false, "MacBook Air (13-inch, M5)"},
+		{"punctuation and spacing", core.FleetDevice{Model: "Mac mini (M1,  2020)", OS: core.SourceOS{Version: "27.2.1"}},
+			"supported", 27, core.MacUpToDate, "", false, "Mac mini (M1,  2020)"},
+		// Live: CrowdStrike-only 2017 MacBook Pro on 13.6 was offered 27.2.1.
+		{"CrowdStrike identifier in model", core.FleetDevice{Model: "MacBookPro14,1", OS: core.SourceOS{Version: "13.6"}},
+			"unsupported", 13, core.MacUnsupported, "13.7.8", false, "MacBookPro14,1"},
+		{"CrowdStrike identifier under a Jamf name", core.FleetDevice{Model: "MacBook Pro", OS: core.SourceOS{Version: "13.6"},
+			Raw: raw(core.SourceCrowdStrike, `{"system_product_name":"MacBookPro14,1"}`)},
+			"unsupported", 13, core.MacUnsupported, "13.7.8", false, "MacBookPro14,1"},
+		{"Jamf raw modelIdentifier", core.FleetDevice{Model: "MacBook Pro", OS: core.SourceOS{Version: "14.7"},
+			Raw: raw(core.SourceJamf, `{"hardware":{"model":"MacBook Pro","modelIdentifier":"MacBookPro15,1"}}`)},
+			"supported", 15, core.MacMajorUpgrade, "15.8.3", false, "MacBookPro15,1"},
+		{"identifier older than every listed one", core.FleetDevice{ModelIdentifier: "MacBookPro11,1", OS: core.SourceOS{Version: "11.7.10"}},
+			"unsupported", 11, core.MacUnsupported, "", false, "MacBookPro11,1"},
+		// Two 2020 13-inch models stop at 15 and 26: ambiguous.
+		{"ambiguous name", core.FleetDevice{Model: "MacBook Pro (13-inch, 2020)", OS: core.SourceOS{Version: "14.7"}},
+			"unknown", 0, core.MacMajorUpgrade, "14.8.9", true, ""},
+		{"too vague", core.FleetDevice{Model: "MacBook Pro", OS: core.SourceOS{Version: "14.8.9"}},
+			"unknown", 0, core.MacMajorUpgrade, "", true, ""},
+		{"unlisted newer identifier stays unknown", core.FleetDevice{ModelIdentifier: "Mac19,1", OS: core.SourceOS{Version: "27.2.1"}},
+			"unknown", 0, core.MacUpToDate, "", false, ""},
+	} {
+		c.d.Platform = "macos"
+		u := macOSUpdate(&c.d, b, idx)
+		if u.Hardware != c.hw || u.HardwareMaxMajor != c.max || u.Status != c.status || u.Target != c.target || u.CheckHardware != c.checkHW || u.HardwareModel != c.fromModel {
+			t.Errorf("%s: %+v", c.name, u)
+		}
+	}
+	if newMacModelIndex(nil).lookup(&core.FleetDevice{Model: "MacBookPro14,1"}).maxMajor != 0 {
+		t.Error("no model list: unknown")
 	}
 }
