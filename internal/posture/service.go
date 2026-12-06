@@ -867,8 +867,12 @@ func (s *Service) ExportCSV(ctx context.Context, w io.Writer) error {
 	for _, d := range snap.Devices {
 		var srcs, issues []string
 		for _, k := range order {
-			if _, ok := d.Sources[k]; ok {
-				srcs = append(srcs, string(k))
+			if p, ok := d.Sources[k]; ok {
+				if p.Unconfirmed { // claim-joined agent: seen, not coverage
+					srcs = append(srcs, string(k)+" (unconfirmed)")
+				} else {
+					srcs = append(srcs, string(k))
+				}
 			}
 		}
 		for _, is := range d.Issues {

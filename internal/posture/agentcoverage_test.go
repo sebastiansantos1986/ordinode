@@ -53,7 +53,7 @@ func TestClaimJoinIsNotAgentCoverage(t *testing.T) {
 		if n := FilterDevices(snap, core.FleetDeviceFilter{Source: "jamf"}).Count; n != 1 {
 			t.Fatalf("trusted=%v jamf filter = %d", trusted, n)
 		}
-		for src, n := range map[string]int{"e/ Device f/ HasAgent = true": with, "e/ Device f/ HasAgent = false": without, `e/ Device f/ DiscoveredBy = "Ordinode Agent"`: 1} {
+		for src, n := range map[string]int{"e/ Device f/ HasAgent = true": with, "e/ Device f/ HasAgent = false": without, `e/ Device f/ DiscoveredBy = "Ordinode Agent"`: with, `e/ Device f/ DiscoveredBy != "Ordinode Agent"`: without, "e/ Device f/ DiscoveredBy = Jamf": 1} {
 			q, err := query.Parse(src)
 			if err != nil {
 				t.Fatal(err)

@@ -312,12 +312,12 @@ func init() {
 				d := dev(r)
 				out := []string{}
 				for _, k := range sourceOrder {
-					if has(d, k) {
+					if has(d, k) && (k != core.SourceAgent || d.AgentActionable()) { // a claim-joined agent is not "seen by the agent" (criteria "Seen by", source:)
 						out = append(out, sourceNames[k])
 					}
 				}
 				return out
-			}, desc: "Which systems report the device: Ordinode MDM, Ordinode Agent, Intune, Jamf, CrowdStrike Falcon", expect: discoveredByAlias},
+			}, desc: "Which systems report the device: Ordinode MDM, Ordinode Agent (not an unconfirmed serial claim), Intune, Jamf, CrowdStrike Falcon", expect: discoveredByAlias},
 			{name: "CrowdStrikeHostType", typ: typeString, get: func(r any) any {
 				if cs := dev(r).CrowdStrike; cs != nil {
 					return cs.ProductType

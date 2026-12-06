@@ -581,9 +581,10 @@ install commands for viewers.
    every field and the agent fills gaps; without one ("claim") the device
    is counted once but none of the agent's data is used, it keeps the
    external identity, popups skip it and it is not agent coverage (With /
-   Without agent, "No Ordinode Agent", HasAgent, OS updates managed_by all
-   use `FleetDevice.AgentActionable`; the agent source is listed with
-   `unconfirmed: true`)
+   Without agent, "No Ordinode Agent", HasAgent, DiscoveredBy, OS updates
+   managed_by all use `FleetDevice.AgentActionable`; the agent source is
+   listed with `unconfirmed: true`, and the posture CSV says
+   "agent (unconfirmed)")
    (`internal/posture/engine.go` joinAgentOnlyDevices). Device-bound tokens are recommended for MDM-managed
    fleets.
 6. **Single replica.** The source scheduler, feeds refresh, posture cache and
