@@ -1,6 +1,8 @@
 package vulnscan
 
 import (
+	"regexp"
+	"strconv"
 	"strings"
 
 	"github.com/sebastiansantos1986/ordinode/internal/core"
@@ -68,10 +70,33 @@ func Identify(app core.SourceApp) (*Product, string) {
 	if p == nil {
 		return nil, ""
 	}
+	if p.ID == "firefox" && firefoxESR(app) {
+		p = ByID("firefox-esr")
+	}
 	if p.Version != nil {
 		return p, p.Version(app)
 	}
 	return p, CleanVersion(app.Version)
+}
+
+var reESRWord = regexp.MustCompile(`(?i)(^|[^a-z])esr([^a-z]|$)`)
+
+// firefoxESR tells an ESR install of Firefox from a release (same bundle
+// ID on macOS; older Windows names put the version between "Firefox" and
+// "ESR"): the name or version says ESR, or the version is an ESR point
+// release (major >= 100, minor >= 1; Firefox releases are N.0 / N.0.x).
+func firefoxESR(app core.SourceApp) bool {
+	if reESRWord.MatchString(app.Name) || reESRWord.MatchString(app.Version) {
+		return true
+	}
+	v := CleanVersion(app.Version)
+	parts := strings.Split(v, ".")
+	if len(parts) < 2 {
+		return false
+	}
+	major, err1 := strconv.Atoi(parts[0])
+	minor, err2 := strconv.Atoi(strings.SplitN(parts[1], "-", 2)[0])
+	return err1 == nil && err2 == nil && major >= 100 && minor >= 1
 }
 
 func identify(app core.SourceApp) *Product {

@@ -53,6 +53,7 @@ func (a *API) fleetRoutes() {
 	a.handle(p+"posture/apps.csv", route{get: a.postureAppInventoryCSV})
 	a.handle(p+"posture/devices/{id}", route{get: a.postureDevice})
 	a.handle(p+"posture/vulnerabilities", route{get: a.postureVulnerabilities})
+	a.handle(p+"posture/vulnerabilities/diagnose", route{get: a.adminOnly(a.postureVulnDiagnose)})
 	a.handle(p+"posture/query", route{get: a.postureQuery})
 	a.handle(p+"posture/query/parse", route{get: a.postureQueryParse})
 	a.handle(p+"posture/query.csv", route{get: a.postureQueryCSV})
@@ -566,6 +567,35 @@ func (a *API) postureVulnerabilities(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	a.writeJSON(w, http.StatusOK, v)
+}
+
+// postureVulnDiagnose serves GET posture/vulnerabilities/diagnose (issue
+// #15): one device's scanner comparison findings with Ordinode's
+// evidence. Admin only, read-only, at most core.VulnDiagnoseMaxLimit
+// findings.
+func (a *API) postureVulnDiagnose(w http.ResponseWriter, r *http.Request) {
+	s := a.cfg.Services.Posture
+	if !a.available(w, r, s) {
+		return
+	}
+	dg, ok := s.(core.VulnDiagnoser)
+	if !ok {
+		a.writeError(w, r, http.StatusNotImplemented, "not_implemented", "this feature is not enabled on this server")
+		return
+	}
+	q := r.URL.Query()
+	limit, err := intParam(q, "limit")
+	if err != nil {
+		a.fail(w, r, err)
+		return
+	}
+	res, err := dg.DiagnoseVulnerabilities(r.Context(), core.VulnDiagnoseRequest{Device: q.Get("device"), Product: q.Get("product"),
+		Bucket: q.Get("bucket"), CVE: q.Get("cve"), Limit: limit})
+	if err != nil {
+		a.fail(w, r, err)
+		return
+	}
+	a.writeJSON(w, http.StatusOK, res)
 }
 
 // maxPostureQueryLen mirrors posture/query.MaxQueryLength (characters).

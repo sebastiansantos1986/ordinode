@@ -72,6 +72,10 @@ type Config struct {
 	Sleep func(context.Context, time.Duration) error
 }
 
+// nvdSchema: 2 = ranges carry the CPE's target_sw platform and Adobe's
+// sw_edition track (issue #15).
+const nvdSchema = 2
+
 const (
 	nvdPageSize     = 500
 	nvdMaxWindow    = 119 * 24 * time.Hour
@@ -85,6 +89,10 @@ const (
 )
 
 type nvdState struct {
+	// Schema is nvdSchema of the code that parsed the ranges; older
+	// state is kept and served but every CPE is downloaded again in
+	// full (Synced cleared) so ranges gain the newer fields.
+	Schema int `json:"schema,omitempty"`
 	// Products: product ID -> CVE ID -> entry.
 	Products map[string]map[string]*appCVE `json:"products"`
 	// Synced: CPE -> time of its last complete sync.
@@ -188,7 +196,7 @@ func New(cfg Config) *Service {
 	if s.log == nil {
 		s.log = slog.New(slog.NewTextHandler(io.Discard, nil))
 	}
-	s.nvd = nvdState{Products: map[string]map[string]*appCVE{}, Synced: map[string]time.Time{}}
+	s.nvd = nvdState{Schema: nvdSchema, Products: map[string]map[string]*appCVE{}, Synced: map[string]time.Time{}}
 	s.status = map[core.FeedKind]*status{
 		core.FeedNVD:  {label: "NIST NVD: third-party app vulnerabilities", scope: "Public API: services.nvd.nist.gov", state: core.SourceStateNotRun},
 		core.FeedEPSS: {label: "FIRST EPSS: exploit likelihood", scope: "Public feed: epss.empiricalsecurity.com", state: core.SourceStateNotRun},
@@ -252,9 +260,10 @@ func (s *Service) restore(st *core.FeedState) error {
 		if n.Products == nil {
 			n.Products = map[string]map[string]*appCVE{}
 		}
-		if n.Synced == nil {
+		if n.Synced == nil || n.Schema < nvdSchema {
 			n.Synced = map[string]time.Time{}
 		}
+		n.Schema = nvdSchema
 		s.nvd = n
 	case core.FeedEPSS:
 		var e epssState
@@ -403,10 +412,14 @@ func (s *Service) AppVulnerabilities(platform string, app core.SourceApp) []core
 	key := pid + "|" + platform + "|" + ver
 	list, ok := s.matchCache[key]
 	if !ok {
+		track := ""
+		if p := vulnscan.ByID(pid); p != nil && p.Track != nil {
+			track = p.Track(ver)
+		}
 		for _, c := range s.nvd.Products[pid] {
 			hit, fixed := false, ""
 			for _, r := range c.ranges() {
-				if r.AppliesTo(platform) && r.Contains(ver) {
+				if r.AppliesTo(platform) && r.InTrack(track) && r.Contains(ver) {
 					hit = true
 					if r.EE != "" && (fixed == "" || vulnscan.Compare(r.EE, fixed) > 0) {
 						fixed = vulnscan.Normalize(r.EE)
@@ -764,7 +777,7 @@ func (s *Service) refreshNVD(ctx context.Context) error {
 			s.nvd.Products[p.ID] = m
 			s.nvd.Synced[cpe] = now
 			s.resetCaches()
-			snapshot := nvdState{Products: s.nvd.Products, Synced: s.nvd.Synced}
+			snapshot := nvdState{Schema: nvdSchema, Products: s.nvd.Products, Synced: s.nvd.Synced}
 			data, _ := json.Marshal(snapshot)
 			s.mu.Unlock()
 			if incremental {

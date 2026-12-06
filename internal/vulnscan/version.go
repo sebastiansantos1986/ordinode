@@ -74,6 +74,15 @@ type Range struct {
 	EI        string   `json:"ei,omitempty"` // versionEndIncluding
 	EE        string   `json:"ee,omitempty"` // versionEndExcluding (= first fixed version)
 	Platforms []string `json:"p,omitempty"`
+	// Ed is the CPE sw_edition when it names a release track ("classic",
+	// "continuous": Adobe Acrobat / Reader); "" = any track.
+	Ed string `json:"ed,omitempty"`
+}
+
+// InTrack reports whether the range applies to an installed version of
+// track (Product.Track; "" = unknown, every range applies).
+func (r Range) InTrack(track string) bool {
+	return r.Ed == "" || track == "" || strings.EqualFold(r.Ed, track)
 }
 
 // Contains reports whether version v (already cleaned) is in the range.

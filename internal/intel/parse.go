@@ -176,6 +176,21 @@ func parseNVD(body []byte, cpe string, cutoff time.Time) (page nvdPage, entries 
 					if len(f) < 6 || f[2] != "a" || f[3] != want[0] || f[4] != want[1] {
 						continue
 					}
+					// target_sw: a build of the product for one OS
+					// ("android", "iphone_os", "linux", "windows").
+					rangePlatforms := platforms
+					if len(f) > 10 {
+						tp, ok := targetPlatform(f[10])
+						if !ok {
+							continue // Android, iOS, Linux, ... build
+						}
+						if tp != "" {
+							if platforms != nil && !containsString(platforms, tp) {
+								continue
+							}
+							rangePlatforms = []string{tp}
+						}
+					}
 					r := vrange{SI: m.SI, SE: m.SE, EI: m.EI, EE: m.EE}
 					switch ver := f[5]; ver {
 					case "*":
@@ -191,7 +206,13 @@ func parseNVD(body []byte, cpe string, cutoff time.Time) (page nvdPage, entries 
 						exact++
 						r = vrange{Exact: strings.ReplaceAll(ver, `\`, "")}
 					}
-					r.Platforms = platforms
+					r.Platforms = rangePlatforms
+					if len(f) > 9 {
+						switch ed := strings.ToLower(f[9]); ed {
+						case "classic", "continuous":
+							r.Ed = ed // Adobe Acrobat / Reader track
+						}
+					}
 					e.Ranges = append(e.Ranges, r)
 				}
 			}
@@ -247,6 +268,31 @@ func configPlatforms(operator string, nodes []nvdNode) (platforms []string, appl
 		}
 	}
 	return platforms, len(platforms) > 0
+}
+
+// targetPlatform maps a CPE target_sw to a device platform: "" with ok
+// for any ("*", "-", empty), "macos" / "windows", or ok false for a build
+// of the product for an OS Ordinode never scans (android, iphone_os,
+// ipados, linux, chrome_os, ...).
+func targetPlatform(tsw string) (platform string, ok bool) {
+	switch strings.ToLower(strings.TrimSpace(tsw)) {
+	case "", "*", "-":
+		return "", true
+	case "windows", "microsoft_windows", "windows_10", "windows_11":
+		return "windows", true
+	case "macos", "mac_os_x", "mac_os", "macos_x", "mac":
+		return "macos", true
+	}
+	return "", false
+}
+
+func containsString(list []string, v string) bool {
+	for _, x := range list {
+		if x == v {
+			return true
+		}
+	}
+	return false
 }
 
 // osPlatform maps an NVD OS CPE vendor/product to a device platform ("" =

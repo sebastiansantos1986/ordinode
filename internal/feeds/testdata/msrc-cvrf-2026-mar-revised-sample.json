@@ -1,0 +1,453 @@
+{
+ "DocumentTitle": {
+  "Value": "March 2026 Security Updates"
+ },
+ "DocumentType": {
+  "Value": "Security Update"
+ },
+ "DocumentTracking": {
+  "Identification": {
+   "ID": {
+    "Value": "2026-Mar"
+   }
+  },
+  "Status": 1,
+  "Version": "1.3",
+  "InitialReleaseDate": "2026-03-10T07:00:00",
+  "CurrentReleaseDate": "2026-10-14T07:00:00"
+ },
+ "ProductTree": {
+  "Branch": [
+   {
+    "Items": [
+     {
+      "Items": [
+       {
+        "ProductID": "11926",
+        "Value": "Windows 11 Version 24H2 for x64-based Systems"
+       },
+       {
+        "ProductID": "11927",
+        "Value": "Windows 11 Version 24H2 for ARM64-based Systems"
+       },
+       {
+        "ProductID": "12085",
+        "Value": "Windows 11 Version 25H2 for x64-based Systems"
+       },
+       {
+        "ProductID": "12290",
+        "Value": "Windows 11 Version 26H2 for x64-based Systems"
+       },
+       {
+        "ProductID": "11568",
+        "Value": "Windows 10 Version 22H2 for x64-based Systems"
+       },
+       {
+        "ProductID": "11569",
+        "Value": "Windows 10 Version 1809 for x64-based Systems"
+       },
+       {
+        "ProductID": "11923",
+        "Value": "Windows Server 2025"
+       },
+       {
+        "ProductID": "11924",
+        "Value": "Windows Server 2025 (Server Core installation)"
+       }
+      ],
+      "Type": 2,
+      "Name": "Windows"
+     }
+    ],
+    "Type": 0,
+    "Name": "Microsoft"
+   }
+  ],
+  "FullProductName": [
+   {
+    "ProductID": "11926",
+    "Value": "Windows 11 Version 24H2 for x64-based Systems"
+   },
+   {
+    "ProductID": "11927",
+    "Value": "Windows 11 Version 24H2 for ARM64-based Systems"
+   },
+   {
+    "ProductID": "12085",
+    "Value": "Windows 11 Version 25H2 for x64-based Systems"
+   },
+   {
+    "ProductID": "12290",
+    "Value": "Windows 11 Version 26H2 for x64-based Systems"
+   },
+   {
+    "ProductID": "11568",
+    "Value": "Windows 10 Version 22H2 for x64-based Systems"
+   },
+   {
+    "ProductID": "11569",
+    "Value": "Windows 10 Version 1809 for x64-based Systems"
+   },
+   {
+    "ProductID": "11923",
+    "Value": "Windows Server 2025"
+   },
+   {
+    "ProductID": "11924",
+    "Value": "Windows Server 2025 (Server Core installation)"
+   }
+  ]
+ },
+ "Vulnerability": [
+  {
+   "Title": {
+    "Value": "Windows Common Log File System Driver Elevation of Privilege Vulnerability"
+   },
+   "Notes": [
+    {
+     "Title": "Description",
+     "Type": 2,
+     "Ordinal": "0",
+     "Value": "<p>Windows Common Log File System Driver Elevation of Privilege Vulnerability</p>"
+    }
+   ],
+   "DiscoveryDateSpecified": false,
+   "ReleaseDateSpecified": false,
+   "CVE": "CVE-2026-30001",
+   "ProductStatuses": [
+    {
+     "ProductID": [
+      "11926",
+      "11927",
+      "12085",
+      "12290"
+     ],
+     "Type": 3
+    }
+   ],
+   "Threats": [
+    {
+     "Description": {
+      "Value": "Elevation of Privilege"
+     },
+     "ProductID": [
+      "11926",
+      "11927",
+      "12085",
+      "12290"
+     ],
+     "Type": 0,
+     "DateSpecified": false
+    },
+    {
+     "Description": {
+      "Value": "Important"
+     },
+     "ProductID": [
+      "11926",
+      "11927",
+      "12085",
+      "12290"
+     ],
+     "Type": 3,
+     "DateSpecified": false
+    },
+    {
+     "Description": {
+      "Value": "Publicly Disclosed:No;Exploited:No;Latest Software Release:Exploitation More Likely"
+     },
+     "Type": 1,
+     "DateSpecified": false
+    }
+   ],
+   "CVSSScoreSets": [
+    {
+     "BaseScore": 7.8,
+     "TemporalScore": 7.2,
+     "Vector": "CVSS:3.1/AV:L/AC:L/PR:L/UI:N/S:U/C:H/I:H/A:H/E:U/RL:O/RC:C",
+     "ProductID": [
+      "11926",
+      "11927",
+      "12085",
+      "12290"
+     ]
+    }
+   ],
+   "Remediations": [
+    {
+     "Description": {
+      "Value": "5060001"
+     },
+     "URL": "https://catalog.update.microsoft.com/v7/site/Search.aspx?q=KB5060001",
+     "Supercedence": "",
+     "SubType": "Security Update",
+     "FixedBuild": "10.0.26100.8000",
+     "ProductID": [
+      "11926",
+      "11927"
+     ],
+     "Type": 2,
+     "DateSpecified": false,
+     "AffectedFiles": [],
+     "RestartRequired": {
+      "Value": "Yes"
+     }
+    },
+    {
+     "Description": {
+      "Value": "5060001"
+     },
+     "URL": "https://catalog.update.microsoft.com/v7/site/Search.aspx?q=KB5060001",
+     "Supercedence": "",
+     "SubType": "Security Update",
+     "FixedBuild": "10.0.26200.8000",
+     "ProductID": [
+      "12085"
+     ],
+     "Type": 2,
+     "DateSpecified": false,
+     "AffectedFiles": [],
+     "RestartRequired": {
+      "Value": "Yes"
+     }
+    },
+    {
+     "Description": {
+      "Value": "5072001"
+     },
+     "URL": "https://catalog.update.microsoft.com/v7/site/Search.aspx?q=KB5072001",
+     "Supercedence": "",
+     "SubType": "Security Update",
+     "FixedBuild": "10.0.26300.9711",
+     "ProductID": [
+      "12290"
+     ],
+     "Type": 2,
+     "DateSpecified": false,
+     "AffectedFiles": [],
+     "RestartRequired": {
+      "Value": "Yes"
+     }
+    }
+   ],
+   "Acknowledgments": [],
+   "RevisionHistory": [
+    {
+     "Number": "1.0",
+     "Date": "2026-11-10T08:00:00",
+     "Description": {
+      "Value": "<p>Information published.</p>"
+     }
+    }
+   ]
+  },
+  {
+   "Title": {
+    "Value": "Windows NTFS Information Disclosure Vulnerability"
+   },
+   "Notes": [
+    {
+     "Title": "Description",
+     "Type": 2,
+     "Ordinal": "0",
+     "Value": "<p>Windows NTFS Information Disclosure Vulnerability</p>"
+    }
+   ],
+   "DiscoveryDateSpecified": false,
+   "ReleaseDateSpecified": false,
+   "CVE": "CVE-2026-30002",
+   "ProductStatuses": [
+    {
+     "ProductID": [
+      "11926",
+      "12085"
+     ],
+     "Type": 3
+    }
+   ],
+   "Threats": [
+    {
+     "Description": {
+      "Value": "Elevation of Privilege"
+     },
+     "ProductID": [
+      "11926",
+      "12085"
+     ],
+     "Type": 0,
+     "DateSpecified": false
+    },
+    {
+     "Description": {
+      "Value": "Important"
+     },
+     "ProductID": [
+      "11926",
+      "12085"
+     ],
+     "Type": 3,
+     "DateSpecified": false
+    },
+    {
+     "Description": {
+      "Value": "Publicly Disclosed:No;Exploited:No;Latest Software Release:Exploitation More Likely"
+     },
+     "Type": 1,
+     "DateSpecified": false
+    }
+   ],
+   "CVSSScoreSets": [
+    {
+     "BaseScore": 7.8,
+     "TemporalScore": 7.2,
+     "Vector": "CVSS:3.1/AV:L/AC:L/PR:L/UI:N/S:U/C:H/I:H/A:H/E:U/RL:O/RC:C",
+     "ProductID": [
+      "11926",
+      "12085"
+     ]
+    }
+   ],
+   "Remediations": [
+    {
+     "Description": {
+      "Value": "5060001"
+     },
+     "URL": "https://catalog.update.microsoft.com/v7/site/Search.aspx?q=KB5060001",
+     "Supercedence": "",
+     "SubType": "Security Update",
+     "FixedBuild": "10.0.26100.8000",
+     "ProductID": [
+      "11926"
+     ],
+     "Type": 2,
+     "DateSpecified": false,
+     "AffectedFiles": [],
+     "RestartRequired": {
+      "Value": "Yes"
+     }
+    },
+    {
+     "Description": {
+      "Value": "5072001"
+     },
+     "URL": "https://catalog.update.microsoft.com/v7/site/Search.aspx?q=KB5072001",
+     "Supercedence": "",
+     "SubType": "Security Update",
+     "FixedBuild": "10.0.26200.9711",
+     "ProductID": [
+      "12085"
+     ],
+     "Type": 2,
+     "DateSpecified": false,
+     "AffectedFiles": [],
+     "RestartRequired": {
+      "Value": "Yes"
+     }
+    }
+   ],
+   "Acknowledgments": [],
+   "RevisionHistory": [
+    {
+     "Number": "1.0",
+     "Date": "2026-11-10T08:00:00",
+     "Description": {
+      "Value": "<p>Information published.</p>"
+     }
+    }
+   ]
+  },
+  {
+   "Title": {
+    "Value": "Windows PowerShell 2.0 Elevation of Privilege Vulnerability"
+   },
+   "Notes": [
+    {
+     "Title": "Description",
+     "Type": 2,
+     "Ordinal": "0",
+     "Value": "<p>Windows PowerShell 2.0 Elevation of Privilege Vulnerability</p>"
+    }
+   ],
+   "DiscoveryDateSpecified": false,
+   "ReleaseDateSpecified": false,
+   "CVE": "CVE-2026-30003",
+   "ProductStatuses": [
+    {
+     "ProductID": [
+      "11926"
+     ],
+     "Type": 3
+    }
+   ],
+   "Threats": [
+    {
+     "Description": {
+      "Value": "Elevation of Privilege"
+     },
+     "ProductID": [
+      "11926"
+     ],
+     "Type": 0,
+     "DateSpecified": false
+    },
+    {
+     "Description": {
+      "Value": "Important"
+     },
+     "ProductID": [
+      "11926"
+     ],
+     "Type": 3,
+     "DateSpecified": false
+    },
+    {
+     "Description": {
+      "Value": "Publicly Disclosed:No;Exploited:No;Latest Software Release:Exploitation More Likely"
+     },
+     "Type": 1,
+     "DateSpecified": false
+    }
+   ],
+   "CVSSScoreSets": [
+    {
+     "BaseScore": 7.8,
+     "TemporalScore": 7.2,
+     "Vector": "CVSS:3.1/AV:L/AC:L/PR:L/UI:N/S:U/C:H/I:H/A:H/E:U/RL:O/RC:C",
+     "ProductID": [
+      "11926"
+     ]
+    }
+   ],
+   "Remediations": [
+    {
+     "Description": {
+      "Value": "5060001"
+     },
+     "URL": "https://catalog.update.microsoft.com/v7/site/Search.aspx?q=KB5060001",
+     "Supercedence": "",
+     "SubType": "Security Update",
+     "FixedBuild": "10.0.26100.8000",
+     "ProductID": [
+      "11926"
+     ],
+     "Type": 2,
+     "DateSpecified": false,
+     "AffectedFiles": [],
+     "RestartRequired": {
+      "Value": "Yes"
+     }
+    }
+   ],
+   "Acknowledgments": [],
+   "RevisionHistory": [
+    {
+     "Number": "1.0",
+     "Date": "2026-11-10T08:00:00",
+     "Description": {
+      "Value": "<p>Information published.</p>"
+     }
+    }
+   ]
+  }
+ ]
+}

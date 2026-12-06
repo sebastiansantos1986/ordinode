@@ -47,17 +47,9 @@ func recKey(d *core.FleetDevice, v core.Vulnerability) (kind, product string, ok
 	}
 	switch {
 	case v.Feed == string(core.FeedApple) || containsStr(src, "apple"):
-		major := strings.SplitN(d.OS.Version, ".", 2)[0]
-		if major == "" {
-			return "os", "macOS", true
-		}
-		return "os", "macOS " + major, true
+		return "os", macOSLabel(d), true
 	case v.Feed == string(core.FeedMicrosoft) || containsStr(src, "microsoft"):
-		parts := strings.Split(d.OS.Version, ".")
-		if len(parts) >= 3 {
-			return "os", "Windows build " + parts[2], true
-		}
-		return "os", "Windows", true
+		return "os", windowsLabel(d), true
 	case v.App != "":
 		return "app", v.App, true
 	}
@@ -68,10 +60,49 @@ func recKey(d *core.FleetDevice, v core.Vulnerability) (kind, product string, ok
 	if n := intel.ProductName(p); n != "" {
 		return "app", n, true // CrowdStrike "Chrome" and NVD "Google Chrome" are one fix
 	}
+	// A vendor's OS finding on this device ("Windows 11 24H2", "Windows
+	// 10 1809", "macOS Tahoe 26.1") is the device's own OS: the same
+	// product as Ordinode's feed findings, so the comparison and Fix
+	// first put both under "Windows build 26200" / "macOS 26" (issue #15;
+	// before, CrowdStrike-only OS CVEs went to "Windows 11").
+	switch {
+	case d.Platform == string(core.PlatformWindows) && reVendorWindowsOS.MatchString(p):
+		return "os", windowsLabel(d), true
+	case d.Platform == string(core.PlatformMacOS) && reVendorMacOS.MatchString(p):
+		return "os", macOSLabel(d), true
+	}
 	if strings.HasPrefix(strings.ToLower(p), "macos") || strings.HasPrefix(strings.ToLower(p), "windows") {
 		return "os", p, true
 	}
 	return "app", p, true
+}
+
+var (
+	// reVendorWindowsOS: a Windows client OS product name without its
+	// version ("Windows", "Windows 11", "Microsoft Windows 10"; not
+	// "Windows Server", "Windows Defender").
+	reVendorWindowsOS = regexp.MustCompile(`(?i)^(microsoft )?windows( 1[01])?( (pro|enterprise|education|home))?$`)
+	// reVendorMacOS: "macOS", "macOS Tahoe", "Apple macOS", "Mac OS X".
+	reVendorMacOS = regexp.MustCompile(`(?i)^(apple )?mac ?os( x)?( [a-z]+)?$`)
+)
+
+// windowsLabel is the OS product of a Windows device ("Windows build
+// 26200").
+func windowsLabel(d *core.FleetDevice) string {
+	parts := strings.Split(d.OS.Version, ".")
+	if len(parts) >= 3 && parts[2] != "" {
+		return "Windows build " + parts[2]
+	}
+	return "Windows"
+}
+
+// macOSLabel is the OS product of a Mac ("macOS 26").
+func macOSLabel(d *core.FleetDevice) string {
+	major := strings.SplitN(d.OS.Version, ".", 2)[0]
+	if major == "" {
+		return "macOS"
+	}
+	return "macOS " + major
 }
 
 func platformNoun(platform string, n int) string {

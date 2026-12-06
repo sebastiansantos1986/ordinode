@@ -85,6 +85,10 @@ func (f *fakePosture) ExportCSV(_ context.Context, w io.Writer) error {
 func (f *fakePosture) Vulnerabilities(context.Context) (*core.VulnerabilityReport, error) {
 	return &core.VulnerabilityReport{}, f.err
 }
+func (f *fakePosture) DiagnoseVulnerabilities(_ context.Context, req core.VulnDiagnoseRequest) (*core.VulnDiagnosis, error) {
+	f.add("Diagnose(%s|%s|%s|%s|%d)", req.Device, req.Product, req.Bucket, req.CVE, req.Limit)
+	return &core.VulnDiagnosis{DeviceID: req.Device, Findings: []core.VulnDiagnosisFinding{}}, f.err
+}
 func (f *fakePosture) Query(_ context.Context, req core.QueryRequest) (*core.QueryResult, error) {
 	f.add("Query(%s|%s|%d)", req.Query, req.GroupBy, req.Limit)
 	if f.queryErr != nil {

@@ -65,6 +65,25 @@ the full snapshot) and the CVE summaries / recommendations of
 * Scripts or Power BI reports that read `source` = `apple` /
   `microsoft` / `nvd` from the JSON must read `feed` instead.
 
+Issue #15 (scanner accuracy):
+
+* New admin-only `GET /api/v1/posture/vulnerabilities/diagnose?device=
+  &product=&bucket=&cve=&limit=` (`core.VulnDiagnosis`, see "Diagnosing
+  the comparison" below). Viewers get 403.
+* `FleetDevice.os_source` (device page, snapshot): the record the OS
+  version comes from (`intune`, `crowdstrike`, `agent`, ...).
+* `fixed_in` of a CVE summary (`summary.list`) lists every distinct
+  fixed version of the CVE across devices in version order
+  ("10.0.19045.7417, 10.0.26100.9711, 10.0.26200.9711", at most 4, then
+  "(+n more)"); before it was the first device's, so a Windows 11 CVE
+  could show the Windows 10 fix. Device findings are unchanged (one fix
+  each). `remediation` keeps up to 4 entries (was 3).
+* Comparison card and Fix first: CrowdStrike's OS findings ("Windows 11
+  24H2", "Windows 10 1809", "macOS Tahoe 26.1") are now counted under
+  the device's own OS row ("Windows build 26200", "macOS 26") instead of
+  a separate "Windows 11" / "macOS Tahoe" row; Firefox ESR installs
+  are no longer counted as Firefox.
+
 ## Inventory normalization (internal/vulnscan)
 
 `vulnscan.Products` is a curated table (about 30 products: browsers,
@@ -89,6 +108,14 @@ An installed app is a product when, first that applies:
 The product key is its first NVD CPE `vendor:product`
 (`google:chrome`, `notepad-plus-plus:notepad++`), or `ordinode:<id>` for
 products identified without NVD data (Java, Office).
+
+Firefox ESR (issue #15): an install whose name or version says ESR
+("Mozilla Firefox 115.30.0 ESR (x64 en-US)", which older ESR installers
+write with the version before "ESR"; "140.4.0esr") or whose version is an
+ESR point release (major >= 100 with a minor above 0, e.g. 140.5.0:
+Firefox releases are N.0 / N.0.x) is Firefox ESR, on macOS too (same
+bundle ID). Chrome: "Google Chrome for Testing", "... Installer", "...
+Helper" and "... Frame" entries are not Chrome.
 
 Version: the first dotted number of the inventory version ("6.6.6
 (66925)" -> "6.6.6") with a pre-release tag kept ("1.2.0-rc.1", "8.6b2"
@@ -115,6 +142,14 @@ DisplayVersion 3.12.1150.0 -> 3.12.1) and Java ("Java 8 Update 471" ->
   are 0 ("26.1" = "26.1.0"), leading zeros ignored ("25.001" = "25.1"),
   semver build metadata ignored, pre-releases below the release
   ("1.2.0-rc.1" < "1.2.0"), leading "v" ignored.
+* CPE fields (issue #15): `target_sw` limits a range to Windows or
+  macOS builds of the product, and ranges for Android, iOS, Linux or
+  other builds (Zoom, Webex, Firefox write them so) are dropped;
+  `sw_edition` "classic" / "continuous" (Adobe Acrobat and Reader) only
+  apply to installs of that track (continuous YY.NNN.2xxxx, classic
+  YY.NNN.3xxxx), so a Classic 2020 Reader is not matched by a continuous
+  range "< 25.001.x". NVD state saved before is re-downloaded in full
+  once (schema 2) and served meanwhile.
 * A device is affected by a CVE when one of its ranges contains the
   installed version; the fix is the highest `versionEndExcluding` of the
   matching ranges ("Update Google Chrome to 142.0.7444.175 or later").
@@ -123,6 +158,40 @@ DisplayVersion 3.12.1150.0 -> 3.12.1) and Java ("Java 8 Update 471" ->
   Windows 10/11 -> MSRC CVEs whose fixing UBR for the device's build is
   newer than its UBR, with the KB. Majors / builds the feeds do not know
   give no findings ("unknown", not "clean").
+* MSRC rows (issue #15): only Windows 10/11 client products (no Server,
+  no hotpatch-only Server editions). The build of a row is the product's
+  own release ("Windows 11 Version 25H2" = 26200, "Windows 10 Version
+  22H2" = 19045, ...): a FixedBuild of a sibling enablement build (25H2
+  listed as 10.0.26100.N) counts for the product's build at the same UBR,
+  a FixedBuild of another branch (a Windows 10 product with a Windows 11
+  build) is dropped, and a FixedBuild listing several builds picks the
+  product's. Releases the table does not know yet (26H2) are taken from
+  FixedBuild. Per build + CVE the cumulative update's earliest UBR is
+  used; a hotpatch (SubType "Security Hotpatch Update") only when MSRC
+  lists no cumulative update for that build.
+* Servicing branches: 19044/19045, 22621/22631 and 26100/26200 (plus any
+  builds the data shows sharing KB and UBR on at least 3 CVEs, e.g. a
+  26300) get one cumulative update with the same UBR. A CVE listed for a
+  build is open only below the earliest fixing UBR any build of its
+  branch lists. MSRC adds a newly released enablement build to older CVEs
+  with the build current at that time ("Added Windows 11 Version 25H2");
+  before, every such CVE was open on a PC of that build one update
+  behind. A CVE is never added to a build MSRC does not list it for (a
+  component removed in 25H2 stays off 26200).
+* OS version used (issue #15): among the device's records with a precise
+  version (Intune osVersion, Ordinode MDM, agent, CrowdStrike
+  kernel_version / os_build with UBR, Jamf), the highest version reported
+  within 14 days of the device's newest check-in. Before, the freshest
+  record won, then source priority: Intune's osVersion, which can lag
+  the installed update by days, often hid the UBR CrowdStrike or the
+  agent already reported. On a device enrolled in Ordinode MDM the agent
+  is still only the fallback. CrowdStrike's build without UBR
+  ("26200") only fills gaps.
+* OS "current" (posture): for a build MSRC publishes, the latest
+  security UBR is MSRC's, not the highest UBR in the fleet (an optional
+  preview update on a few PCs no longer marks every other PC "update
+  pending"), and "older release" compares with the newest build MSRC
+  publishes that the fleet runs (an Insider build is not a release).
 * De-duplication: one entry per device + CVE. When CrowdStrike reports the
   CVE too, its entry is kept (ExPRT, first seen, its remediation) and
   Ordinode adds its source, fixed-in version, KEV flag and CVSS score when
@@ -140,12 +209,33 @@ DisplayVersion 3.12.1150.0 -> 3.12.1) and Java ("Java 8 Update 471" ->
   shown.
 * Version schemes NVD does not use: Java (NVD uses the update field),
   Office (NVD lists editions, not builds) are identified but not matched.
-  Firefox ESR on macOS looks like Firefox (same bundle ID and name).
+  Firefox ESR 140.0 (the first ESR of a major) is the same build as
+  Firefox 140.0 and is matched as Firefox.
 * Windows: only client builds the MSRC feed covers (12 months by
   default, `MDM_CVE_MSRC_MONTHS`); Office and other MSRC products are not
   mapped to inventory yet.
 * The workspace that builds Ordinode cannot reach NVD: the NVD parser is
   tested with recorded responses (internal/intel tests), never live.
+* NVD analysis lag: a CVE NVD has not analyzed yet has no CPE
+  configuration, so the CPE query does not return it; CrowdStrike reports
+  it from vendor data. Recent Chrome / Firefox CVEs show as
+  CrowdStrike-only for days or weeks (not fixable by matching; a
+  description-based fallback for Chrome "prior to X" / Mozilla "< X"
+  texts is the next step).
+* Optional components and editions: MSRC lists Windows client fixes per
+  release and architecture, not per edition or installed feature. A CVE
+  in Hyper-V, RRAS, or another feature a PC does not have counts as open
+  until the cumulative update is installed (CrowdStrike does the same);
+  Server-only roles are excluded with the Server products.
+* Hotpatch PCs (Windows 11 Enterprise hotpatch) run UBRs of the hotpatch
+  numbering; they are compared with the cumulative update's UBR and can
+  show CVEs the hotpatch fixed.
+* Zoom MSI installs that report "major.minor.build" (6.3.60501) without
+  the patch number compare above every patch of that minor (no
+  findings for patches within it).
+* CrowdStrike's vulnerability download stops at 250,000 findings
+  (connector limit); the Sources page then says so in the sync mode, and
+  the missing findings show as Ordinode-only.
 
 ## Accuracy against CrowdStrike
 
@@ -160,6 +250,44 @@ products Ordinode does not scan (coverage gap, not a miss); per product,
 most disagreement first. This is the live false-positive / negative
 report of issue #13: read it on the production fleet before turning
 CrowdStrike off for a customer.
+
+### Diagnosing the comparison (issue #15)
+
+`GET /api/v1/posture/vulnerabilities/diagnose` (admin only, read-only:
+the cached snapshot and the feeds' in-memory data, never a download or a
+rebuild):
+
+| parameter | |
+|---|---|
+| `device` | required: posture ID, Ordinode device ID, serial number or hostname |
+| `product` | part of a comparison product, case-insensitive (`Windows build 26200`, `chrome`) |
+| `bucket` | `ordinode_only`, `crowdstrike_only`, `not_covered`, `both` or `all`; default all but `both` |
+| `cve` | one CVE (any bucket) |
+| `limit` | findings returned, default 200, max 1000 (`total` / `truncated` say how many matched) |
+
+Answer (`core.VulnDiagnosis`):
+
+* `os`: the version scanned, `source` (record it came from) and every
+  record's version and check-in (`sources`, `used`); `feed`: what MSRC /
+  SOFA know for that build (`known`, `latest`, `branch`, `cves`, `open`,
+  `open_lowered_by_branch`, and `fixes`: the open CVEs grouped by KB +
+  fixed build + MSRC product + month document).
+* `products`: this device's comparison per product.
+* `findings`: per CVE the bucket and product, what CrowdStrike reported
+  (product with version, KBs, remediation, status), what Ordinode
+  reported (feed, fixed_in), and the evidence: `os_evidence` (MSRC row:
+  product, month, KB, fixed build, `listed_fixed_in` + `via_build` when
+  the branch's earlier fix was used, hotpatch; or why the CVE is not open:
+  fixed at that UBR, not listed for the build, `other_builds` where it
+  is) or `app_evidence` (installed app, curated product, compared
+  version, every NVD range of the CVE for the product with "(contains)"
+  on the matching ones, other products listing the CVE, and when each CPE
+  was last downloaded completely; "" = never).
+* `apps`: the installed apps of the products listed, with the version
+  Ordinode compared and the versions CrowdStrike's findings name.
+
+Example: `curl -H "Authorization: Bearer $TOKEN"
+"https://<console>/api/v1/posture/vulnerabilities/diagnose?device=PC-0042&product=windows%20build&bucket=ordinode_only&limit=50"`.
 
 ## Status (sprint 2)
 
@@ -192,9 +320,9 @@ Done:
    the comparison card's "not covered" products. Each new product needs
    its CPE checked on nvd.nist.gov and test entries.
 4. **Linux / other OSes.** Not in scope (no agent).
-5. **Firefox ESR on macOS** is matched as Firefox (same bundle ID); read
-   `CFBundleShortVersionString` + `Firefox ESR` channel from the agent to
-   tell them apart.
+5. **Firefox ESR on macOS**: told apart by version since issue #15
+   (ESR point releases); reading the update channel from the agent would
+   also catch ESR x.0.
 6. **Accuracy run on the live fleet.** The comparison card is ready; the
    numbers need a review with CrowdStrike data from production (QA),
    and agent tests for the inventory fields it relies on.

@@ -679,6 +679,16 @@ func (c *Connector) collectApps(ctx context.Context, full bool, prog *connectors
 	return byHost
 }
 
+// vulnSyncMode notes when the vulnerability download stopped at the
+// configured maximum: findings beyond it are missing, and the scanner
+// comparison then counts their CVEs as Ordinode-only (issue #15).
+func vulnSyncMode(mode string, n, maxRecords int) string {
+	if maxRecords > 0 && n >= maxRecords {
+		return fmt.Sprintf("%s; stopped at the limit of %d findings: some are missing", mode, maxRecords)
+	}
+	return mode
+}
+
 func (c *Connector) collectVulns(ctx context.Context, full bool, prog *connectors.Progress) map[string][]core.Vulnerability {
 	if !c.cfg.CollectVulnerabilities {
 		return nil
@@ -784,7 +794,7 @@ func (c *Connector) collectVulns(ctx context.Context, full bool, prog *connector
 		if mode != "incremental" {
 			c.vulnsSync.FullAt = stamp(started)
 		}
-		capab.SetSyncMode(mode)
+		capab.SetSyncMode(vulnSyncMode(mode, len(c.vulnIndex), c.cfg.MaxVulnerabilities))
 		capab.SetCount(len(c.vulnIndex))
 		capab.Finish(core.SourceStateOK, "", c.now())
 	}

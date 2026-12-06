@@ -602,22 +602,7 @@ func mergeGroup(key string, group []*core.SourceRecord) core.FleetDevice {
 		}
 		candidates = append(other, agent...)
 	}
-	osSource := ordered[0]
-	found := false
-	for _, r := range candidates {
-		if r.OS.Version != "" && !r.OSApproximate {
-			osSource, found = r, true
-			break
-		}
-	}
-	if !found {
-		for _, r := range candidates {
-			if r.OS.Version != "" {
-				osSource = r
-				break
-			}
-		}
-	}
+	osSource := pickOSSource(ordered[0], candidates, mdm != nil)
 	osVersion := osSource.OS.Version
 	if platform == "macos" {
 		osVersion = reMacPointZero.ReplaceAllString(osVersion, "$1")
@@ -650,6 +635,9 @@ func mergeGroup(key string, group []*core.SourceRecord) core.FleetDevice {
 	}
 	if d.Hostname == "" {
 		d.Hostname = "Unknown device"
+	}
+	if osSource.OS.Version != "" {
+		d.OSSource = osSource.Source
 	}
 	if r := bySource(core.SourceIntune); r != nil {
 		d.Compliance = r.Compliance
@@ -743,6 +731,70 @@ func mergeGroup(key string, group []*core.SourceRecord) core.FleetDevice {
 		d.Conflicts = agentConflicts(&d, agent, osSource, ordered)
 	}
 	return d
+}
+
+// osRecentWindow: an OS version reported this much before the newest
+// report of the device still counts (see pickOSSource).
+const osRecentWindow = 14 * 24 * time.Hour
+
+// pickOSSource chooses the record whose OS version the device shows and
+// is scanned with. Among the records with a precise version (not
+// CrowdStrike's approximate one), the highest version reported within
+// osRecentWindow of the newest check-in wins: OS versions only go up, and
+// a source that refreshes its inventory rarely (an Intune or MDM
+// snapshot of last month) must not hide the cumulative update another
+// source already sees (issue #15: a stale 26200 UBR made Ordinode report
+// months of fixed CVEs). Ties keep the candidates' order (freshest, then
+// source priority). On an MDM device the agent's version is used only
+// when no other source has a precise one (agent hardening). Without any
+// precise version the first approximate one is used.
+func pickOSSource(fallback *core.SourceRecord, candidates []*core.SourceRecord, mdmDevice bool) *core.SourceRecord {
+	var precise []*core.SourceRecord
+	seen := map[*core.SourceRecord]bool{}
+	for _, r := range candidates {
+		if r.OS.Version != "" && !r.OSApproximate && !seen[r] {
+			seen[r] = true
+			precise = append(precise, r)
+		}
+	}
+	if mdmDevice {
+		var other []*core.SourceRecord
+		for _, r := range precise {
+			if r.Source != core.SourceAgent {
+				other = append(other, r)
+			}
+		}
+		if len(other) > 0 {
+			precise = other
+		}
+	}
+	if len(precise) == 0 {
+		for _, r := range candidates {
+			if r.OS.Version != "" {
+				return r
+			}
+		}
+		return fallback
+	}
+	var newest *time.Time
+	for _, r := range precise {
+		if r.LastCheckIn != nil && (newest == nil || r.LastCheckIn.After(*newest)) {
+			newest = r.LastCheckIn
+		}
+	}
+	recent := func(r *core.SourceRecord) bool {
+		if newest == nil {
+			return true // no check-in times: every record counts
+		}
+		return r.LastCheckIn != nil && newest.Sub(*r.LastCheckIn) <= osRecentWindow
+	}
+	var best *core.SourceRecord
+	for _, r := range precise {
+		if recent(r) && (best == nil || core.CompareVersions(r.OS.Version, best.OS.Version) > 0) {
+			best = r
+		}
+	}
+	return best
 }
 
 // agentAfterMDM returns list with SourceAgent moved right after SourceMDM.
@@ -871,6 +923,23 @@ func osBaselines(devices []core.FleetDevice, s core.PostureSettings, published c
 	b.winLatestBuild = s.LatestWindowsBuild
 	if b.winLatestBuild == 0 {
 		b.winLatestBuild = windowsBuild(b.winLatest)
+		if publishedUBR := published.WinLatestUBRByBuild; b.winPublished {
+			// The newest feature build Microsoft publishes security
+			// updates for and the fleet runs: an Insider or preview
+			// build on a few PCs must not make every other PC an
+			// "older release" (issue #15).
+			published := 0
+			for _, v := range winVersions {
+				if build := windowsBuild(v); build > published {
+					if _, ok := publishedUBR[build]; ok {
+						published = build
+					}
+				}
+			}
+			if published != 0 {
+				b.winLatestBuild = published
+			}
+		}
 	}
 	b.winMinimumBuild = s.MinWindowsBuild
 	if b.winMinimumBuild == 0 {
@@ -880,10 +949,11 @@ func osBaselines(devices []core.FleetDevice, s core.PostureSettings, published c
 		build := windowsBuild(v)
 		b.winLatestUBRByBuild[build] = max(b.winLatestUBRByBuild[build], windowsUBR(v))
 	}
+	// A build Microsoft publishes: its newest security UBR is the
+	// baseline, not the highest UBR in the fleet (an optional preview
+	// update on a few PCs is not a pending security update for the rest).
 	for build, ubr := range published.WinLatestUBRByBuild {
-		if ubr > b.winLatestUBRByBuild[build] {
-			b.winLatestUBRByBuild[build] = ubr
-		}
+		b.winLatestUBRByBuild[build] = ubr
 	}
 	for _, v := range macVersions {
 		m := majorOf(v)
@@ -1793,7 +1863,7 @@ func Compute(records []core.SourceRecord, in Input) (*core.PostureSnapshot, erro
 func aggregateVulnerabilities(devices []core.FleetDevice) core.VulnAggregate {
 	type entry struct {
 		core.CVESummary
-		products, remediation, kbs, sources, feeds []string
+		products, remediation, kbs, sources, feeds, fixedIn []string
 	}
 	addUnique := func(list *[]string, v string) {
 		for _, x := range *list {
@@ -1831,8 +1901,8 @@ func aggregateVulnerabilities(devices []core.FleetDevice) core.VulnAggregate {
 			if e.Exploit == "" && v.Exploit != "" {
 				e.Exploit = v.Exploit
 			}
-			if e.FixedIn == "" {
-				e.FixedIn = v.FixedIn
+			if v.FixedIn != "" {
+				addUnique(&e.fixedIn, v.FixedIn)
 			}
 			e.Devices++
 			if v.Product != "" {
@@ -1865,7 +1935,8 @@ func aggregateVulnerabilities(devices []core.FleetDevice) core.VulnAggregate {
 		e := byCVE[k]
 		c := e.CVESummary
 		c.Products = e.products[:min(6, len(e.products))]
-		c.Remediation = e.remediation[:min(3, len(e.remediation))]
+		c.Remediation = e.remediation[:min(4, len(e.remediation))]
+		c.FixedIn = joinFixedIn(e.fixedIn)
 		c.KBs, c.Sources, c.Feeds = e.kbs, e.sources, e.feeds
 		c.Risk = core.VulnRisk(c.Severity, c.Score, c.EPSS, c.KEV, c.Exploit)
 		c.Priority = core.VulnPriority(c.Risk)
@@ -1904,6 +1975,27 @@ func aggregateVulnerabilities(devices []core.FleetDevice) core.VulnAggregate {
 		total += c.Devices
 	}
 	return core.VulnAggregate{DevicesReporting: reporting, Unique: len(list), Total: total, List: list}
+}
+
+// maxFixedInShown caps the fixed-in versions joined in a CVE summary.
+const maxFixedInShown = 4
+
+// joinFixedIn is the fixed-in text of a CVE across devices: the one
+// version, or every distinct version in version order ("10.0.19045.7417,
+// 10.0.26100.8457, 10.0.26200.8457"): one CVE has one fix per Windows
+// branch or macOS major, and showing the first device's fix for every
+// device was wrong (issue #15).
+func joinFixedIn(list []string) string {
+	if len(list) <= 1 {
+		return strings.Join(list, "")
+	}
+	sorted := append([]string(nil), list...)
+	sort.SliceStable(sorted, func(i, j int) bool { return core.CompareVersions(sorted[i], sorted[j]) < 0 })
+	out := strings.Join(sorted[:min(maxFixedInShown, len(sorted))], ", ")
+	if len(sorted) > maxFixedInShown {
+		out += fmt.Sprintf(" (+%d more)", len(sorted)-maxFixedInShown)
+	}
+	return out
 }
 
 // Summarize returns the list form of a device.

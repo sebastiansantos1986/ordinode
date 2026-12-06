@@ -33,6 +33,7 @@ var FleetRoutes = []FleetRoute{
 	{"GET", "posture/export.csv", "Posture", "", "text/csv attachment posture-YYYY-MM-DD.csv", false},
 	{"GET", "posture/devices/{id}", "Posture", "", "FleetDevice (id = FleetDevice.ID or Device.ID)", false},
 	{"GET", "posture/vulnerabilities", "Posture", "", "VulnerabilityReport", false},
+	{"GET", "posture/vulnerabilities/diagnose", "Posture", "?device=&product=&bucket=&cve=&limit= (admin)", "VulnDiagnosis (one device's scanner comparison with evidence; 501 unless the posture service diagnoses)", true},
 	{"GET", "posture/query", "Posture", "?q=&group_by=&limit=", "QueryResult (400 bad_request with the position on syntax errors)", false},
 	{"GET", "posture/query/parse", "Posture", "?q=", "QueryParse (always 200)", false},
 	{"GET", "posture/query.csv", "Posture", "?q=&tz=&name=", "text/csv, every matching device (Power BI feed; 400 on syntax errors)", false},

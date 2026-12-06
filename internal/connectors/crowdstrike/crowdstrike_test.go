@@ -583,3 +583,12 @@ func TestAppHostIDIgnoresDiscoverHostID(t *testing.T) {
 		t.Fatalf("want host.aid, got %q", got)
 	}
 }
+
+func TestVulnSyncModeNotesLimit(t *testing.T) {
+	if got := vulnSyncMode("full", 250000, 250000); !strings.Contains(got, "stopped at the limit of 250000") {
+		t.Fatal(got)
+	}
+	if got := vulnSyncMode("incremental", 10, 250000); got != "incremental" {
+		t.Fatal(got)
+	}
+}

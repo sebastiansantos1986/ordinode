@@ -265,6 +265,19 @@ type MSRCRow struct {
 	Score     *float64 `json:"x,omitempty"`
 	Exploited bool     `json:"e,omitempty"`
 	Title     string   `json:"t,omitempty"`
+	// Product is the MSRC product of the row ("Windows 11 Version 25H2
+	// for x64-based Systems"); Hotpatch marks a hotpatch remediation
+	// (SubType "Security Hotpatch Update" or a "Hotpatch" product).
+	Product  string `json:"p,omitempty"`
+	Hotpatch bool   `json:"h,omitempty"`
+	// Set by IndexMSRC / IndexMSRCMonths (not stored).
+	Month string `json:"-"` // month document of the row ("2026-Nov"; "" = unknown)
+	// Via: the build of the same servicing branch whose earlier fix set
+	// UBR (0 = the row's own fix); ListedUBR is then the UBR MSRC lists
+	// for Build itself.
+	Via       int    `json:"-"`
+	ViaMonth  string `json:"-"`
+	ListedUBR int    `json:"-"`
 }
 
 var (
@@ -273,7 +286,57 @@ var (
 	reFixedBuild    = regexp.MustCompile(`10\.0\.(\d{5})\.(\d+)`)
 	reExploitedYes  = regexp.MustCompile(`(?i)Exploited:\s*Yes`)
 	reKBPrefix      = regexp.MustCompile(`(?i)^KB`)
+	reHotpatch      = regexp.MustCompile(`(?i)hotpatch`)
+	// reWindowsRelease reads the release of a client product name:
+	// "Windows 11 Version 24H2 for x64-based Systems" -> 11, 24H2;
+	// "Windows 10 for x64-based Systems" (1507) -> 10, "".
+	reWindowsRelease = regexp.MustCompile(`(?i)^Windows (1[01])(?: Version (\w+))? for `)
 )
+
+// windowsReleaseBuilds maps "<10|11> <release>" of MSRC client product
+// names to their feature build. Releases missing here (a newer one) are
+// taken from the FixedBuild as MSRC writes it.
+var windowsReleaseBuilds = map[string]int{
+	"10 ": 10240, "10 1507": 10240, "10 1607": 14393, "10 1809": 17763, "10 21H2": 19044, "10 22H2": 19045,
+	"11 ": 22000, "11 21H2": 22000, "11 22H2": 22621, "11 23H2": 22631, "11 24H2": 26100, "11 25H2": 26200, "11 26H1": 28000,
+}
+
+// staticServicing lists feature builds that are enablement packages of
+// one servicing branch: the same cumulative update (KB) moves them to the
+// same UBR, so a fix in 26100.N is in 26200.N. IndexMSRC adds pairs it
+// sees sharing KB and UBR in the data (a newer release such as 26300).
+var staticServicing = [][]int{{19044, 19045}, {22621, 22631}, {26100, 26200}}
+
+// sameServicing reports whether two builds are in one static servicing
+// branch.
+func sameServicing(a, b int) bool {
+	if a == b {
+		return true
+	}
+	for _, fam := range staticServicing {
+		ina, inb := false, false
+		for _, x := range fam {
+			ina = ina || x == a
+			inb = inb || x == b
+		}
+		if ina && inb {
+			return true
+		}
+	}
+	return false
+}
+
+// ProductBuild returns the feature build of an MSRC Windows client product
+// name ("Windows 11 Version 25H2 for x64-based Systems" -> 26200); ok is
+// false when the release is not known.
+func ProductBuild(name string) (build int, ok bool) {
+	m := reWindowsRelease.FindStringSubmatch(strings.TrimSpace(name))
+	if m == nil {
+		return 0, false
+	}
+	b, ok := windowsReleaseBuilds[m[1]+" "+strings.ToUpper(m[2])]
+	return b, ok
+}
 
 var msrcSeverity = map[string]string{"critical": "critical", "important": "high", "moderate": "medium", "low": "low"}
 
@@ -296,8 +359,27 @@ func (t *cvrfText) String() string {
 	return ""
 }
 
+// betterRow reports whether r should replace old for the same build and
+// CVE: a cumulative-update row wins over a hotpatch row (hotpatch builds
+// are a separate numbering most PCs never run); otherwise the earliest
+// fixing UBR wins.
+func betterRow(r, old MSRCRow) bool {
+	if r.Hotpatch != old.Hotpatch {
+		return !r.Hotpatch
+	}
+	return r.UBR < old.UBR
+}
+
 // ParseCVRF flattens one monthly CVRF document into rows (Windows 10/11
-// client products only; earliest UBR per (build, CVE)).
+// client products only; per (build, CVE) the cumulative update's earliest
+// UBR, a hotpatch only when no cumulative update is listed).
+//
+// The build of a row is the product's own release ("Version 25H2" =
+// 26200) when it is known: a FixedBuild of a sibling enablement build
+// (25H2 listed as "10.0.26100.N") counts for the product's build with the
+// same UBR, and a FixedBuild of another branch (a Windows 10 product with
+// a Windows 11 build) is dropped instead of leaking into that branch.
+// FixedBuild may list several builds ("10.0.26100.7171; 10.0.26200.7171").
 func ParseCVRF(data []byte) ([]MSRCRow, error) {
 	var doc struct {
 		ProductTree struct {
@@ -320,6 +402,7 @@ func ParseCVRF(data []byte) ([]MSRCRow, error) {
 			} `json:"CVSSScoreSets"`
 			Remediations []struct {
 				Type        int       `json:"Type"`
+				SubType     string    `json:"SubType"`
 				Description *cvrfText `json:"Description"`
 				FixedBuild  string    `json:"FixedBuild"`
 				ProductID   []string  `json:"ProductID"`
@@ -367,17 +450,16 @@ func ParseCVRF(data []byte) ([]MSRCRow, error) {
 			if r.Type != 2 {
 				continue
 			}
-			m := reFixedBuild.FindStringSubmatch(r.FixedBuild)
-			if m == nil {
-				continue
-			}
-			build, _ := strconv.Atoi(m[1])
-			ubr, err := strconv.Atoi(m[2])
-			if err != nil {
+			builds := reFixedBuild.FindAllStringSubmatch(r.FixedBuild, -1)
+			if builds == nil {
 				continue
 			}
 			for _, pid := range r.ProductID {
 				if !isClient(pid) {
+					continue
+				}
+				build, ubr, ok := pickFixedBuild(products[pid], builds)
+				if !ok {
 					continue
 				}
 				sevText := ""
@@ -396,10 +478,6 @@ func ParseCVRF(data []byte) ([]MSRCRow, error) {
 						break
 					}
 				}
-				k := key{build, cve}
-				if existing, ok := rows[k]; ok && existing.UBR <= ubr {
-					continue
-				}
 				kb := ""
 				if d := r.Description.String(); d != "" {
 					kb = "KB" + reKBPrefix.ReplaceAllString(d, "")
@@ -408,7 +486,13 @@ func ParseCVRF(data []byte) ([]MSRCRow, error) {
 				if !ok {
 					sev = "medium"
 				}
-				rows[k] = MSRCRow{Build: build, CVE: cve, UBR: ubr, KB: kb, Severity: sev, Score: score, Exploited: exploited, Title: title}
+				row := MSRCRow{Build: build, CVE: cve, UBR: ubr, KB: kb, Severity: sev, Score: score, Exploited: exploited, Title: title,
+					Product: products[pid], Hotpatch: reHotpatch.MatchString(r.SubType) || reHotpatch.MatchString(products[pid])}
+				k := key{build, cve}
+				if existing, ok := rows[k]; ok && !betterRow(row, existing) {
+					continue
+				}
+				rows[k] = row
 			}
 		}
 	}
@@ -425,25 +509,200 @@ func ParseCVRF(data []byte) ([]MSRCRow, error) {
 	return out, nil
 }
 
-// MSRCIndex is build -> CVE -> earliest fixing row.
+// pickFixedBuild chooses the build and UBR of a remediation for a product
+// (see ParseCVRF); ok false drops the row.
+func pickFixedBuild(product string, builds [][]string) (build, ubr int, ok bool) {
+	want, known := ProductBuild(product)
+	type cand struct{ build, ubr int }
+	var cands []cand
+	for _, m := range builds {
+		b, err1 := strconv.Atoi(m[1])
+		u, err2 := strconv.Atoi(m[2])
+		if err1 == nil && err2 == nil {
+			cands = append(cands, cand{b, u})
+		}
+	}
+	if len(cands) == 0 {
+		return 0, 0, false
+	}
+	if !known {
+		return cands[0].build, cands[0].ubr, true
+	}
+	for _, c := range cands {
+		if c.build == want {
+			return c.build, c.ubr, true
+		}
+	}
+	for _, c := range cands {
+		if sameServicing(c.build, want) {
+			return want, c.ubr, true
+		}
+	}
+	return 0, 0, false
+}
+
+// MSRCIndex is build -> CVE -> fixing row (see IndexMSRCMonths).
 type MSRCIndex map[int]map[string]MSRCRow
 
-// IndexMSRC merges monthly rows keeping the earliest UBR per (build, CVE).
+// IndexMSRC merges monthly rows (month unknown); see IndexMSRCMonths.
 func IndexMSRC(months ...[]MSRCRow) MSRCIndex {
+	m := make(map[string][]MSRCRow, len(months))
+	for i, rows := range months {
+		m[fmt.Sprintf("\x00%04d", i)] = rows
+	}
+	idx := IndexMSRCMonths(m)
+	for _, byCVE := range idx {
+		for cve, r := range byCVE {
+			if strings.HasPrefix(r.Month, "\x00") || strings.HasPrefix(r.ViaMonth, "\x00") {
+				if strings.HasPrefix(r.Month, "\x00") {
+					r.Month = ""
+				}
+				if strings.HasPrefix(r.ViaMonth, "\x00") {
+					r.ViaMonth = ""
+				}
+				byCVE[cve] = r
+			}
+		}
+	}
+	return idx
+}
+
+// IndexMSRCMonths merges the rows of each month document (month ID ->
+// rows), keeping per (build, CVE) the cumulative update with the earliest
+// UBR (a hotpatch row only when there is none), then applies servicing
+// branches: builds that are enablement packages of one branch (static
+// pairs, plus pairs that share KB and UBR on at least 3 CVEs in the data)
+// get the earliest fix any of them lists for a CVE they are listed for.
+// MSRC adds a newly released enablement build to older CVEs with the
+// build current at that time; without this, a PC of that build that is a
+// few updates behind would get every such older CVE as open although its
+// branch fixed it months earlier. A CVE is never added to a build MSRC
+// does not list it for.
+func IndexMSRCMonths(months map[string][]MSRCRow) MSRCIndex {
+	ids := make([]string, 0, len(months))
+	for id := range months {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
 	idx := MSRCIndex{}
-	for _, rows := range months {
-		for _, r := range rows {
+	for _, id := range ids {
+		for _, r := range months[id] {
+			r.Month, r.Via, r.ListedUBR = id, 0, 0
 			byCVE := idx[r.Build]
 			if byCVE == nil {
 				byCVE = map[string]MSRCRow{}
 				idx[r.Build] = byCVE
 			}
-			if existing, ok := byCVE[r.CVE]; !ok || r.UBR < existing.UBR {
+			if existing, ok := byCVE[r.CVE]; !ok || betterRow(r, existing) {
 				byCVE[r.CVE] = r
 			}
 		}
 	}
+	branch := servicingBranches(idx)
+	type lower struct {
+		build int
+		cve   string
+		from  MSRCRow
+	}
+	var changes []lower
+	for build, byCVE := range idx {
+		sibs := branch[build]
+		if len(sibs) == 0 {
+			continue
+		}
+		for cve, r := range byCVE {
+			best, ok := MSRCRow{}, false
+			for _, s := range sibs {
+				o, has := idx[s][cve]
+				if !has || o.Hotpatch || o.UBR >= r.UBR && !r.Hotpatch {
+					continue
+				}
+				if !ok || o.UBR < best.UBR {
+					best, ok = o, true
+				}
+			}
+			if ok {
+				changes = append(changes, lower{build, cve, best})
+			}
+		}
+	}
+	for _, c := range changes {
+		r := idx[c.build][c.cve]
+		r.ListedUBR, r.UBR, r.Via, r.ViaMonth, r.KB, r.Hotpatch = r.UBR, c.from.UBR, c.from.Build, c.from.Month, c.from.KB, false
+		idx[c.build][c.cve] = r
+	}
 	return idx
+}
+
+// servicingBranches returns, per build, the other builds of its servicing
+// branch (see IndexMSRCMonths).
+func servicingBranches(idx MSRCIndex) map[int][]int {
+	parent := map[int]int{}
+	var find func(int) int
+	find = func(x int) int {
+		p, ok := parent[x]
+		if !ok || p == x {
+			return x
+		}
+		r := find(p)
+		parent[x] = r
+		return r
+	}
+	union := func(a, b int) {
+		ra, rb := find(a), find(b)
+		if ra != rb {
+			parent[ra] = rb
+		}
+	}
+	for _, fam := range staticServicing {
+		for _, b := range fam[1:] {
+			union(fam[0], b)
+		}
+	}
+	// Pairs sharing KB and UBR in the data.
+	type kbKey struct {
+		cve, kb string
+		ubr     int
+	}
+	groups := map[kbKey][]int{}
+	for build, byCVE := range idx {
+		for cve, r := range byCVE {
+			if r.KB != "" && !r.Hotpatch {
+				k := kbKey{cve, r.KB, r.UBR}
+				groups[k] = append(groups[k], build)
+			}
+		}
+	}
+	pairs := map[[2]int]int{}
+	for _, builds := range groups {
+		sort.Ints(builds)
+		for i := range builds {
+			for j := i + 1; j < len(builds); j++ {
+				pairs[[2]int{builds[i], builds[j]}]++
+			}
+		}
+	}
+	for p, n := range pairs {
+		if n >= 3 {
+			union(p[0], p[1])
+		}
+	}
+	members := map[int][]int{}
+	for build := range idx {
+		members[find(build)] = append(members[find(build)], build)
+	}
+	out := map[int][]int{}
+	for _, list := range members {
+		sort.Ints(list)
+		for _, b := range list {
+			for _, o := range list {
+				if o != b {
+					out[b] = append(out[b], o)
+				}
+			}
+		}
+	}
+	return out
 }
 
 // WindowsCVE is an OS CVE a PC is missing.
@@ -456,20 +715,27 @@ type WindowsCVE struct {
 	Score     *float64
 	Exploited bool
 	Title     string
+	Row       MSRCRow // the matched feed row (diagnostics)
+}
+
+// parseWindowsVersion splits "10.0.<build>.<ubr>"; ok false without UBR.
+func parseWindowsVersion(version string) (build, ubr int, ok bool) {
+	parts := strings.Split(strings.TrimSpace(version), ".")
+	if len(parts) < 4 {
+		return 0, 0, false
+	}
+	build, err1 := strconv.Atoi(parts[2])
+	ubr, err2 := strconv.Atoi(parts[3])
+	return build, ubr, err1 == nil && err2 == nil
 }
 
 // WindowsCVEsFor returns the CVEs of version's feature build whose fixing
 // UBR is greater than version's UBR; nil when the build is not indexed or
 // version has no UBR. Ordered by fixing UBR, then CVE.
 func WindowsCVEsFor(version string, idx MSRCIndex) []WindowsCVE {
-	parts := strings.Split(strings.TrimSpace(version), ".")
-	if len(parts) < 4 {
-		return nil
-	}
-	build, err1 := strconv.Atoi(parts[2])
-	ubr, err2 := strconv.Atoi(parts[3])
-	byCVE, ok := idx[build]
-	if err1 != nil || err2 != nil || !ok {
+	build, ubr, ok := parseWindowsVersion(version)
+	byCVE, indexed := idx[build]
+	if !ok || !indexed {
 		return nil
 	}
 	out := []WindowsCVE{}
@@ -482,7 +748,7 @@ func WindowsCVEsFor(version string, idx MSRCIndex) []WindowsCVE {
 		if r.KB != "" {
 			fix = "Install " + r.KB + " (build " + at + ")"
 		}
-		out = append(out, WindowsCVE{CVE: r.CVE, FixedIn: "10.0." + at, Fix: fix, KB: r.KB, Severity: r.Severity, Score: r.Score, Exploited: r.Exploited, Title: r.Title})
+		out = append(out, WindowsCVE{CVE: r.CVE, FixedIn: "10.0." + at, Fix: fix, KB: r.KB, Severity: r.Severity, Score: r.Score, Exploited: r.Exploited, Title: r.Title, Row: r})
 	}
 	sort.Slice(out, func(i, j int) bool {
 		if out[i].FixedIn != out[j].FixedIn {
@@ -520,12 +786,13 @@ func ParseKEV(data []byte) (map[string]core.KEVEntry, error) {
 	return out, nil
 }
 
-// LatestUBRByBuild returns, per feature build, the highest fixing UBR in idx.
+// LatestUBRByBuild returns, per feature build, the highest fixing UBR of
+// a cumulative update in idx (hotpatch rows are a separate numbering).
 func LatestUBRByBuild(idx MSRCIndex) map[int]int {
 	out := map[int]int{}
 	for build, byCVE := range idx {
 		for _, r := range byCVE {
-			if r.UBR > out[build] {
+			if !r.Hotpatch && r.UBR > out[build] {
 				out[build] = r.UBR
 			}
 		}
