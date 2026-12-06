@@ -330,7 +330,7 @@ func (s *Service) DeleteGroup(ctx context.Context, id string) error {
 }
 
 func member(d *core.FleetDevice) core.GroupMember {
-	_, agent := d.Sources[core.SourceAgent]
+	agent := d.AgentActionable()
 	return core.GroupMember{Key: d.Key, ID: d.ID, Hostname: d.Hostname, SerialNumber: d.SerialNumber,
 		Platform: d.Platform, User: firstNonEmpty(d.User.Name, d.User.Email), LastCheckIn: d.LastCheckIn, HasAgent: agent}
 }
@@ -704,9 +704,13 @@ func (s *Service) targets(ctx context.Context, r *core.PopupRule) ([]target, tim
 	return out, now, nil
 }
 
+// hasAgent: popups can reach the computer through its Ordinode Agent. An
+// agent that joined the computer's Jamf / Intune / CrowdStrike record by
+// an unconfirmed serial claim (core.AgentJoinClaim) does not count: it
+// may be a spoofer, and the popup would carry the real computer's {user}
+// and {computer}.
 func hasAgent(d *core.FleetDevice) bool {
-	_, ok := d.Sources[core.SourceAgent]
-	return ok
+	return d.AgentActionable()
 }
 
 // Preview implements core.PopupService.
@@ -740,7 +744,7 @@ func (s *Service) Preview(ctx context.Context, in core.PopupRule) (*core.PopupPr
 // agentDevice returns the Ordinode device ID of the computer's agent.
 func (s *Service) agentDevice(ctx context.Context, d *core.FleetDevice) (string, error) {
 	p, ok := d.Sources[core.SourceAgent]
-	if !ok {
+	if !ok || !d.AgentActionable() {
 		return "", core.ErrNotFound
 	}
 	a, err := s.cfg.Store.GetAgent(ctx, p.ID)

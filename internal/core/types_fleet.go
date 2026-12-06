@@ -553,6 +553,13 @@ type FleetDevice struct {
 	ReportedKBs          []string                       `json:"reported_kbs,omitempty"`
 	ReportedKBsAt        *time.Time                     `json:"reported_kbs_at,omitempty"`
 	Raw                  map[SourceKind]json.RawMessage `json:"raw,omitempty"` // redacted; only in GET /posture/devices/{id}
+	// AgentJoin: how the Ordinode Agent of an agent-only device joined
+	// this device's Jamf / Intune / CrowdStrike record by serial number
+	// (posture.Merge): AgentJoinTrusted (serial-matching token: the agent
+	// fills gaps) or AgentJoinClaim (unbound token, hostname match only:
+	// counted once, but the agent's data is not used and agent actions
+	// such as popups skip the device). "" = not joined that way.
+	AgentJoin string `json:"agent_join,omitempty"`
 	// Conflicts lists fields where the Ordinode Agent reports something
 	// else than the device's other sources. On an MDM-managed device the
 	// agent never overrides MDM's OS and app data; its value is shown here.
@@ -635,9 +642,10 @@ type MacOSUpdate struct {
 //
 // Field "serial_claim" (with Reason) marks an Ordinode Agent of an
 // agent-only device that reports the serial number of a Jamf / Intune /
-// CrowdStrike record but was NOT merged into it (posture.Merge): it is
-// listed on both devices, Values holds each side's serial number and Used
-// is the external source.
+// CrowdStrike record but was NOT merged into it (posture.Merge; listed on
+// both devices), or was merged only by an unconfirmed claim (Reason
+// "unconfirmed", AgentJoinClaim). Values holds each side's serial number
+// and Used is the external source.
 type SourceConflict struct {
 	Field  string                `json:"field"` // "os_version" | "encrypted" | "apps" | "hostname" | "serial_number" | "serial_claim"
 	Used   SourceKind            `json:"used"`
@@ -646,9 +654,25 @@ type SourceConflict struct {
 	// than the version used (reimage, restore or stale source).
 	Note string `json:"note,omitempty"`
 	// Reason (serial_claim only): "ambiguous" (two or more agents report
-	// the serial) or "uncorroborated" (no hostname / model agreement,
-	// or another platform).
+	// the serial), "uncorroborated" (no hostname agreement, or only the
+	// model without a serial-matching token, or another platform) or
+	// "unconfirmed" (joined by hostname without a serial-matching token:
+	// the agent's data is not used).
 	Reason string `json:"reason,omitempty"`
+}
+
+// FleetDevice.AgentJoin values.
+const (
+	AgentJoinTrusted = "trusted"
+	AgentJoinClaim   = "claim"
+)
+
+// AgentActionable reports whether agent actions (popups, notifications)
+// may target this device through its Ordinode Agent: it has one, and the
+// agent did not join by an unconfirmed claim (AgentJoinClaim).
+func (d *FleetDevice) AgentActionable() bool {
+	_, ok := d.Sources[SourceAgent]
+	return ok && d.AgentJoin != AgentJoinClaim
 }
 
 // FleetDeviceSummary is the list form of FleetDevice (PatchOps

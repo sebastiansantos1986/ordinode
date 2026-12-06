@@ -542,15 +542,21 @@ func Merge(records []core.SourceRecord, deviceIDs map[string]string) []core.Flee
 			continue
 		}
 		idx := append([]int(nil), groups[key]...)
+		claimed := map[int]bool{} // agent records joined by an unconfirmed claim
 		for _, from := range j.joined[key] {
 			idx = append(idx, groups[from]...)
+			if j.mode[key] == core.AgentJoinClaim {
+				for _, i := range groups[from] {
+					claimed[i] = true
+				}
+			}
 		}
 		var group []*core.SourceRecord
 		deviceID, mdmDeviceID := "", ""
 		for _, i := range idx {
 			group = append(group, &records[i])
-			if devOf[i] == "" {
-				continue
+			if devOf[i] == "" || claimed[i] {
+				continue // a claim does not give the record its Device.ID
 			}
 			if deviceID == "" {
 				deviceID = devOf[i]
@@ -562,7 +568,7 @@ func Merge(records []core.SourceRecord, deviceIDs map[string]string) []core.Flee
 		if mdmDeviceID != "" {
 			deviceID = mdmDeviceID
 		}
-		d := mergeGroup(key, group, len(j.joined[key]) > 0)
+		d := mergeGroup(key, group, j.mode[key])
 		if d.Platform != "macos" && d.Platform != "windows" {
 			continue
 		}
@@ -595,20 +601,36 @@ func Merge(records []core.SourceRecord, deviceIDs map[string]string) []core.Flee
 //     push out, the real one);
 //  3. same platform (macos / windows);
 //  4. corroboration from the external record(s): the hostname (short,
-//     case-insensitive) or the hardware model (model / model identifier,
-//     a manufacturer prefix ignored) agrees with at least one of them; or,
-//     for an agent enrolled with a serial-matching token (TrustSerial, the
-//     admin opted in), neither disagrees (the external records report no
-//     hostname and no model to compare).
+//     case-insensitive, punctuation and spaces ignored, so "Jane's
+//     MacBook Pro" = "Janes-MacBook-Pro") agrees with at least one of
+//     them. For an agent enrolled with a serial-matching token
+//     (TrustSerial, the admin opted in) also the hardware model (model /
+//     model identifier, a manufacturer prefix ignored), or neither
+//     disagrees (the external records report no hostname and no model).
+//     Without TrustSerial the model corroborates nothing: model
+//     identifiers ("MacBookPro18,3") are shared by half the fleet (Echo
+//     review).
 //
 // Otherwise both devices stay as they are and each gets a "serial_claim"
-// conflict ("ambiguous" / "uncorroborated"). A joined group keeps the
-// external key and takes the agent-only Device.ID as its ID; mergeGroup
-// then uses the agent only as a fallback for every field (agentFallback).
+// conflict ("ambiguous" / "uncorroborated").
+//
+// The join has two strengths (FleetDevice.AgentJoin):
+//   - trusted (TrustSerial): the group keeps the external key and takes
+//     the agent-only Device.ID as its ID; mergeGroup uses the agent as a
+//     fallback for every field (it fills gaps).
+//   - claim (no TrustSerial, hostname match): the device is counted once,
+//     but its ID stays the external one ("ext:sn:<serial>", no DeviceID:
+//     the agent-only device's identity and page are not attached to the
+//     real record) and mergeGroup uses NONE of the agent's data except
+//     its presence and last reboot; a "serial_claim" conflict with reason
+//     "unconfirmed" says so, and agent actions (popups) skip the device
+//     (FleetDevice.AgentActionable). A serial-matching token gives the
+//     full join; there is no per-device approval.
 
 type agentJoins struct {
 	joined    map[string][]string // target key -> joined "dev:" keys
 	moved     map[string]string   // joined "dev:" key -> target key
+	mode      map[string]string   // target key -> core.AgentJoinTrusted | core.AgentJoinClaim
 	conflicts map[string][]core.SourceConflict
 }
 
@@ -623,7 +645,8 @@ type agentClaim struct {
 }
 
 func joinAgentOnlyDevices(records []core.SourceRecord, groups map[string][]int) agentJoins {
-	j := agentJoins{joined: map[string][]string{}, moved: map[string]string{}, conflicts: map[string][]core.SourceConflict{}}
+	j := agentJoins{joined: map[string][]string{}, moved: map[string]string{}, mode: map[string]string{},
+		conflicts: map[string][]core.SourceConflict{}}
 	var claims []agentClaim
 	bySerial := map[string]int{}
 	for key, idx := range groups {
@@ -680,13 +703,19 @@ func joinAgentOnlyDevices(records []core.SourceRecord, groups map[string][]int) 
 		case !samePlatform(c.platform, ext) || !corroborated(c, ext):
 			reason = "uncorroborated"
 		}
+		cf := core.SourceConflict{Field: "serial_claim", Used: ext[0].Source, Reason: reason,
+			Values: map[core.SourceKind]string{ext[0].Source: ext[0].SerialNumber, core.SourceAgent: c.raw}}
 		if reason == "" {
 			j.joined[target] = append(j.joined[target], c.key)
 			j.moved[c.key] = target
+			j.mode[target] = core.AgentJoinTrusted
+			if !c.trusted {
+				j.mode[target] = core.AgentJoinClaim
+				cf.Reason = "unconfirmed"
+				j.conflicts[target] = append(j.conflicts[target], cf)
+			}
 			continue
 		}
-		cf := core.SourceConflict{Field: "serial_claim", Used: ext[0].Source, Reason: reason,
-			Values: map[core.SourceKind]string{ext[0].Source: ext[0].SerialNumber, core.SourceAgent: c.raw}}
 		j.conflicts[c.key] = append(j.conflicts[c.key], cf)
 		if len(j.conflicts[target]) == 0 || reason == "uncorroborated" {
 			j.conflicts[target] = append(j.conflicts[target], cf) // "ambiguous" once per target
@@ -710,14 +739,17 @@ func samePlatform(platform string, ext []*core.SourceRecord) bool {
 func corroborated(c agentClaim, ext []*core.SourceRecord) bool {
 	hostKnown, modelKnown := false, false
 	for _, a := range c.recs {
-		ah := shortHostname(a.Hostname)
+		ah := hostToken(a.Hostname)
 		am := []string{normModel(a.Model), normModel(a.ModelIdentifier)}
 		for _, e := range ext {
-			if eh := shortHostname(e.Hostname); eh != "" && ah != "" {
+			if eh := hostToken(e.Hostname); eh != "" && ah != "" {
 				hostKnown = true
 				if eh == ah {
 					return true
 				}
+			}
+			if !c.trusted {
+				continue // the model alone corroborates nothing without TrustSerial
 			}
 			for _, em := range []string{normModel(e.Model), normModel(e.ModelIdentifier)} {
 				for _, x := range am {
@@ -735,9 +767,13 @@ func corroborated(c agentClaim, ext []*core.SourceRecord) bool {
 	return c.trusted && !hostKnown && !modelKnown
 }
 
-// shortHostname: lower-case host name without domain / ".local".
-func shortHostname(h string) string {
-	return strings.TrimSpace(reHostSuffix.ReplaceAllString(strings.ToLower(h), ""))
+var reNotAlnum = regexp.MustCompile(`[^a-z0-9]+`)
+
+// hostToken: lower-case host name without domain / ".local", and without
+// anything but letters and digits (macOS derives the local host name
+// "Janes-MacBook-Pro" from the computer name "Jane's MacBook Pro").
+func hostToken(h string) string {
+	return reNotAlnum.ReplaceAllString(reHostSuffix.ReplaceAllString(strings.ToLower(strings.TrimSpace(h)), ""), "")
 }
 
 func normModel(s string) string {
@@ -756,11 +792,25 @@ func sameModel(a, b string) bool {
 	return len(b) >= 4 && strings.HasSuffix(a, " "+b)
 }
 
-// mergeGroup merges one group. agentFallback (an agent-only device joined
-// to external records by serial, see joinAgentOnlyDevices): every other
-// source wins every field, including OS version, app inventory, KBs and
-// the last check-in; the agent only fills gaps.
-func mergeGroup(key string, group []*core.SourceRecord, agentFallback bool) core.FleetDevice {
+// mergeGroup merges one group. join (an agent-only device joined to
+// external records by serial, see joinAgentOnlyDevices):
+// core.AgentJoinTrusted: every other source wins every field, including
+// OS version, app inventory, KBs and the last check-in; the agent only
+// fills gaps. core.AgentJoinClaim: the agent's records give the device
+// their presence (Sources, Raw), the last reboot and the conflicts list
+// only: no field, OS version, apps, KBs, encryption, security, compliance
+// or pending updates (not even to fill a gap).
+func mergeGroup(key string, all []*core.SourceRecord, join string) core.FleetDevice {
+	agentFallback := join != ""
+	group := all // the records the device's data comes from
+	if join == core.AgentJoinClaim {
+		group = nil
+		for _, r := range all {
+			if r.Source != core.SourceAgent {
+				group = append(group, r)
+			}
+		}
+	}
 	platform := group[0].Platform
 	for _, r := range group {
 		if r.Platform == "macos" || r.Platform == "windows" {
@@ -874,6 +924,14 @@ func mergeGroup(key string, group []*core.SourceRecord, agentFallback bool) core
 	if r := bySource(core.SourceIntune); r != nil {
 		d.Compliance = r.Compliance
 	}
+	if join == core.AgentJoinClaim {
+		for _, r := range all {
+			if r.Source == core.SourceAgent {
+				d.LastRebootAt = copyTime(r.LastRebootAt) // neutral fact
+				break
+			}
+		}
+	}
 	if r := bySource(core.SourceAgent); r != nil {
 		d.LastRebootAt = copyTime(r.LastRebootAt)
 		d.PendingUpdates = append([]core.AgentPendingUpdate(nil), r.PendingUpdates...)
@@ -898,7 +956,8 @@ func mergeGroup(key string, group []*core.SourceRecord, agentFallback bool) core
 			d.MDMStatus = raw.Status
 		}
 	}
-	for _, r := range group {
+	d.AgentJoin = join
+	for _, r := range all {
 		p := core.SourcePresence{ID: r.SourceID, LastCheckIn: copyTime(r.LastCheckIn), Compliance: r.Compliance, OSVersion: r.OS.Version}
 		if r.Managed != nil {
 			p.Managed = boolp(*r.Managed)
@@ -918,7 +977,12 @@ func mergeGroup(key string, group []*core.SourceRecord, agentFallback bool) core
 			p.Sensor = &s
 		}
 		d.Sources[r.Source] = p
-		d.ExtensionAttributes = append(d.ExtensionAttributes, r.ExtensionAttributes...)
+		if join == core.AgentJoinClaim && r.Source == core.SourceAgent {
+			p.Encrypted, p.EncryptionState = nil, "" // not the device's
+			d.Sources[r.Source] = p
+		} else {
+			d.ExtensionAttributes = append(d.ExtensionAttributes, r.ExtensionAttributes...)
+		}
 		if len(r.Raw) > 0 {
 			if d.Raw == nil {
 				d.Raw = map[core.SourceKind]json.RawMessage{}
@@ -966,7 +1030,14 @@ func mergeGroup(key string, group []*core.SourceRecord, agentFallback bool) core
 			break
 		}
 	}
-	if agent := bySource(core.SourceAgent); agent != nil && len(group) > 1 {
+	var agent *core.SourceRecord
+	for _, r := range all {
+		if r.Source == core.SourceAgent {
+			agent = r
+			break
+		}
+	}
+	if agent != nil && len(all) > 1 {
 		d.Conflicts = agentConflicts(&d, agent, osSource, ordered)
 	}
 	if c := osRollbackConflict(group, osSource); c != nil && !hasConflictFrom(d.Conflicts, "os_version", c) {

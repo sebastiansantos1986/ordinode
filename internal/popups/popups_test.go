@@ -226,3 +226,36 @@ func TestSendNow(t *testing.T) {
 		t.Fatalf("res = %+v got = %+v", res, n.got)
 	}
 }
+
+// An agent that joined the computer's Intune / Jamf / CrowdStrike record by
+// an unconfirmed serial claim (posture AgentJoinClaim) may be a spoofer:
+// no popup goes to it (with the real computer's {user} / {computer}), it
+// counts as "no agent", and the group member shows no agent.
+func TestPopupsSkipClaimJoinedAgent(t *testing.T) {
+	ctx := context.Background()
+	s, n, _ := setup(t)
+	fp := s.cfg.Posture.(*fakePosture)
+	fp.snap.Devices[1].AgentJoin = core.AgentJoinClaim
+	res, err := s.SendNow(ctx, core.PopupRule{Check: core.CheckNone, Title: "Hi {user}", Body: "On {computer}."})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Queued != 1 || res.NoAgent != 2 || len(n.got) != 1 || n.got[0].DeviceID != "dev-ag1" {
+		t.Fatalf("res = %+v got = %+v", res, n.got)
+	}
+	p, err := s.Preview(ctx, core.PopupRule{Check: core.CheckNone, Title: "x", Body: "y"})
+	if err != nil || p.WithAgent != 1 || p.NoAgent != 2 {
+		t.Fatalf("preview = %+v %v", p, err)
+	}
+	if _, err := s.agentDevice(ctx, &fp.snap.Devices[1]); !errors.Is(err, core.ErrNotFound) {
+		t.Fatalf("agentDevice of a claim join: %v", err)
+	}
+	if m := member(&fp.snap.Devices[1]); m.HasAgent {
+		t.Fatalf("member = %+v", m)
+	}
+	// A trusted join (serial-matching token) is reachable.
+	fp.snap.Devices[1].AgentJoin = core.AgentJoinTrusted
+	if id, err := s.agentDevice(ctx, &fp.snap.Devices[1]); err != nil || id != "dev-ag2" {
+		t.Fatalf("trusted join: %q %v", id, err)
+	}
+}

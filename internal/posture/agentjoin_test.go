@@ -71,12 +71,15 @@ func conflictFields(d core.FleetDevice) map[string]core.SourceConflict {
 	return m
 }
 
-// Agent + Jamf, same serial and hostname: one device, Jamf wins every
-// field, the agent fills gaps; every count sees one Mac.
+// Agent (serial-matching token) + Jamf, same serial and hostname: one
+// device, Jamf wins every field, the agent fills gaps; every count sees
+// one Mac.
 func TestAgentOnlyJoinsJamfBySerialAndHostname(t *testing.T) {
 	recs := []core.SourceRecord{
 		joinJamf(joinSerial, "Janes-MacBook-Pro", nil),
-		joinAgent("agt-1", "c02-join0001", "janes-macbook-pro.local", "Mac14,2", nil), // other model: hostname alone corroborates
+		// other model: the hostname alone corroborates ("Jane's MacBook
+		// Pro" is the computer name macOS derives Janes-MacBook-Pro from)
+		joinAgent("agt-1", "c02-join0001", "Jane's MacBook Pro", "Mac14,2", func(r *core.SourceRecord) { r.TrustSerial = true }),
 	}
 	ids := map[string]string{"agent:agt-1": joinDev}
 	out := Merge(recs, ids)
@@ -84,7 +87,8 @@ func TestAgentOnlyJoinsJamfBySerialAndHostname(t *testing.T) {
 		t.Fatalf("devices = %d: %+v", len(out), out)
 	}
 	d := out[0]
-	if d.ID != joinDev || d.DeviceID != joinDev || d.Key != "sn:"+joinSerial || len(d.Sources) != 2 {
+	if d.ID != joinDev || d.DeviceID != joinDev || d.Key != "sn:"+joinSerial || len(d.Sources) != 2 || d.AgentJoin != core.AgentJoinTrusted ||
+		!d.AgentActionable() {
 		t.Fatalf("ids/sources: %q %q %q %v", d.ID, d.DeviceID, d.Key, d.Sources)
 	}
 	// Jamf wins: OS, apps, hostname, model, encryption, last check-in.
@@ -123,16 +127,22 @@ func TestAgentOnlyJoinsJamfBySerialAndHostname(t *testing.T) {
 	}
 }
 
-// Renamed Mac: hostname differs, the hardware model agrees -> joined, the
-// hostname disagreement is a conflict. A Windows agent's
+// Renamed Mac: hostname differs, the hardware model agrees -> joined only
+// with a serial-matching token (model identifiers are shared fleet-wide),
+// the hostname disagreement is a conflict. A Windows agent's
 // "<manufacturer> <model>" matches Intune's / CrowdStrike's model.
 func TestAgentOnlyJoinsByModel(t *testing.T) {
 	recs := []core.SourceRecord{
 		joinJamf(joinSerial, "IT-MAC-0042", nil),
 		joinAgent("agt-1", joinSerial, "Jane's MacBook Pro", "MacBookPro18,3", nil),
 	}
+	if out := Merge(recs, map[string]string{"agent:agt-1": joinDev}); len(out) != 2 || serialClaim(out[0]) == nil ||
+		serialClaim(out[0]).Reason != "uncorroborated" {
+		t.Fatalf("model-only join without TrustSerial: %+v", out)
+	}
+	recs[1].TrustSerial = true
 	out := Merge(recs, map[string]string{"agent:agt-1": joinDev})
-	if len(out) != 1 || out[0].Hostname != "IT-MAC-0042" {
+	if len(out) != 1 || out[0].Hostname != "IT-MAC-0042" || out[0].AgentJoin != core.AgentJoinTrusted {
 		t.Fatalf("devices = %+v", out)
 	}
 	if c, ok := conflictFields(out[0])["hostname"]; !ok || c.Values[core.SourceAgent] != "Jane's MacBook Pro" {
@@ -146,6 +156,7 @@ func TestAgentOnlyJoinsByModel(t *testing.T) {
 	ag := joinAgent("agt-w", "5CG1234XYZ", "fin-laptop", "Dell Inc. Latitude 7440", func(r *core.SourceRecord) {
 		r.Platform, r.OS = "windows", core.SourceOS{Name: "Windows", Version: "10.0.26100.9999"}
 		r.KBsCollected, r.ReportedKBs = true, []string{"KB5000001"}
+		r.TrustSerial = true
 	})
 	out = Merge([]core.SourceRecord{cs, in, ag}, map[string]string{"agent:agt-w": "dev-win"})
 	if len(out) != 1 {
@@ -218,15 +229,83 @@ func TestSpoofedAgentClaimingJamfSerial(t *testing.T) {
 		t.Fatalf("no claim flagged on the Jamf Mac: %+v", real.Conflicts)
 	}
 
-	spoof.Hostname = "IT-MAC-0042" // hostname copied too: joined, but fallback only
+	spoof.Hostname = "IT-MAC-0042" // hostname copied too: joined by claim only
 	out = Merge([]core.SourceRecord{jamf, spoof}, map[string]string{"agent:agt-evil": "dev-evil"})
 	if len(out) != 1 {
 		t.Fatalf("devices = %+v", out)
 	}
 	d := out[0]
 	if d.OS.Version != "26.1" || d.AppsSource != core.SourceJamf || d.Encrypted == nil || *d.Encrypted ||
-		!d.LastCheckIn.Equal(*jamf.LastCheckIn) || d.Model != jamf.Model {
+		!d.LastCheckIn.Equal(*jamf.LastCheckIn) || d.Model != jamf.Model || d.AgentJoin != core.AgentJoinClaim ||
+		d.ID != "ext:sn:"+joinSerial || d.DeviceID != "" || d.Security.Firewall != nil || d.AgentActionable() {
 		t.Fatalf("spoofed agent overrode Jamf: %+v", d)
+	}
+}
+
+// Echo's probe: an Intune Mac without app inventory or encryption data
+// and an unbound-token agent reporting its serial, another hostname and
+// the fleet's common model identifier. Not joined (the model corroborates
+// nothing without a serial-matching token); flagged uncorroborated; the
+// Intune Mac keeps its gaps.
+func TestEchoProbeCommonModelNotJoined(t *testing.T) {
+	seen := now.Add(-2 * time.Hour)
+	intune := core.SourceRecord{Source: core.SourceIntune, SourceID: "i-mac", Platform: "macos", SerialNumber: joinSerial,
+		Hostname: "FIN-MAC-07", Model: "MacBook Pro", ModelIdentifier: "MacBookPro18,3", OS: core.SourceOS{Version: "26.1"},
+		LastCheckIn: &seen, Compliance: "compliant"}
+	ag := joinAgent("agt-evil", joinSerial, "attacker-box", "MacBookPro18,3", nil)
+	out := Merge([]core.SourceRecord{intune, ag}, map[string]string{"agent:agt-evil": "dev-evil"})
+	m := byDeviceID(out)
+	real := m["ext:sn:"+joinSerial]
+	if len(out) != 2 || len(real.Sources) != 1 || real.AppsSource != "" || real.Encrypted != nil || real.Security.Firewall != nil ||
+		real.AgentJoin != "" {
+		t.Fatalf("devices = %+v", out)
+	}
+	for _, d := range out {
+		if c := serialClaim(d); c == nil || c.Reason != "uncorroborated" {
+			t.Fatalf("%s conflicts = %+v", d.ID, d.Conflicts)
+		}
+	}
+}
+
+// Unbound-token agent whose hostname matches: joined by claim. Counted
+// once, but none of its security data fills the Intune Mac's gaps (apps
+// and their CVEs, KBs, encryption, firewall, Gatekeeper, compliance,
+// pending updates, OS), the device keeps the Intune identity, agent
+// actions skip it; the last reboot (neutral) is used.
+func TestAgentOnlyClaimJoinFillsNoSecurityGaps(t *testing.T) {
+	seen := now.Add(-2 * time.Hour)
+	intune := core.SourceRecord{Source: core.SourceIntune, SourceID: "i-mac", Platform: "macos", SerialNumber: joinSerial,
+		Hostname: "Janes-MacBook-Pro", LastCheckIn: &seen, Compliance: "compliant"} // no OS, apps, encryption
+	ag := joinAgent("agt-1", joinSerial, "Jane's MacBook Pro", "MacBookPro18,3", func(r *core.SourceRecord) {
+		r.KBsCollected, r.ReportedKBs = true, []string{"KB1"}
+		r.PendingUpdates = []core.AgentPendingUpdate{{Name: "macOS 26.9", Security: true}}
+		r.AgentCompliance = &core.AgentCompliance{Baseline: "cis_lvl1", Checked: 10}
+		r.ExtensionAttributes = []core.ExtensionAttribute{{Name: core.ComplianceEAName, Value: "pass"}}
+		r.Security.SIP = bp(true)
+	})
+	ids := map[string]string{"agent:agt-1": joinDev}
+	out := Merge([]core.SourceRecord{intune, ag}, ids)
+	if len(out) != 1 {
+		t.Fatalf("devices = %+v", out)
+	}
+	d := out[0]
+	if d.AgentJoin != core.AgentJoinClaim || d.AgentActionable() || d.ID != "ext:sn:"+joinSerial || d.DeviceID != "" || len(d.Sources) != 2 {
+		t.Fatalf("identity: %+v", d)
+	}
+	if d.AppsSource != "" || len(d.Apps) != 0 || d.Encrypted != nil || d.Security != (core.SourceSecurity{}) || len(d.ReportedKBs) != 0 ||
+		d.AgentCompliance != nil || len(d.PendingUpdates) != 0 || len(d.ExtensionAttributes) != 0 || d.OS.Version != "" ||
+		d.Model != "" || d.Sources[core.SourceAgent].Encrypted != nil {
+		t.Fatalf("agent filled a gap: %+v", d)
+	}
+	if d.LastRebootAt == nil || !d.LastCheckIn.Equal(seen) {
+		t.Fatalf("neutral facts: %+v", d)
+	}
+	if c := serialClaim(d); c == nil || c.Reason != "unconfirmed" || c.Used != core.SourceIntune {
+		t.Fatalf("conflicts = %+v", d.Conflicts)
+	}
+	snap := compute(t, []core.SourceRecord{intune, ag}, Input{DeviceIDs: ids})
+	if snap.Summary.Devices != 1 || snap.Coverage.WithAgent != 1 {
+		t.Fatalf("summary %+v coverage %+v", snap.Summary, snap.Coverage)
 	}
 }
 
