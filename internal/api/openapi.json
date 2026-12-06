@@ -5858,6 +5858,222 @@
         ]
       }
     },
+    "/posture/os-updates": {
+      "get": {
+        "operationId": "getOSUpdates",
+        "summary": "macOS updates: per Mac the release that fixes it, CVEs it closes, Apple support and hardware",
+        "tags": [
+          "posture"
+        ],
+        "description": "Read-only: nothing is installed. Backed by core.Services.Posture (501 not_implemented when that service is not configured). Viewers and read-only API tokens may call it.",
+        "responses": {
+          "200": {
+            "description": "macOS updates: per Mac the release that fixes it, CVEs it closes, Apple support and hardware",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "501": {
+            "$ref": "#/components/responses/NotImplemented"
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          }
+        },
+        "parameters": [
+          {
+            "name": "platform",
+            "in": "query",
+            "required": false,
+            "description": "macos (the only platform)",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "status",
+            "in": "query",
+            "required": false,
+            "description": "up_to_date, security_update, major_upgrade, unsupported, unknown or needs_update (the last three together)",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "source",
+            "in": "query",
+            "required": false,
+            "description": "mdm, agent, jamf, intune or crowdstrike: Macs that source reports",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "exploited",
+            "in": "query",
+            "required": false,
+            "description": "true: only Macs whose update closes an actively exploited CVE",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "min_cves",
+            "in": "query",
+            "required": false,
+            "description": "Only Macs whose update closes at least this many CVEs",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "q",
+            "in": "query",
+            "required": false,
+            "description": "Name, user or serial contains",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "description": "Row offset",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "description": "Rows (max 1000)",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
+    "/posture/os-updates.csv": {
+      "get": {
+        "operationId": "exportOSUpdatesCSV",
+        "summary": "macOS updates as CSV, or the serial numbers of the Jamf-managed Macs (format=jamf_serials)",
+        "tags": [
+          "posture"
+        ],
+        "description": "Read-only: nothing is installed. Backed by core.Services.Posture (501 not_implemented when that service is not configured). Viewers and read-only API tokens may call it.",
+        "responses": {
+          "200": {
+            "description": "macOS updates as CSV, or the serial numbers of the Jamf-managed Macs (format=jamf_serials)",
+            "content": {
+              "text/csv": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "501": {
+            "$ref": "#/components/responses/NotImplemented"
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          }
+        },
+        "parameters": [
+          {
+            "name": "platform",
+            "in": "query",
+            "required": false,
+            "description": "macos (the only platform)",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "status",
+            "in": "query",
+            "required": false,
+            "description": "up_to_date, security_update, major_upgrade, unsupported, unknown or needs_update (the last three together)",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "source",
+            "in": "query",
+            "required": false,
+            "description": "mdm, agent, jamf, intune or crowdstrike: Macs that source reports",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "exploited",
+            "in": "query",
+            "required": false,
+            "description": "true: only Macs whose update closes an actively exploited CVE",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "min_cves",
+            "in": "query",
+            "required": false,
+            "description": "Only Macs whose update closes at least this many CVEs",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "q",
+            "in": "query",
+            "required": false,
+            "description": "Name, user or serial contains",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "tz",
+            "in": "query",
+            "required": false,
+            "description": "IANA time zone",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "format",
+            "in": "query",
+            "required": false,
+            "description": "jamf_serials: one column of serial numbers (Jamf-managed Macs only)",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
     "/update-plans/deploy/titles": {
       "get": {
         "operationId": "searchJamfAppTitles",

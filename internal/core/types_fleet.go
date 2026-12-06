@@ -151,22 +151,25 @@ const (
 //
 // Collected flags distinguish "not collected" from "collected, empty".
 type SourceRecord struct {
-	Source        SourceKind `json:"source"`
-	SourceID      string     `json:"source_id"`
-	Hostname      string     `json:"hostname"`
-	SerialNumber  string     `json:"serial_number"`
-	Platform      string     `json:"platform"` // "macos" | "windows" | "ios" | "android" | "linux" | "other"
-	Model         string     `json:"model,omitempty"`
-	Manufacturer  string     `json:"manufacturer,omitempty"`
-	Architecture  string     `json:"architecture,omitempty"`
-	OS            SourceOS   `json:"os"`
-	OSApproximate bool       `json:"os_approximate,omitempty"` // partial version (CrowdStrike); precise sources win
-	User          SourceUser `json:"user"`
-	LastCheckIn   *time.Time `json:"last_check_in,omitempty"`
-	EnrolledAt    *time.Time `json:"enrolled_at,omitempty"`
-	Managed       *bool      `json:"managed,omitempty"`
-	Compliance    string     `json:"compliance,omitempty"` // Intune complianceState lower-cased; "" / "unknown" elsewhere
-	Encrypted     *bool      `json:"encrypted,omitempty"`
+	Source       SourceKind `json:"source"`
+	SourceID     string     `json:"source_id"`
+	Hostname     string     `json:"hostname"`
+	SerialNumber string     `json:"serial_number"`
+	Platform     string     `json:"platform"` // "macos" | "windows" | "ios" | "android" | "linux" | "other"
+	Model        string     `json:"model,omitempty"`
+	// ModelIdentifier is Apple's hardware model identifier ("Mac14,2",
+	// "MacBookPro18,3") when the source reports one (Jamf, Ordinode MDM).
+	ModelIdentifier string     `json:"model_identifier,omitempty"`
+	Manufacturer    string     `json:"manufacturer,omitempty"`
+	Architecture    string     `json:"architecture,omitempty"`
+	OS              SourceOS   `json:"os"`
+	OSApproximate   bool       `json:"os_approximate,omitempty"` // partial version (CrowdStrike); precise sources win
+	User            SourceUser `json:"user"`
+	LastCheckIn     *time.Time `json:"last_check_in,omitempty"`
+	EnrolledAt      *time.Time `json:"enrolled_at,omitempty"`
+	Managed         *bool      `json:"managed,omitempty"`
+	Compliance      string     `json:"compliance,omitempty"` // Intune complianceState lower-cased; "" / "unknown" elsewhere
+	Encrypted       *bool      `json:"encrypted,omitempty"`
 	// EncryptionState is the source's own disk encryption state when it has
 	// more than yes/no: encrypted | not_encrypted | encrypting | decrypting
 	// (Jamf FileVault). Empty when the source only reports Encrypted.
@@ -408,6 +411,10 @@ type OSBaselines struct {
 	MacLatestByMajor map[int]string `json:"mac_latest_by_major,omitempty"`
 	// WinLatestUBRByBuild: Windows feature build -> newest fixed UBR (MSRC).
 	WinLatestUBRByBuild map[int]int `json:"win_latest_ubr_by_build,omitempty"`
+	// MacModelMajors: lower-cased Mac model identifier ("mac14,2") and
+	// marketing name ("macbook air (m2, 2022)") -> the macOS majors that
+	// support it (SOFA SupportedModels), newest first. nil = no model data.
+	MacModelMajors map[string][]int `json:"mac_model_majors,omitempty"`
 }
 
 // KEVEntry is one CISA KEV catalog entry.
@@ -504,23 +511,27 @@ type VulnSummary struct {
 // or "". Key is the correlation key: "sn:" + NormalizeSerial, else
 // "host:" + short lower-case hostname, else "src:<kind>:<source_id>".
 type FleetDevice struct {
-	ID           string         `json:"id"`
-	DeviceID     string         `json:"device_id,omitempty"`
-	Key          string         `json:"key"`
-	Hostname     string         `json:"hostname"`
-	SerialNumber string         `json:"serial_number"`
-	Platform     string         `json:"platform"`
-	Model        string         `json:"model"`
-	Manufacturer string         `json:"manufacturer"`
-	Architecture string         `json:"architecture"`
-	OS           SourceOS       `json:"os"`
-	User         SourceUser     `json:"user"`
-	UserGroups   []string       `json:"user_groups,omitempty"`
-	LastCheckIn  *time.Time     `json:"last_check_in,omitempty"`
-	Ownership    string         `json:"ownership,omitempty"`
-	Encrypted    *bool          `json:"encrypted,omitempty"`
-	Compliance   string         `json:"compliance,omitempty"`
-	Security     SourceSecurity `json:"security"`
+	ID           string `json:"id"`
+	DeviceID     string `json:"device_id,omitempty"`
+	Key          string `json:"key"`
+	Hostname     string `json:"hostname"`
+	SerialNumber string `json:"serial_number"`
+	Platform     string `json:"platform"`
+	Model        string `json:"model"`
+	// ModelIdentifier: Apple model identifier (Jamf, Ordinode MDM), "" if unknown.
+	ModelIdentifier string   `json:"model_identifier,omitempty"`
+	Manufacturer    string   `json:"manufacturer"`
+	Architecture    string   `json:"architecture"`
+	OS              SourceOS `json:"os"`
+	// OSSource is the source whose OS version the device shows.
+	OSSource    SourceKind     `json:"os_source,omitempty"`
+	User        SourceUser     `json:"user"`
+	UserGroups  []string       `json:"user_groups,omitempty"`
+	LastCheckIn *time.Time     `json:"last_check_in,omitempty"`
+	Ownership   string         `json:"ownership,omitempty"`
+	Encrypted   *bool          `json:"encrypted,omitempty"`
+	Compliance  string         `json:"compliance,omitempty"`
+	Security    SourceSecurity `json:"security"`
 	// Reported by the Ordinode Agent.
 	LastRebootAt         *time.Time           `json:"last_reboot_at,omitempty"`
 	PendingUpdates       []AgentPendingUpdate `json:"pending_updates,omitempty"`
@@ -548,7 +559,9 @@ type FleetDevice struct {
 	Conflicts []SourceConflict `json:"conflicts,omitempty"`
 
 	// Evaluation.
-	OSStatus       string         `json:"os_status"` // current | update_available | older_release | below_minimum | unsupported | unknown
+	OSStatus string `json:"os_status"` // current | update_available | older_release | below_minimum | unsupported | unknown
+	// MacOSUpdate: which macOS release fixes this Mac (Macs only).
+	MacOSUpdate    *MacOSUpdate   `json:"macos_update,omitempty"`
 	CheckInAgeDays *float64       `json:"check_in_age_days,omitempty"`
 	Issues         []PostureIssue `json:"issues"`
 	AppsBehind     []AppBehind    `json:"apps_behind,omitempty"`
@@ -557,6 +570,49 @@ type FleetDevice struct {
 	VulnSummary    *VulnSummary   `json:"vuln_summary,omitempty"`
 	RiskScore      int            `json:"risk_score"`
 	RiskLevel      string         `json:"risk_level"` // critical | high | medium | low | healthy
+}
+
+// macOS update states (MacOSUpdate.Status).
+const (
+	MacUpToDate       = "up_to_date"      // on the latest security release of a supported major
+	MacSecurityUpdate = "security_update" // a newer release of the same (supported) major exists
+	MacMajorUpgrade   = "major_upgrade"   // the major no longer gets security fixes; the hardware can (or may) run a newer one
+	MacUnsupported    = "unsupported"     // the hardware cannot run any macOS that still gets security fixes
+	MacUpdateUnknown  = "unknown"         // no OS version or no release data
+)
+
+// MacOSUpdate says which macOS release fixes a Mac's OS vulnerabilities
+// (posture, issue #27; read-only: nothing is installed). It reuses the
+// posture OS baselines (SOFA latest per major, else the newest version in
+// the fleet) and the device's OS CVEs (Apple feed, CrowdStrike).
+type MacOSUpdate struct {
+	Status        string     `json:"status"`
+	Current       string     `json:"current"`
+	CurrentSource SourceKind `json:"current_source,omitempty"`
+	Major         int        `json:"major,omitempty"`
+	// MajorSupported: the major still gets security fixes from Apple (the
+	// newest three majors); nil when the newest major is not known.
+	MajorSupported *bool `json:"major_supported,omitempty"`
+	// SecurityTarget: latest release of the same major, when newer.
+	SecurityTarget string `json:"security_target,omitempty"`
+	// MajorTarget: latest release of the newest major this Mac can run
+	// (newest major when the hardware is unknown), when it is a newer major.
+	MajorTarget string `json:"major_target,omitempty"`
+	// Target: the release to move to (SecurityTarget, or MajorTarget when
+	// the major is no longer supported). "" when up to date or unknown.
+	Target string `json:"target,omitempty"`
+	// TargetFrom: "apple" (SOFA feed) or "fleet" (newest version seen on
+	// other Macs, when the feed is not loaded).
+	TargetFrom string `json:"target_from,omitempty"`
+	// CVEsClosed / ExploitedClosed: open OS CVEs on this Mac that moving to
+	// Target closes, and how many are actively exploited (CISA KEV or
+	// Apple's "may have been actively exploited").
+	CVEsClosed      int `json:"cves_closed"`
+	ExploitedClosed int `json:"exploited_closed"`
+	// Hardware: supported (can run a macOS that still gets security
+	// fixes), unsupported, or unknown (model not in the SOFA model list).
+	Hardware         string `json:"hardware"`
+	HardwareMaxMajor int    `json:"hardware_max_major,omitempty"`
 }
 
 // SourceConflict is one field whose value differs between sources of a

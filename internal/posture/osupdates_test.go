@@ -1,0 +1,162 @@
+package posture
+
+import (
+	"bytes"
+	"strings"
+	"testing"
+
+	"github.com/sebastiansantos1986/ordinode/internal/core"
+	"github.com/sebastiansantos1986/ordinode/internal/posture/query"
+)
+
+// macOS updates (issue #27): status, targets, CVEs closed and hardware from
+// the feed baselines, the merged OS CVEs and SOFA's supported models.
+func TestMacOSUpdates(t *testing.T) {
+	feeds := feedFake{kev: map[string]bool{"CVE-2026-111497": true}}
+	pub := feeds.Baselines()
+	pub.MacModelMajors = map[string][]int{
+		"mac14,2": {27, 26, 15}, "macbook air (m2, 2022)": {27, 26, 15},
+		"macbookpro11,4": {12}, // Mid 2015: Monterey at most
+		"macbookpro15,1": {15, 14},
+	}
+	in := Input{Feeds: feeds, Published: pub}
+	snap := compute(t, []core.SourceRecord{
+		mac("SEC001", "26.7.1", nil, func(r *core.SourceRecord) {
+			r.ModelIdentifier = "Mac14,2"
+			r.User.Email = "alex@acme.example"
+			r.SourceID = "42"
+		}),
+		mac("CUR002", "27.2.1", nil, func(r *core.SourceRecord) { r.Model = "MacBook Air (M2, 2022)" }),
+		mac("OLD003", "12.7.4", nil, func(r *core.SourceRecord) { r.ModelIdentifier = "MacBookPro11,4" }),
+		mac("MAJ004", "14.7", nil, func(r *core.SourceRecord) {
+			r.Source, r.SourceID = core.SourceAgent, "ag4"
+			r.Model = "MacBook Pro (14-inch, M3)"
+		}),
+		mac("MAJ005", "14.8", nil, func(r *core.SourceRecord) { r.ModelIdentifier = "MacBookPro15,1" }),
+		mac("NOV006", "", nil, nil),
+		win("WIN007", "10.0.26200.9711", nil),
+	}, in)
+	h := byHost(snap)
+	sec := h["SEC001"].MacOSUpdate
+	if sec == nil || sec.Status != core.MacSecurityUpdate || sec.Target != "26.7.3" || sec.SecurityTarget != "26.7.3" || sec.MajorTarget != "27.2.1" ||
+		sec.CVEsClosed != 2 || sec.ExploitedClosed != 1 || sec.Hardware != "supported" || sec.HardwareMaxMajor != 27 ||
+		sec.MajorSupported == nil || !*sec.MajorSupported || sec.CurrentSource != core.SourceJamf || sec.TargetFrom != "apple" {
+		t.Fatalf("security update = %+v", sec)
+	}
+	if cur := h["CUR002"].MacOSUpdate; cur.Status != core.MacUpToDate || cur.Target != "" || cur.CVEsClosed != 0 || cur.Hardware != "supported" {
+		t.Fatalf("current = %+v", cur)
+	}
+	old := h["OLD003"].MacOSUpdate
+	if old.Status != core.MacUnsupported || old.Hardware != "unsupported" || old.HardwareMaxMajor != 12 || *old.MajorSupported {
+		t.Fatalf("unsupported hardware = %+v", old)
+	}
+	maj := h["MAJ004"].MacOSUpdate
+	if maj.Status != core.MacMajorUpgrade || maj.Target != "27.2.1" || maj.Hardware != "unknown" || maj.CurrentSource != core.SourceAgent {
+		t.Fatalf("major upgrade, hardware unknown = %+v", maj)
+	}
+	// Hardware stops at 15: the newest it can run is Sequoia's latest.
+	if m := h["MAJ005"].MacOSUpdate; m.Status != core.MacMajorUpgrade || m.Target != "15.8.3" || m.Hardware != "supported" {
+		t.Fatalf("hardware-limited major upgrade = %+v", m)
+	}
+	if n := h["NOV006"].MacOSUpdate; n.Status != core.MacUpdateUnknown || n.Target != "" || n.MajorSupported != nil {
+		t.Fatalf("no version = %+v", n)
+	}
+	if h["WIN007"].MacOSUpdate != nil {
+		t.Fatal("Windows has no macOS update")
+	}
+
+	// Query fields (dashboards, smart groups, criteria rows).
+	for q, want := range map[string][]string{
+		"e/ Device f/ MacOSUpdate = security_update":                 {"SEC001"},
+		"e/ Device f/ MacOSUpdate in (major_upgrade, unsupported)":   {"MAJ004", "MAJ005", "OLD003"},
+		"e/ Device f/ MacOSCVEsClosed >= 2":                          {"SEC001"},
+		"e/ Device f/ MacOSExploitedClosed > 0":                      {"SEC001"},
+		"e/ Device f/ MacOSUpdate exists":                            {"CUR002", "MAJ004", "MAJ005", "NOV006", "OLD003", "SEC001"},
+		"e/ Device f/ MacOSCVEsClosed exists":                        {"CUR002", "MAJ004", "MAJ005", "OLD003", "SEC001"},
+		"e/ Device f/ Platform = macos f/ MacOSUpdate != up_to_date": {"MAJ004", "MAJ005", "NOV006", "OLD003", "SEC001"},
+	} {
+		if got := run(t, q, snap.Devices); strings.Join(got, ",") != strings.Join(want, ",") {
+			t.Errorf("%s = %v, want %v", q, got, want)
+		}
+	}
+	for simple, want := range map[string]string{"macos.update:security_update": "MacOSUpdate", "macos.cves:>=10": "MacOSCVEsClosed >= 10"} {
+		if got, err := query.Translate(simple); err != nil || !strings.Contains(got, want) {
+			t.Errorf("%s -> %q %v", simple, got, err)
+		}
+	}
+
+	// Without the feed: targets from the newest version in the fleet.
+	snap2 := compute(t, []core.SourceRecord{mac("A", "26.6", nil, nil), mac("B", "26.7.1", nil, nil)}, Input{})
+	if u := byHost(snap2)["A"].MacOSUpdate; u.Status != core.MacSecurityUpdate || u.Target != "26.7.1" || u.TargetFrom != "fleet" || u.Hardware != "unknown" {
+		t.Fatalf("fleet baseline = %+v", u)
+	}
+
+	// The page: counts, filters, order, Jamf links, CSVs.
+	opts := OSUpdatesOptions{JamfURL: "https://acme.jamfcloud.com/", Published: pub}
+	res, err := OSUpdates(snap.Devices, OSUpdatesQuery{}, opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := res.All
+	if a.Total != 6 || a.UpToDate != 1 || a.SecurityUpdate != 1 || a.MajorUpgrade != 2 || a.Unsupported != 1 || a.Unknown != 1 || a.Exploited != 1 || a.MajorNotSupported != 3 || a.HardwareUnknown != 2 {
+		t.Fatalf("counts = %+v", a)
+	}
+	if res.Rows[0].Computer != "OLD003" || res.Rows[len(res.Rows)-1].Computer != "CUR002" || res.LatestMajor != 27 || res.Latest["26"] != "26.7.3" || res.From != "apple" || !res.ModelData || !res.JamfLinks {
+		t.Fatalf("order/meta = %v … %v, %+v", res.Rows[0].Computer, res.Rows[len(res.Rows)-1].Computer, res)
+	}
+	var secRow *OSUpdateRow
+	for i := range res.Rows {
+		if res.Rows[i].Computer == "SEC001" {
+			secRow = &res.Rows[i]
+		}
+	}
+	if secRow == nil || secRow.JamfURL != "https://acme.jamfcloud.com/computers.html?id=42&o=r" || secRow.JamfID != "42" || secRow.User != "alex@acme.example" {
+		t.Fatalf("row = %+v", secRow)
+	}
+	for q, want := range map[OSUpdatesQuery]int{
+		{Status: "needs_update"}: 4, {Status: "security_update"}: 1, {Status: "unsupported"}: 1, {Source: "agent"}: 1, {Source: "jamf"}: 5,
+		{Exploited: true}: 1, {MinCVEs: 2}: 1, {MinCVEs: 3}: 0, {Search: "maj"}: 2, {Search: "alex@"}: 1,
+	} {
+		r, err := OSUpdates(snap.Devices, q, opts)
+		if err != nil || r.Total != want {
+			t.Errorf("%+v: %d (%v), want %d", q, r.Total, err, want)
+		}
+	}
+	for _, q := range []OSUpdatesQuery{{Status: "bogus"}, {Source: "sccm"}, {Search: strings.Repeat("x", 201)}} {
+		if _, err := OSUpdates(snap.Devices, q, opts); err == nil {
+			t.Errorf("%+v accepted", q)
+		}
+	}
+	var buf bytes.Buffer
+	if err := WriteOSUpdatesCSV(snap.Devices, OSUpdatesQuery{Status: "security_update"}, opts, nil, &buf); err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSpace(buf.String()), "\n")
+	if len(lines) != 2 || !strings.HasPrefix(lines[1], "SEC001,SEC001,alex@acme.example,,26.7.1,Jamf,Needs a security update,26.7.3,26.7.3,27.2.1,2,1,Yes,Yes,Jamf,42,https://acme.jamfcloud.com/computers.html?id=42&o=r,") {
+		t.Fatalf("csv = %q", buf.String())
+	}
+	buf.Reset()
+	if err := WriteJamfSerialsCSV(snap.Devices, OSUpdatesQuery{Status: "needs_update"}, opts, &buf); err != nil {
+		t.Fatal(err)
+	}
+	// MAJ004 is agent-only (not in Jamf): not in Jamf's list.
+	if got := buf.String(); got != "Serial Number\nOLD003\nMAJ005\nSEC001\n" {
+		t.Fatalf("serials = %q", got)
+	}
+}
+
+func TestJamfComputerURL(t *testing.T) {
+	for in, want := range map[[2]string]string{
+		{"https://acme.jamfcloud.com", "42"}:     "https://acme.jamfcloud.com/computers.html?id=42&o=r",
+		{"https://jamf.acme.example:8443/", "7"}: "https://jamf.acme.example:8443/computers.html?id=7&o=r",
+		{"", "42"}:                               "",
+		{"https://acme.jamfcloud.com", ""}:       "",
+		{"https://acme.jamfcloud.com", "42&x=1"}: "",
+		{"javascript:alert(1)//", "42"}:          "",
+		{"http://acme.jamfcloud.com", "42"}:      "",
+	} {
+		if got := JamfComputerURL(in[0], in[1]); got != want {
+			t.Errorf("%v = %q, want %q", in, got, want)
+		}
+	}
+}

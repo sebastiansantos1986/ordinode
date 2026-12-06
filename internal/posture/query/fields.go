@@ -262,6 +262,24 @@ func init() {
 				return ""
 			}, desc: "arm64 (Apple silicon / ARM) or x86_64 (Intel / AMD)"},
 			{name: "OSStatus", typ: typeString, get: func(r any) any { return dev(r).OSStatus }, desc: "current, update_available, older_release, below_minimum, unsupported or unknown"},
+			{name: "MacOSUpdate", typ: typeString, get: func(r any) any {
+				if u := dev(r).MacOSUpdate; u != nil {
+					return u.Status
+				}
+				return nil
+			}, desc: "Macs: up_to_date, security_update, major_upgrade, unsupported (hardware) or unknown"},
+			{name: "MacOSCVEsClosed", typ: typeNumber, get: func(r any) any {
+				if u := dev(r).MacOSUpdate; u != nil && u.Status != core.MacUpdateUnknown {
+					return float64(u.CVEsClosed)
+				}
+				return nil
+			}, desc: "Macs: OS vulnerabilities the macOS update closes"},
+			{name: "MacOSExploitedClosed", typ: typeNumber, get: func(r any) any {
+				if u := dev(r).MacOSUpdate; u != nil && u.Status != core.MacUpdateUnknown {
+					return float64(u.ExploitedClosed)
+				}
+				return nil
+			}, desc: "Macs: actively exploited OS vulnerabilities the macOS update closes"},
 			{name: "Manufacturer", typ: typeString, get: func(r any) any { return dev(r).Manufacturer }, desc: "Hardware manufacturer"},
 			{name: "LastSeenAt", typ: typeDate, get: func(r any) any { return timeVal(dev(r).LastCheckIn) }, desc: "Most recent check-in. LastSeenAt < 7d = seen in the last 7 days"},
 			{name: "Encrypted", typ: typeBool, get: func(r any) any { return boolPtr(dev(r).Encrypted) }, desc: "FileVault / BitLocker on"},

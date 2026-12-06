@@ -37,6 +37,8 @@ func (a *API) fleetRoutes() {
 	a.handle(p+"posture/apps", route{get: a.postureAppInventory})
 	a.handle(p+"posture/encryption", route{get: a.postureEncryption})
 	a.handle(p+"posture/encryption.csv", route{get: a.postureEncryptionCSV})
+	a.handle(p+"posture/os-updates", route{get: a.postureOSUpdates})
+	a.handle(p+"posture/os-updates.csv", route{get: a.postureOSUpdatesCSV})
 
 	// Compliance (macOS Security Compliance Project baselines)
 	a.registerPopupRoutes()
@@ -468,6 +470,107 @@ func (a *API) postureEncryptionCSV(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	a.writeCSV(w, r, "ordinode-encryption-"+time.Now().Format("2006-01-02")+".csv", func(out io.Writer) error { _, err := out.Write(buf.Bytes()); return err })
+}
+
+func osUpdatesQuery(r *http.Request) (posture.OSUpdatesQuery, error) {
+	q := r.URL.Query()
+	if p := strings.ToLower(q.Get("platform")); p != "" && p != "macos" {
+		return posture.OSUpdatesQuery{}, fmt.Errorf("%w: platform must be macos", core.ErrInvalid)
+	}
+	e := encryptionQuery(r) // same offset/limit parsing
+	out := posture.OSUpdatesQuery{Status: q.Get("status"), Source: q.Get("source"), Search: q.Get("q"), Offset: e.Offset, Limit: e.Limit}
+	switch strings.ToLower(q.Get("exploited")) {
+	case "", "0", "false", "no":
+	case "1", "true", "yes":
+		out.Exploited = true
+	default:
+		return out, fmt.Errorf("%w: exploited must be true or false", core.ErrInvalid)
+	}
+	if v := q.Get("min_cves"); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil || n < 0 || n > 100000 {
+			return out, fmt.Errorf("%w: min_cves must be a number from 0", core.ErrInvalid)
+		}
+		out.MinCVEs = n
+	}
+	return out, nil
+}
+
+func (a *API) osUpdatesOptions() posture.OSUpdatesOptions {
+	o := posture.OSUpdatesOptions{JamfURL: a.cfg.JamfURL}
+	if f := a.cfg.Services.Feeds; f != nil && f.Ready() {
+		o.Published = f.Baselines()
+	}
+	return o
+}
+
+// postureOSUpdates is the macOS updates page (read-only, issue #27):
+// ?platform=macos&status=&source=&exploited=&min_cves=&q=&offset=&limit=.
+func (a *API) postureOSUpdates(w http.ResponseWriter, r *http.Request) {
+	s := a.cfg.Services.Posture
+	if !a.available(w, r, s) {
+		return
+	}
+	q, err := osUpdatesQuery(r)
+	if err != nil {
+		a.fail(w, r, err)
+		return
+	}
+	snap, err := s.Snapshot(r.Context(), false)
+	if err != nil {
+		a.fail(w, r, err)
+		return
+	}
+	res, err := posture.OSUpdates(snap.Devices, q, a.osUpdatesOptions())
+	if err != nil {
+		a.fail(w, r, err)
+		return
+	}
+	res.GeneratedAt = snap.GeneratedAt
+	a.writeJSON(w, http.StatusOK, res)
+}
+
+// postureOSUpdatesCSV downloads the same filter (&tz=); &format=jamf_serials
+// is the serial numbers of the matching Jamf-managed Macs only.
+func (a *API) postureOSUpdatesCSV(w http.ResponseWriter, r *http.Request) {
+	s := a.cfg.Services.Posture
+	if !a.available(w, r, s) {
+		return
+	}
+	q, err := osUpdatesQuery(r)
+	if err != nil {
+		a.fail(w, r, err)
+		return
+	}
+	format := r.URL.Query().Get("format")
+	if format != "" && format != "jamf_serials" {
+		a.fail(w, r, fmt.Errorf("%w: format must be jamf_serials or empty", core.ErrInvalid))
+		return
+	}
+	var loc *time.Location
+	if tz := r.URL.Query().Get("tz"); tz != "" && len(tz) < 64 {
+		if l, err := time.LoadLocation(tz); err == nil {
+			loc = l
+		}
+	}
+	snap, err := s.Snapshot(r.Context(), false)
+	if err != nil {
+		a.fail(w, r, err)
+		return
+	}
+	var buf bytes.Buffer
+	name := "ordinode-macos-updates-"
+	if format == "jamf_serials" {
+		name = "ordinode-jamf-serials-"
+		err = posture.WriteJamfSerialsCSV(snap.Devices, q, a.osUpdatesOptions(), &buf)
+	} else {
+		err = posture.WriteOSUpdatesCSV(snap.Devices, q, a.osUpdatesOptions(), loc, &buf)
+	}
+	if err != nil {
+		a.fail(w, r, err)
+		return
+	}
+	a.writeCSV(w, r, name+time.Now().Format("2006-01-02")+".csv", func(out io.Writer) error { _, err := out.Write(buf.Bytes()); return err })
 }
 
 func appInventoryQuery(r *http.Request) posture.AppInventoryQuery {
