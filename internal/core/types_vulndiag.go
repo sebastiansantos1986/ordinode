@@ -191,6 +191,10 @@ type AppFeedEvidence struct {
 	// that contain the version and apply to the platform.
 	Ranges  []string `json:"ranges,omitempty"`
 	FixedIn string   `json:"fixed_in,omitempty"`
+	// Derived: "derived from description" when NVD has not analyzed the
+	// CVE yet and the range was read from its description (Chrome,
+	// Firefox: Google's "prior to <version>", Mozilla's "Firefox < N").
+	Derived string `json:"derived,omitempty"`
 	// OtherProducts: curated products whose NVD data list the CVE.
 	OtherProducts []string `json:"other_products,omitempty"`
 	// Synced: when NVD data of the product's CPEs were last downloaded

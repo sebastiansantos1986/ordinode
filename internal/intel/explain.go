@@ -82,6 +82,9 @@ func (s *Service) ExplainApp(platform string, app core.SourceApp, cves []string)
 				for _, r := range byCPE[k] {
 					hit := r.AppliesTo(platform) && r.InTrack(track) && r.Contains(ver)
 					txt := k + ": " + describeRange(r)
+					if c.Derived != "" {
+						txt += " (derived from description)"
+					}
 					if hit {
 						txt += " (contains)"
 						e.Matched = true
@@ -94,9 +97,15 @@ func (s *Service) ExplainApp(platform string, app core.SourceApp, cves []string)
 					}
 				}
 			}
-			if e.Matched {
+			if c.Derived != "" {
+				e.Derived = "derived from description"
+			}
+			switch {
+			case e.Matched && c.Derived != "":
+				e.Reason = fmt.Sprintf("open: %s %s is below the fixed version the CVE description names (NVD has not analyzed the CVE yet: range derived from description)", p.Name, ver)
+			case e.Matched:
 				e.Reason = fmt.Sprintf("open: %s %s is in an NVD range of the CVE", p.Name, ver)
-			} else {
+			default:
 				e.Reason = fmt.Sprintf("not open: no NVD range of the CVE contains %s %s on %s", p.Name, ver, platform)
 				if track != "" {
 					e.Reason += " (" + track + " track)"

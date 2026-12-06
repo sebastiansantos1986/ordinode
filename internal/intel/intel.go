@@ -693,12 +693,56 @@ func mergeCPE(m map[string]*appCVE, cpe string, got map[string]*appCVE, drop map
 	}
 }
 
+// refreshRecent runs one recentQueries query over the last nvdMaxWindow
+// of publication dates and merges the description ranges.
+func (s *Service) refreshRecent(ctx context.Context, rq recentQuery, cutoff time.Time) error {
+	now := s.cfg.Clock.Now().UTC()
+	derived := map[string]map[string]*appCVE{}
+	settled := map[string]bool{}
+	for start, pages := 0, 0; pages < maxRecentPages; pages++ {
+		q := url.Values{}
+		q.Set("keywordSearch", rq.keyword)
+		q.Set("pubStartDate", now.Add(-nvdMaxWindow).Format("2006-01-02T15:04:05.000Z"))
+		q.Set("pubEndDate", now.Format("2006-01-02T15:04:05.000Z"))
+		q.Set("resultsPerPage", strconv.Itoa(nvdPageSize))
+		q.Set("startIndex", strconv.Itoa(start))
+		body, err := s.nvdGet(ctx, q)
+		if err != nil {
+			return err
+		}
+		page, d, st, err := parseNVDRecent(body, cutoff)
+		if err != nil {
+			return err
+		}
+		for pid, m := range d {
+			if derived[pid] == nil {
+				derived[pid] = map[string]*appCVE{}
+			}
+			for id, e := range m {
+				derived[pid][id] = e
+			}
+		}
+		for id := range st {
+			settled[id] = true
+		}
+		start = page.StartIndex + len(page.Vulnerabilities)
+		if len(page.Vulnerabilities) == 0 || start >= page.TotalResults {
+			break
+		}
+	}
+	s.mu.Lock()
+	mergeDerived(s.nvd.Products, derived, settled)
+	s.resetCaches()
+	s.mu.Unlock()
+	return nil
+}
+
 func (s *Service) refreshNVD(ctx context.Context) error {
 	s.begin(core.FeedNVD)
 	cutoff := s.cfg.Clock.Now().AddDate(-s.cfg.LookbackYears, 0, 0)
 	var failed []string
 	full, incr := 0, 0
-	total := 0
+	total := len(recentQueries)
 	for _, p := range catalog {
 		total += len(p.CPEs)
 	}
@@ -793,6 +837,22 @@ func (s *Service) refreshNVD(ctx context.Context) error {
 					s.log.Error("intel: saving NVD state failed", "err", err)
 				}
 			}
+		}
+	}
+	// CVEs NVD has not analyzed yet: ranges from their descriptions
+	// (Chrome, Firefox; derive.go). After the CPE queries, so NVD's own
+	// ranges are in place and win.
+	for _, rq := range recentQueries {
+		step++
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		s.setProgress(fmt.Sprintf("NVD: %s (%d of %d)", rq.label, step, total))
+		if err := s.refreshRecent(ctx, rq, cutoff); err != nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			failed = append(failed, rq.label+": "+err.Error())
 		}
 	}
 	s.mu.Lock()

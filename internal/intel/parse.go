@@ -34,6 +34,9 @@ type appCVE struct {
 	// can list ranges for one CPE, the other or both: each query only
 	// replaces its own CPE's ranges.
 	ByCPE map[string][]vrange `json:"b,omitempty"`
+	// Derived: "description" when the ranges were read from the CVE's
+	// description because NVD has not analyzed it yet (derive.go).
+	Derived string `json:"dd,omitempty"`
 }
 
 // ranges returns every range of the CVE for its product.
