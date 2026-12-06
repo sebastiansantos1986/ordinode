@@ -32,9 +32,11 @@
 // and the group's FleetDevice.ID is that Device.ID. Agent records never key
 // by what they report; an agent-only device joins a Jamf / Intune /
 // CrowdStrike group only by the corroborated serial rule of
-// joinAgentOnlyDevices (serial + hostname or model, one claimant, no MDM
-// record; agent fallback-only for every field; "serial_claim" conflict
-// when refused). Field precedence per
+// joinAgentOnlyDevices (serial + hostname, or model with TrustSerial; one
+// claimant; no MDM record). TrustSerial: agent fallback-only for every
+// field (AgentJoin "trusted"); otherwise none of the agent's data is used
+// and popups skip the device (AgentJoin "claim"); "serial_claim" conflict
+// when refused or unconfirmed. Field precedence per
 // platform: macOS mdm > jamf > agent > intune > crowdstrike; Windows
 // intune > mdm > agent > crowdstrike > jamf; first non-empty wins. OS
 // version: freshest precise record, approximate (CrowdStrike) only fills

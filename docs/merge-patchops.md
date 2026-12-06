@@ -575,9 +575,12 @@ install commands for viewers.
    posture merge, and MDM adoption of agent-only devices needs a bound token
    or an approval. The agent of an agent-only device joins a Jamf / Intune /
    CrowdStrike record (never an Ordinode MDM device) only when the serial
-   matches, exactly one agent claims it and the hostname or hardware model
-   agrees (or, with a serial-matching token, nothing contradicts); the
-   external source then wins every field and the agent only fills gaps
+   matches, exactly one agent claims it and the hostname agrees (with a
+   serial-matching token also the hardware model, or nothing
+   contradicts). With a serial-matching token the external source wins
+   every field and the agent fills gaps; without one ("claim") the device
+   is counted once but none of the agent's data is used, it keeps the
+   external identity and popups skip it
    (`internal/posture/engine.go` joinAgentOnlyDevices). Device-bound tokens are recommended for MDM-managed
    fleets.
 6. **Single replica.** The source scheduler, feeds refresh, posture cache and

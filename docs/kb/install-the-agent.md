@@ -25,7 +25,7 @@ Click **Settings** in the sidebar, then the **Agents** tab. Click **+ New enroll
 - **Bind to computer:** leave *Not bound* for a rollout. Bind it to one computer when that computer is already in Ordinode MDM, so the agent joins exactly that record (a bound token works once).
 - **Maximum enrollments:** how many computers may use it. *0* means unlimited until it expires.
 - **Expires after:** keep it short.
-- **Match computers by serial number:** tick this when the computers are already in Jamf, Intune or CrowdStrike and those records may have no computer name or model. Without it, an agent still joins the computer's Jamf, Intune or CrowdStrike record when the serial number **and** the computer name or model match. Anyone holding this token could claim another computer's serial number, so keep it private.
+- **Match computers by serial number:** tick this when the computers are already in Jamf, Intune or CrowdStrike. Each agent then joins the computer's record when the serial number and the computer name or model match, and fills in what that record doesn't report. Without it, an agent joins only when the serial number **and** the computer name match, and then its data isn't used and popups don't go to it (see below). Anyone holding this token could claim another computer's serial number, so keep it private.
 
 Click **Create token**.
 
@@ -71,7 +71,7 @@ When the installer asks for the token, paste the **secret**. What you type is hi
 
 3. Set the policy's **Execution Frequency** to **Once per computer** (recommended) and scope it to the Macs you want.
 
-Each agent joins the Mac's Jamf record when the serial number and the Mac's name or model match (ticking **Match computers by serial number** also covers Jamf records without a name or model). The token is never written to the agent's log.
+Tick **Match computers by serial number** on the token so each agent fully joins the Mac's Jamf record (serial number plus the Mac's name or model). The token is never written to the agent's log.
 
 These parameters are for installing only. If the policy runs again on a Mac that is already enrolled with the same server, the agent doesn't use the token: it only upgrades itself and keeps its identity (the log says "already enrolled; upgrading"). So a policy that runs twice, or after the token has expired, does no harm. To enroll a Mac again on purpose, run the console's macOS command on that Mac with `--token <new secret>` added at the end.
 
@@ -139,8 +139,10 @@ Click the computer name and open the **Agent** tab. You see the agent version, w
 
 ## Why it looks like this
 
-- **"Agent only"** next to a computer means Ordinode knows it only through the agent: it isn't in Ordinode MDM. That is normal for a fleet managed by Jamf or Intune. When the computer is also in Jamf, Intune or CrowdStrike, Ordinode shows it once: it joins the two when the serial number matches and the computer name or the model matches too. What Jamf, Intune or CrowdStrike report wins (macOS or Windows version, apps, encryption); the agent only fills in what they don't report.
-- **The same computer shows twice** when the serial numbers match but the name and the model both differ, or when two agents report the same serial number. Ordinode keeps them apart on purpose (someone could fake a serial number). Check the computer, then delete the wrong agent on the Agents page.
+- **"Agent only"** next to a computer means Ordinode knows it only through the agent: it isn't in Ordinode MDM. That is normal for a fleet managed by Jamf or Intune. When the computer is also in Jamf, Intune or CrowdStrike, Ordinode shows it once:
+  - With **Match computers by serial number** on the agent's token, the two join when the serial number and the computer name or model match. What Jamf, Intune or CrowdStrike report wins (macOS or Windows version, apps, encryption); the agent only fills in what they don't report.
+  - Without it, they join only when the serial number and the computer name match. The computer is counted once, but the agent's data isn't used (apps, encryption, firewall, compliance stay as Jamf, Intune or CrowdStrike report them) and popups don't go to it, because anyone with the token could fake the serial number and name. The computer's page says so under **Seen by**. To get the full join, install the agent with a token that has **Match computers by serial number**.
+- **The same computer shows twice** when the serial numbers match but the name doesn't (and, with **Match computers by serial number**, the model doesn't either), or when two agents report the same serial number. Ordinode keeps them apart on purpose (someone could fake a serial number). Check the computer, then delete the wrong agent on the Agents page.
 - **Link review** at the top of the Agents page lists agent-only computers and agents that claim the serial number of a computer already in Ordinode MDM. An admin approves or rejects each link there.
 - Inventory arrives **every hour**; popups are checked **every 2 minutes**.
 - A computer that has just joined shows on the Agents page at once, but can take **a few minutes** to appear in Search, groups and dashboards: those are worked out from a summary that Ordinode refreshes in the background.

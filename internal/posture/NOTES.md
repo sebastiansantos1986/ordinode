@@ -124,3 +124,30 @@ and `fleet-config.mjs`; `posturetest` ports `sample-fleet.mjs`.
    apps, KBs, vulnerabilities and the last check-in. `DeviceKey` of an
    agent is always `src:agent:<id>` now; agents without a Device never
    join. Tests: `agentjoin_test.go`.
+
+   **Round 2 (Echo review, Max's decision).** Model identifiers are shared
+   fleet-wide ("MacBookPro18,3"), so an unbound-token agent with a known
+   serial could join by model and fill gaps (apps -> hidden app CVEs,
+   encryption, firewall, compliance) and receive the real device's popups.
+   Now:
+   * The model corroborates only with `TrustSerial`; without it only the
+     hostname does. Hostnames compare as letters and digits only
+     (`hostToken`: "Jane's MacBook Pro" = "Janes-MacBook-Pro").
+   * `FleetDevice.AgentJoin`: `trusted` (TrustSerial, behaviour above) or
+     `claim` (no TrustSerial). A claim join is counted once, but
+     `mergeGroup` uses none of the agent's data (no field, OS, apps,
+     vulnerabilities, KBs, encryption, security, compliance EA, agent
+     compliance, pending updates), only its presence (without its
+     encryption), its raw record, the last reboot and the conflicts list.
+     The device keeps the external identity (`ext:sn:<serial>`, no
+     DeviceID), so the agent-only device's page and ID are not attached
+     to the real record; that agent-only Device.ID has no posture device
+     meanwhile. A `serial_claim` conflict with reason `unconfirmed` marks it.
+   * `FleetDevice.AgentActionable()` is false for a claim join: popups
+     (send, rules, preview, group members' "has agent") skip it. Other
+     agent-delivered actions go to an Ordinode Device ID, which a claim
+     join does not carry. Link review has no approve path for external
+     records (`ApproveLink` needs an Ordinode device), so the full join
+     comes only from a serial-matching token.
+   * The device page renders every conflict (os_version, hostname,
+     serial_number, encrypted, apps, serial_claim with its reason).
