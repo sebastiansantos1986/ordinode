@@ -618,10 +618,20 @@ type MacOSUpdate struct {
 // SourceConflict is one field whose value differs between sources of a
 // FleetDevice. Values maps each disagreeing source to its value; Used is
 // the source whose value the device shows.
+//
+// Field "serial_claim" (with Reason) marks an Ordinode Agent of an
+// agent-only device that reports the serial number of a Jamf / Intune /
+// CrowdStrike record but was NOT merged into it (posture.Merge): it is
+// listed on both devices, Values holds each side's serial number and Used
+// is the external source.
 type SourceConflict struct {
-	Field  string                `json:"field"` // "os_version" | "encrypted" | "apps" | "hostname" | "serial_number"
+	Field  string                `json:"field"` // "os_version" | "encrypted" | "apps" | "hostname" | "serial_number" | "serial_claim"
 	Used   SourceKind            `json:"used"`
 	Values map[SourceKind]string `json:"values"`
+	// Reason (serial_claim only): "ambiguous" (two or more agents report
+	// the serial) or "uncorroborated" (no hostname / model agreement,
+	// or another platform).
+	Reason string `json:"reason,omitempty"`
 }
 
 // FleetDeviceSummary is the list form of FleetDevice (PatchOps

@@ -24,23 +24,25 @@ func TestAgentRecordsSecurityComplianceAndSerialTrust(t *testing.T) {
 		!strings.Contains(r.ExtensionAttributes[0].Value, "baseline=cis_lvl1 macos=26") || !strings.HasSuffix(r.ExtensionAttributes[0].Value, "failed=os_a,os_b") {
 		t.Fatalf("compliance EA %+v", r.ExtensionAttributes)
 	}
-	// Untrusted agents never match by serial; trusted ones do (serial only).
-	if k := DeviceKey(r); k != "src:agent:agt1" {
-		t.Fatalf("untrusted key %q", k)
+	// An agent's key is always its own, trusted or not: serial matching of
+	// agent-only devices is Merge's corroborated join
+	// (joinAgentOnlyDevices), which reads TrustSerial.
+	if k := DeviceKey(r); k != "src:agent:agt1" || r.TrustSerial {
+		t.Fatalf("untrusted key %q %v", k, r.TrustSerial)
 	}
 	base.TrustSerial = true
 	r = AgentRecords([]core.Agent{base}, nil)[0]
-	if k := DeviceKey(r); k != "sn:"+core.NormalizeSerial("C02ABC") {
-		t.Fatalf("trusted key %q", k)
+	if k := DeviceKey(r); k != "src:agent:agt1" || !r.TrustSerial {
+		t.Fatalf("trusted key %q %v", k, r.TrustSerial)
 	}
 	base.SerialNumber = ""
 	if k := DeviceKey(AgentRecords([]core.Agent{base}, nil)[0]); k != "src:agent:agt1" {
 		t.Fatalf("trusted agent without serial must not match by hostname: %q", k)
 	}
-	// A pending (unconfirmed) link is never trusted.
+	// A pending (unconfirmed) link is never trusted, and its serial is blank.
 	base.SerialNumber = "C02ABC"
 	base.PendingLink = &core.AgentPendingLink{CandidateDeviceID: "x", ClaimedSerial: "C02ABC", RequestedAt: now}
-	if k := DeviceKey(AgentRecords([]core.Agent{base}, nil)[0]); k != "src:agent:agt1" {
-		t.Fatalf("pending link trusted: %q", k)
+	if r := AgentRecords([]core.Agent{base}, nil)[0]; r.TrustSerial || r.SerialNumber != "" {
+		t.Fatalf("pending link trusted: %+v", r)
 	}
 }
