@@ -20,6 +20,7 @@ You can read these articles here or in the console: click **Knowledge Base** at 
 ## Security
 
 - [Fix first and Vulnerabilities](fix-first-and-vulnerabilities.md)
+- [Find Macs that need a macOS update](macos-updates.md)
 
 ## End users
 
