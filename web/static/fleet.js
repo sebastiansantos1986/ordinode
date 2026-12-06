@@ -521,6 +521,39 @@
   // ---------------------------------------------------------------------
   // Merged device (posture view of one device)
 
+  // conflictNote is one plain-words line for a FleetDevice conflict.
+  function conflictNote(c, agentOnly) {
+    var vals = c.values || {}, lbl = function (k) { return O.SOURCE_LABELS[k] || k; };
+    var others = Object.keys(vals).filter(function (k) { return k !== c.used; }).map(function (k) { return lbl(k) + ' reports ' + vals[k]; }).join(', ');
+    var text;
+    switch (c.field) {
+      case 'os_version':
+        text = 'OS versions differ: ' + lbl(c.used) + ' ' + vals[c.used] + ' is used; ' + others +
+          (c.note === 'rollback' ? '. That is the most recent report and it is lower: if the device was reimaged or restored, its vulnerabilities are those of the lower version.' : '.');
+        break;
+      case 'hostname': text = 'Names differ: ' + lbl(c.used) + ' calls it ' + vals[c.used] + ' (used); ' + others + '.'; break;
+      case 'serial_number': text = 'Serial numbers differ: ' + lbl(c.used) + ' ' + vals[c.used] + ' is used; ' + others + '.'; break;
+      case 'encrypted':
+        text = 'Disk encryption differs: ' + lbl(c.used) + ' says ' + (vals[c.used] === 'true' ? 'on' : 'off') + ' (used); ' +
+          Object.keys(vals).filter(function (k) { return k !== c.used; }).map(function (k) { return lbl(k) + ' says ' + (vals[k] === 'true' ? 'on' : 'off'); }).join(', ') + '.';
+        break;
+      case 'apps': text = 'App lists differ: ' + lbl(c.used) + ' ' + vals[c.used] + ' (used); ' + others + '.'; break;
+      case 'serial_claim':
+        text = c.reason === 'unconfirmed'
+          ? 'Our agent reports this serial number and the same name, so the computer is counted once. Its data isn\'t used and popups don\'t go to it: its token doesn\'t match computers by serial number.'
+          : c.reason === 'ambiguous'
+            ? 'More than one of our agents reports this serial number (' + (vals.agent || '') + '), so none was joined to this computer.'
+            : agentOnly
+              ? 'This agent reports the serial number of a computer in ' + lbl(c.used) + ', but couldn\'t be confirmed (different name, or only the model matches), so it is listed separately.'
+              : 'Our agent reports this serial number (' + (vals.agent || '') + ') but couldn\'t be confirmed (different name, or only the model matches), so it is listed as a separate computer.';
+        break;
+      default:
+        if (!c.field) return null;
+        text = c.field.replace(/_/g, ' ') + ' differs: ' + lbl(c.used) + ' ' + (vals[c.used] || '') + ' is used; ' + others + '.';
+    }
+    return h('p', { class: 'small text-orange', role: 'note', text: text });
+  }
+
   // fleetDeviceSections renders a FleetDevice: issues, sources, apps behind,
   // rules, patches, vulnerabilities, apps and the raw source records.
   function fleetDeviceSections(fd) {
@@ -551,16 +584,11 @@
         (fd.issues || []).length ? h('ul', { class: 'issue-list' }, fd.issues.map(function (i) {
           return h('li', null, sevPill(i.severity), h('div', null, h('b', { text: i.title }), i.detail ? h('div', { class: 'cell-sub', text: i.detail }) : null));
         })) : h('p', { class: 'text-green', text: 'No open issues.' }))));
-    // OS versions the sources disagree on; "rollback": the most recent
-    // report is lower than the version used (reimaged or restored?).
-    var osConf = (fd.conflicts || []).filter(function (c) { return c.field === 'os_version'; }).map(function (c) {
-      var used = (c.values || {})[c.used];
-      var others = Object.keys(c.values || {}).filter(function (k) { return k !== c.used; }).map(function (k) {
-        return (O.SOURCE_LABELS[k] || k) + ' reports ' + c.values[k];
-      });
-      return h('p', { class: 'small text-orange', role: 'note' }, 'OS versions differ: ' + (O.SOURCE_LABELS[c.used] || c.used) + ' ' + used + ' is used; ' + others.join(', ') +
-        (c.note === 'rollback' ? '. That is the most recent report and it is lower: if the device was reimaged or restored, its vulnerabilities are those of the lower version.' : '.'));
-    });
+    // Fields the sources disagree on (os_version "rollback": the most
+    // recent report is lower than the version used), and agents that
+    // report this serial number (serial_claim, see posture.Merge).
+    var agentOnly = Object.keys(fd.sources || {}).join() === 'agent';
+    var osConf = (fd.conflicts || []).map(function (c) { return conflictNote(c, agentOnly); }).filter(Boolean);
     out.push(tableCard('Seen by', table('tbl-min-560', 'Sources', ['Source', 'Source ID', 'Last check-in', 'OS version', 'State'], srcRows, 'No source reports this device.'),
       osConf.length ? h('div', null, osConf) : null));
     if ((fd.apps_behind || []).length) {
