@@ -2655,7 +2655,7 @@
     var q = ctx.query;
     var filt = { status: q.get('status') || '', source: q.get('source') || '', exploited: q.get('exploited') === 'true' ? 'true' : '',
       min_cves: q.get('min_cves') || '', major: q.get('major') || '', q: q.get('q') || '' };
-    var PAGE = 50, shown = PAGE, seq = 0;
+    var PAGE = 50, loaded = 0, seq = 0;
     var statusSel = select([['', 'All Macs'], ['needs_update', 'Need an update'], ['security_update', 'Need a security update'], ['major_upgrade', 'Need a major upgrade'],
       ['unsupported', 'Hardware unsupported'], ['up_to_date', 'Up to date'], ['unknown', 'Unknown']], filt.status, { 'aria-label': 'Status' });
     var srcSel = select(MAC_SOURCES, filt.source, { 'aria-label': 'Managed by' });
@@ -2678,7 +2678,7 @@
       statusSel.value = filt.status; srcSel.value = filt.source; cvesSel.value = filt.min_cves; majorSel.value = filt.major; explBox.checked = filt.exploited === 'true';
       if (ch.q !== undefined && searchIn.value.trim() !== filt.q) searchIn.value = filt.q;
       O.setQuery(function (sq) { Object.keys(filt).forEach(function (k) { if (filt[k]) sq.set(k, filt[k]); else sq.delete(k); }); });
-      shown = PAGE; load();
+      load();
     }
     function stat(label, value, sub, onClick, tone, pressed) {
       return h('button', { type: 'button', class: 'stat stat-link' + (tone ? ' stat-' + tone : ''), 'aria-pressed': pressed ? 'true' : 'false', onClick: onClick },
@@ -2726,10 +2726,12 @@
         h('div', { class: 'form-actions' }, dl)));
     }
 
-    function load() {
+    // load(true) appends the next page ("Show more"); the server returns at
+    // most 1,000 rows per call, so pages are fetched by offset.
+    function load(more) {
       var my = ++seq;
       err.textContent = '';
-      return get('/posture/os-updates', params({ limit: shown })).then(function (r) {
+      return get('/posture/os-updates', params({ offset: more ? loaded : 0, limit: PAGE })).then(function (r) {
         if (my !== seq || !ctx.alive()) return;
         var a = r.all || {};
         // macOS releases the targets come from (newest first).
@@ -2758,7 +2760,8 @@
         clear(refreshed);
         refreshed.append(O.svg([['circle', { cx: '12', cy: '12', r: '9' }], ['path', { d: 'M12 7v5l3 2' }]], 14), ' Data refreshed ',
           r.generated_at ? h('b', { text: fmtAgo(r.generated_at) }) : h('b', { text: 'not yet' }));
-        clear(body);
+        if (!more) { clear(body); loaded = 0; }
+        loaded += (r.rows || []).length;
         (r.rows || []).forEach(function (x) {
           body.append(h('tr', null,
             h('td', { class: 'cell-trunc' }, h('a', { class: 'name', href: '#/posture/devices/' + enc(x.device_id), text: x.computer || x.serial || x.device_id }),
@@ -2770,11 +2773,11 @@
             h('td', null, (x.managed_by || []).map(function (k) { return O.SOURCE_SHORT[k] || k; }).join(', ') || '—'),
             linkCell(x)));
         });
-        if (!(r.rows || []).length) body.append(h('tr', null, h('td', { class: 'empty', colspan: 7, text: a.total ? 'No Macs match these filters.' : 'No Macs yet. Macs appear here from Ordinode MDM, the Ordinode Agent, Jamf, Intune or CrowdStrike.' })));
+        if (!loaded) body.append(h('tr', null, h('td', { class: 'empty', colspan: 7, text: a.total ? 'No Macs match these filters.' : 'No Macs yet. Macs appear here from Ordinode MDM, the Ordinode Agent, Jamf, Intune or CrowdStrike.' })));
         clear(countEl); countEl.append(h('b', { text: nf(r.total) }), ' Macs');
         clear(foot);
-        foot.append(h('span', { class: 'muted', text: 'Showing ' + nf(Math.min((r.rows || []).length, r.total)) + ' of ' + nf(r.total) }));
-        if (r.total > (r.rows || []).length) foot.append(button('Show more', function () { shown += PAGE; load(); }, 'btn-small'));
+        foot.append(h('span', { class: 'muted', text: 'Showing ' + nf(Math.min(loaded, r.total)) + ' of ' + nf(r.total) }));
+        if (r.total > loaded && (r.rows || []).length) foot.append(button('Show more', function () { load(true); }, 'btn-small'));
       }, function (e) { if (my === seq) err.textContent = errMsg(e); });
     }
 

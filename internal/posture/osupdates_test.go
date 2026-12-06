@@ -170,3 +170,24 @@ func TestJamfComputerURL(t *testing.T) {
 		}
 	}
 }
+
+// No target, nothing closed: an unsupported Mac already on the last release
+// its hardware runs, and a Mac without a version, list no "CVEs closed"
+// (CrowdStrike may still report OS CVEs on them).
+func TestMacOSUpdateNoTargetClosesNothing(t *testing.T) {
+	b := osBaseline{macLatest: "27.2.1", macLatestMajor: 27, macLatestByMajor: map[int]string{27: "27.2.1", 12: "12.7.6"}, macPublished: true}
+	models := map[string][]int{"macbookpro11,4": {12}}
+	vulns := []core.Vulnerability{{CVE: "CVE-2026-0001", Feed: string(core.FeedApple), KEV: true}, {CVE: "CVE-2026-0002", Product: "macOS Monterey"}}
+	d := &core.FleetDevice{Platform: "macos", ModelIdentifier: "MacBookPro11,4", OS: core.SourceOS{Version: "12.7.6"}, Vulnerabilities: vulns}
+	if u := macOSUpdate(d, b, models); u.Status != core.MacUnsupported || u.Target != "" || u.CVEsClosed != 0 || u.ExploitedClosed != 0 {
+		t.Fatalf("unsupported, no target = %+v", u)
+	}
+	d.OS.Version = "12.7.4"
+	if u := macOSUpdate(d, b, models); u.Status != core.MacUnsupported || u.Target != "12.7.6" || u.CVEsClosed != 2 || u.ExploitedClosed != 1 {
+		t.Fatalf("unsupported, own line = %+v", u)
+	}
+	d.OS.Version = ""
+	if u := macOSUpdate(d, b, models); u.Status != core.MacUpdateUnknown || u.CVEsClosed != 0 || u.ExploitedClosed != 0 {
+		t.Fatalf("no version = %+v", u)
+	}
+}

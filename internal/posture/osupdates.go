@@ -56,6 +56,7 @@ func macOSUpdate(d *core.FleetDevice, b osBaseline, models map[string][]int) *co
 		}
 	}
 	if d.OS.Version == "" || b.macLatestMajor == 0 {
+		u.CVEsClosed, u.ExploitedClosed = 0, 0 // no target: nothing to close them with
 		return u
 	}
 	major := majorOf(d.OS.Version)
@@ -91,10 +92,10 @@ func macOSUpdate(d *core.FleetDevice, b osBaseline, models map[string][]int) *co
 	default:
 		u.Status = core.MacUpToDate
 	}
-	if u.Status == core.MacUpToDate {
-		// On the latest release of a supported major: no update to close
-		// anything with (CrowdStrike may still list OS CVEs it has not
-		// re-checked since the last update).
+	if u.Target == "" {
+		// Up to date (CrowdStrike may still list OS CVEs it has not
+		// re-checked since the last update), or an unsupported Mac already
+		// on the last release it can run: no update closes anything.
 		u.CVEsClosed, u.ExploitedClosed = 0, 0
 	}
 	return u
