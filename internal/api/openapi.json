@@ -2720,6 +2720,93 @@
         }
       }
     },
+    "/posture/vulnerabilities/diagnose": {
+      "get": {
+        "operationId": "diagnoseVulnerabilities",
+        "summary": "Scanner comparison drill-down for one device",
+        "tags": [
+          "posture"
+        ],
+        "description": "Admin only, read-only (issue #15). For one device (posture ID, Ordinode device ID, serial number or hostname) lists the findings of the Ordinode / CrowdStrike comparison with the evidence: the OS version used and every source's version, the MSRC / SOFA row that matched (product, month, KB, fixed build, servicing-branch fix) or why none did, and for apps the installed app, the compared version and the NVD ranges. Reads the cached posture snapshot and the feeds' data in memory; never downloads. Backed by core.Services.Posture implementing core.VulnDiagnoser (501 otherwise).",
+        "parameters": [
+          {
+            "name": "device",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Posture device ID, Ordinode device ID, serial number or hostname."
+          },
+          {
+            "name": "product",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Comparison product, case-insensitive part of the name (\"Windows build 26200\", \"chrome\")."
+          },
+          {
+            "name": "bucket",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "ordinode_only, crowdstrike_only, not_covered, both or all (default: all but both)."
+          },
+          {
+            "name": "cve",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "One CVE."
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer"
+            },
+            "description": "Findings returned (default 200, max 1000)."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Diagnosis",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VulnDiagnosis"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "501": {
+            "$ref": "#/components/responses/NotImplemented"
+          }
+        }
+      }
+    },
     "/posture/query": {
       "get": {
         "operationId": "runFleetQuery",
@@ -8571,6 +8658,11 @@
             "format": "date-time"
           }
         }
+      },
+      "VulnDiagnosis": {
+        "type": "object",
+        "description": "core.VulnDiagnosis (internal/core/types_vulndiag.go): generated_at, device_id, hostname, platform, compared, note, os {name, version, source, sources[{source, version, last_check_in, used}], feed {feed, known, build, ubr, latest, branch, months, cves, open, open_lowered_by_branch, open_hotpatch_only, fixes[{kb, fixed_in, feed_product, feed_month, cves}]}}, apps_source, products[ScannerProductCompare], apps[{name, version, bundle_id, publisher, path, product, compared_version, crowdstrike_versions}], findings[{cve, bucket, kind, product, crowdstrike, ordinode, os_evidence, app_evidence}], total, truncated.",
+        "additionalProperties": true
       }
     }
   }

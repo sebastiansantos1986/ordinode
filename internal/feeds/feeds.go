@@ -73,7 +73,15 @@ const (
 type msrcMonthState struct {
 	Revision string    `json:"revision"`
 	Rows     []MSRCRow `json:"rows"`
+	// Parser is msrcParserVersion of the code that parsed Rows: a month
+	// parsed by an older parser is downloaded again on the next refresh
+	// even when MSRC did not revise it.
+	Parser int `json:"parser,omitempty"`
 }
+
+// msrcParserVersion: 2 = product-checked builds, hotpatch rows, product
+// names on rows (issue #15).
+const msrcParserVersion = 2
 
 // Service implements core.FeedService.
 type Service struct {
@@ -224,11 +232,11 @@ func (s *Service) restore(st *core.FeedState) error {
 }
 
 func indexMonths(m map[string]msrcMonthState) MSRCIndex {
-	rows := make([][]MSRCRow, 0, len(m))
-	for _, month := range m {
-		rows = append(rows, month.Rows)
+	rows := make(map[string][]MSRCRow, len(m))
+	for id, month := range m {
+		rows[id] = month.Rows
 	}
-	return IndexMSRC(rows...)
+	return IndexMSRCMonths(rows)
 }
 
 func (s *Service) dueLocked(now time.Time) bool {
@@ -551,7 +559,7 @@ func (s *Service) loadMSRC(ctx context.Context) *core.FeedState {
 	for i, m := range months {
 		s.setProgress(fmt.Sprintf("Microsoft security data: month %d of %d (%s)", i+1, len(months), m.ID))
 		obs := map[string]any{"month": m.ID, "title": m.Title, "released": m.Released.Format(time.RFC3339), "revised": m.Revision}
-		if old, ok := cached[m.ID]; ok && old.Revision == m.Revision {
+		if old, ok := cached[m.ID]; ok && old.Revision == m.Revision && old.Parser == msrcParserVersion {
 			next[m.ID] = old
 			obs["cached"], obs["windows_fixes"] = true, len(old.Rows)
 			s.mu.Lock()
@@ -580,7 +588,7 @@ func (s *Service) loadMSRC(ctx context.Context) *core.FeedState {
 			failures = append(failures, m.ID+": "+err.Error())
 			continue
 		}
-		next[m.ID] = msrcMonthState{Revision: m.Revision, Rows: rows}
+		next[m.ID] = msrcMonthState{Revision: m.Revision, Rows: rows, Parser: msrcParserVersion}
 		downloaded++
 		obs["cached"], obs["windows_fixes"] = false, len(rows)
 		s.mu.Lock()

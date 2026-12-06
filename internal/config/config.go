@@ -53,7 +53,7 @@
 //	MDM_POSTURE_LATEST_WINDOWS_BUILD posture_latest_windows_build 0              override the latest Windows build (0 = feeds)
 //	MDM_POSTURE_TIMEZONE           posture_timezone               "" (local)     IANA zone of the daily history points
 //	MDM_CVE_FEEDS                  cve_feeds                      true           download Apple SOFA, MSRC and CISA KEV
-//	MDM_CVE_MSRC_MONTHS            cve_msrc_months                12             MSRC monthly documents indexed (1..36)
+//	MDM_CVE_MSRC_MONTHS            cve_msrc_months                36             MSRC monthly documents indexed (1..36)
 //	MDM_CVE_REFRESH_HOURS          cve_refresh_hours              24             feed refresh interval (1..720)
 //	MDM_INTUNE_WRITE               intune_write                   false          admins may create Intune security baselines
 //	MDM_INTEL_FEEDS                intel_feeds                    true           download NIST NVD app CVEs and FIRST EPSS
@@ -233,7 +233,7 @@ func Defaults() Config {
 		PostureSyncMinutes:         30,
 		PostureMinWindowsBuild:     22000,
 		CVEFeeds:                   true,
-		CVEMSRCMonths:              12,
+		CVEMSRCMonths:              36,
 		CVERefreshHours:            24,
 		IntelFeeds:                 true,
 		IntuneIncludeApps:          true,

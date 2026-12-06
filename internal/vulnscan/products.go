@@ -40,9 +40,36 @@ type Product struct {
 	// Version picks the version NVD uses from the app (nil -> the first
 	// dotted number of app.Version).
 	Version func(app core.SourceApp) string
+	// Track names the release track of a compared version when NVD
+	// splits the product's ranges by CPE sw_edition (Adobe "classic" /
+	// "continuous"); nil or "" = every range applies.
+	Track func(version string) string
 	// Note says why the product is not matched against NVD, or what to
 	// know about its matching.
 	Note string
+}
+
+// adobeTrack: Acrobat / Reader continuous builds are YY.NNN.2xxxx,
+// classic (2020, 2024) builds YY.NNN.3xxxx.
+func adobeTrack(version string) string {
+	parts := strings.Split(version, ".")
+	if len(parts) < 3 {
+		return ""
+	}
+	n := 0
+	for _, c := range parts[2] {
+		if c < '0' || c > '9' {
+			break
+		}
+		n = n*10 + int(c-'0')
+	}
+	switch {
+	case n >= 30000 && n < 40000:
+		return "classic"
+	case n >= 20000 && n < 30000:
+		return "continuous"
+	}
+	return ""
 }
 
 // Key is the CPE-like product key: the first CPE ("google:chrome"), or
@@ -83,7 +110,8 @@ func javaVersion(app core.SourceApp) string {
 // wrong data. All names, bundle IDs, keys and publishers are lower-case.
 var Products = []Product{
 	{ID: "chrome", Name: "Google Chrome", CPEs: []string{"google:chrome"}, Winget: "Google.Chrome",
-		Names: []string{"google chrome"}, Exclude: []string{"google chrome beta", "google chrome dev", "google chrome canary"},
+		Names: []string{"google chrome"}, Exclude: []string{"google chrome beta", "google chrome dev", "google chrome canary", "google chrome for testing",
+			"google chrome installer", "google chrome helper", "google chrome frame"},
 		BundleIDs: []string{"com.google.chrome"}, Keys: []string{"google chrome"}, Publishers: []string{"google"}},
 	{ID: "edge", Name: "Microsoft Edge", CPEs: []string{"microsoft:edge_chromium"}, Winget: "Microsoft.Edge",
 		Names: []string{"microsoft edge"}, Exclude: []string{"microsoft edge webview2", "microsoft edge webview", "microsoft edge update"},
@@ -93,7 +121,7 @@ var Products = []Product{
 	{ID: "firefox", Name: "Mozilla Firefox", CPEs: []string{"mozilla:firefox"}, Winget: "Mozilla.Firefox",
 		Names: []string{"mozilla firefox", "firefox"}, Exclude: []string{"mozilla firefox esr", "firefox esr", "firefox developer edition", "firefox nightly"},
 		BundleIDs: []string{"org.mozilla.firefox"}, Publishers: []string{"mozilla"},
-		Note: "Firefox ESR on macOS has the same bundle ID and name as Firefox and is matched as Firefox (CVEs fixed by ESR backports can show as open)."},
+		Note: "An install whose name or version says ESR (\"Mozilla Firefox 115.5.0 ESR (x64 en-US)\", \"140.5.0esr\") or whose version is an ESR point release (major >= 100 with a minor above 0: 140.5.0; Firefox releases are N.0.x) is Firefox ESR. ESR 140.0 is the same code as Firefox 140.0."},
 	{ID: "thunderbird", Name: "Mozilla Thunderbird", CPEs: []string{"mozilla:thunderbird"}, Winget: "Mozilla.Thunderbird",
 		Names: []string{"mozilla thunderbird", "thunderbird"}, BundleIDs: []string{"org.mozilla.thunderbird"}, Publishers: []string{"mozilla"}},
 	{ID: "zoom", Name: "Zoom", CPEs: []string{"zoom:meetings", "zoom:workplace_desktop", "zoom:zoom"}, Winget: "Zoom.Zoom",
@@ -115,9 +143,10 @@ var Products = []Product{
 		Names:     []string{"cisco secure client", "cisco anyconnect secure mobility client", "cisco anyconnect"},
 		BundleIDs: []string{"com.cisco.secureclient.gui", "com.cisco.anyconnect.gui"}, Publishers: []string{"cisco"}},
 	{ID: "acrobat-reader", Name: "Adobe Acrobat Reader", CPEs: []string{"adobe:acrobat_reader_dc", "adobe:acrobat_reader"}, Winget: "Adobe.Acrobat.Reader.64-bit",
-		Names: []string{"adobe acrobat reader", "adobe acrobat reader dc"}, BundleIDs: []string{"com.adobe.reader"}, Publishers: []string{"adobe"}},
+		Names: []string{"adobe acrobat reader", "adobe acrobat reader dc"}, BundleIDs: []string{"com.adobe.reader"}, Publishers: []string{"adobe"}, Track: adobeTrack},
 	{ID: "acrobat", Name: "Adobe Acrobat", CPEs: []string{"adobe:acrobat_dc", "adobe:acrobat"},
-		Names: []string{"adobe acrobat", "adobe acrobat dc", "adobe acrobat pro"}, BundleIDs: []string{"com.adobe.acrobat.pro"}, Publishers: []string{"adobe"}},
+		Names: []string{"adobe acrobat", "adobe acrobat dc", "adobe acrobat pro"}, BundleIDs: []string{"com.adobe.acrobat.pro"}, Publishers: []string{"adobe"}, Track: adobeTrack,
+		Note: "The unified 64-bit installer is \"Adobe Acrobat (64-bit)\" for Reader too; NVD lists the same CVEs for Acrobat and Reader, so the findings are the same."},
 	{ID: "vscode", Name: "Visual Studio Code", CPEs: []string{"microsoft:visual_studio_code"}, Winget: "Microsoft.VisualStudioCode",
 		Names: []string{"visual studio code", "microsoft visual studio code"}, Exclude: []string{"visual studio code - insiders", "visual studio code insiders", "microsoft visual studio code insiders"},
 		BundleIDs: []string{"com.microsoft.vscode"}, Publishers: []string{"microsoft"},

@@ -436,7 +436,7 @@ mode 0600; setting both is an error):
 | `MDM_POSTURE_MIN_WINDOWS_BUILD` / `MDM_POSTURE_LATEST_WINDOWS_BUILD` | `posture_min_windows_build` / `posture_latest_windows_build` | `22000` / feeds | Windows build thresholds |
 | `MDM_POSTURE_TIMEZONE` | `posture_timezone` | local | IANA zone of the daily history |
 | `MDM_CVE_FEEDS` | `cve_feeds` | `true` | download Apple SOFA, Microsoft MSRC and CISA KEV (set `false` for air-gapped servers) |
-| `MDM_CVE_MSRC_MONTHS` / `MDM_CVE_REFRESH_HOURS` | `cve_msrc_months` / `cve_refresh_hours` | `12` / `24` | MSRC months indexed (1–36) / refresh interval (1–720 h) |
+| `MDM_CVE_MSRC_MONTHS` / `MDM_CVE_REFRESH_HOURS` | `cve_msrc_months` / `cve_refresh_hours` | `36` / `24` | MSRC months indexed (1–36) / refresh interval (1–720 h) |
 | `MDM_INTUNE_TENANT_ID`, `MDM_INTUNE_CLIENT_ID`, `MDM_INTUNE_CLIENT_SECRET(_FILE)` | `intune_tenant_id`, `intune_client_id`, `intune_client_secret(_file)` | | Entra app (DeviceManagementManagedDevices.Read.All); all three or none |
 | `MDM_INTUNE_INCLUDE_APPS` / `MDM_INTUNE_APP_CONCURRENCY` / `MDM_INTUNE_KB_SCRIPT_ID` | `intune_include_apps` / `intune_app_concurrency` / `intune_kb_script_id` | `true` / `4` / | discovered apps / parallel calls (1–10) / Remediation GUID for exact KB lists |
 | `MDM_JAMF_URL` | `jamf_url` | | `https://yourcompany.jamfcloud.com` |

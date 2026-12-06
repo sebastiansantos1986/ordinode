@@ -504,23 +504,25 @@ type VulnSummary struct {
 // or "". Key is the correlation key: "sn:" + NormalizeSerial, else
 // "host:" + short lower-case hostname, else "src:<kind>:<source_id>".
 type FleetDevice struct {
-	ID           string         `json:"id"`
-	DeviceID     string         `json:"device_id,omitempty"`
-	Key          string         `json:"key"`
-	Hostname     string         `json:"hostname"`
-	SerialNumber string         `json:"serial_number"`
-	Platform     string         `json:"platform"`
-	Model        string         `json:"model"`
-	Manufacturer string         `json:"manufacturer"`
-	Architecture string         `json:"architecture"`
-	OS           SourceOS       `json:"os"`
-	User         SourceUser     `json:"user"`
-	UserGroups   []string       `json:"user_groups,omitempty"`
-	LastCheckIn  *time.Time     `json:"last_check_in,omitempty"`
-	Ownership    string         `json:"ownership,omitempty"`
-	Encrypted    *bool          `json:"encrypted,omitempty"`
-	Compliance   string         `json:"compliance,omitempty"`
-	Security     SourceSecurity `json:"security"`
+	ID           string   `json:"id"`
+	DeviceID     string   `json:"device_id,omitempty"`
+	Key          string   `json:"key"`
+	Hostname     string   `json:"hostname"`
+	SerialNumber string   `json:"serial_number"`
+	Platform     string   `json:"platform"`
+	Model        string   `json:"model"`
+	Manufacturer string   `json:"manufacturer"`
+	Architecture string   `json:"architecture"`
+	OS           SourceOS `json:"os"`
+	// OSSource: the record OS comes from (issue #15; "" = none).
+	OSSource    SourceKind     `json:"os_source,omitempty"`
+	User        SourceUser     `json:"user"`
+	UserGroups  []string       `json:"user_groups,omitempty"`
+	LastCheckIn *time.Time     `json:"last_check_in,omitempty"`
+	Ownership   string         `json:"ownership,omitempty"`
+	Encrypted   *bool          `json:"encrypted,omitempty"`
+	Compliance  string         `json:"compliance,omitempty"`
+	Security    SourceSecurity `json:"security"`
 	// Reported by the Ordinode Agent.
 	LastRebootAt         *time.Time           `json:"last_reboot_at,omitempty"`
 	PendingUpdates       []AgentPendingUpdate `json:"pending_updates,omitempty"`

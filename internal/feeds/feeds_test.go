@@ -112,7 +112,7 @@ func TestParseCVRF(t *testing.T) {
 		t.Fatalf("row = %+v", rows[1])
 	}
 	// Earliest UBR kept, within one document and across months; "KB" prefix normalised.
-	later, _ := ParseCVRF([]byte(`{"ProductTree":{"FullProductName":[{"ProductID":"1","Value":"Windows 10 Version 22H2 for x64-based Systems"}]},
+	later, _ := ParseCVRF([]byte(`{"ProductTree":{"FullProductName":[{"ProductID":"1","Value":"Windows 11 Version 25H2 for x64-based Systems"}]},
 		"Vulnerability":[{"CVE":"cve-2026-50001","Remediations":[
 		{"Type":2,"Description":{"Value":"KB5080001"},"FixedBuild":"10.0.26200.10001","ProductID":["1"]},
 		{"Type":2,"Description":{"Value":"KB5080000"},"FixedBuild":"10.0.26200.9000","ProductID":["1"]},

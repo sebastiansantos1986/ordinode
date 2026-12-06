@@ -28,3 +28,15 @@ Port of PatchOps `integrations/cve-feeds.mjs` (SOFA, MSRC CVRF, CISA KEV).
 
 None blocking. `core.FeedState.FetchedAt` is the time of the refresh that
 produced the state.
+
+## Issue #15 (scanner accuracy)
+
+* `ParseCVRF` keys rows by the product's release (`ProductBuild`), not
+  blindly by FixedBuild; keeps the product name and a hotpatch flag.
+  `IndexMSRCMonths` applies servicing branches (static pairs + pairs that
+  share KB and UBR on >= 3 CVEs) and records `Month`, `Via`,
+  `ListedUBR` for diagnostics. Month state carries `parser`
+  (`msrcParserVersion`); months parsed by an older parser are downloaded
+  again on the next refresh.
+* `OSFeedSummary` / `ExplainOS` (explain.go) implement
+  `core.OSVulnExplainer` for `GET posture/vulnerabilities/diagnose`.

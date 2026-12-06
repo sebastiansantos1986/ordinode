@@ -60,6 +60,8 @@ func routeURL(r FleetRoute) string {
 		url += "?q=e/%20Device"
 	case "posture/app-paths.csv":
 		url += "?app=zoom"
+	case "posture/vulnerabilities/diagnose":
+		url += "?device=x1&product=chrome"
 	}
 	return url
 }
@@ -543,4 +545,17 @@ func TestPostureSummaryAndDevices(t *testing.T) {
 	f.posture.err = fmt.Errorf("%w: risk must be ...", core.ErrInvalid)
 	wantError(t, h.do("GET", "/api/v1/posture/devices?risk=extreme", nil), 400, "bad_request")
 	wantError(t, h.do("GET", "/api/v1/posture/summary", nil), 400, "bad_request")
+}
+
+// Issue #15: the diagnostic passes its parameters through and validates limit.
+func TestPostureVulnDiagnoseRoute(t *testing.T) {
+	h := newHarness(t)
+	f := withFleet(h)
+	w := h.do("GET", "/api/v1/posture/vulnerabilities/diagnose?device=PC-0042&product=Windows%20build%2026200&bucket=ordinode_only&cve=CVE-2026-1&limit=50", nil)
+	wantStatus(t, w, 200)
+	if !f.posture.has("Diagnose(PC-0042|Windows build 26200|ordinode_only|CVE-2026-1|50)") {
+		t.Fatalf("calls %v", f.posture.calls)
+	}
+	wantError(t, h.do("GET", "/api/v1/posture/vulnerabilities/diagnose?device=x&limit=-1", nil), 400, "bad_request")
+	wantStatus(t, h.do("POST", "/api/v1/posture/vulnerabilities/diagnose?device=x", nil), 405)
 }
