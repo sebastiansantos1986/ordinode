@@ -29,7 +29,12 @@
 // Merge (Merge): group by DeviceKey (serial via core.NormalizeSerial, else
 // short hostname, else source id). Every record of an Ordinode Device (mdm
 // and agent records with the same Device.ID) always lands in the same group,
-// and the group's FleetDevice.ID is that Device.ID. Field precedence per
+// and the group's FleetDevice.ID is that Device.ID. Agent records never key
+// by what they report; an agent-only device joins a Jamf / Intune /
+// CrowdStrike group only by the corroborated serial rule of
+// joinAgentOnlyDevices (serial + hostname or model, one claimant, no MDM
+// record; agent fallback-only for every field; "serial_claim" conflict
+// when refused). Field precedence per
 // platform: macOS mdm > jamf > agent > intune > crowdstrike; Windows
 // intune > mdm > agent > crowdstrike > jamf; first non-empty wins. OS
 // version: freshest precise record, approximate (CrowdStrike) only fills

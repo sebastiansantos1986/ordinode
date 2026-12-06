@@ -573,7 +573,12 @@ install commands for viewers.
    managed or already has an active agent: the claim waits on a placeholder
    device for an admin (Link review, §9 #1), its serial is ignored by the
    posture merge, and MDM adoption of agent-only devices needs a bound token
-   or an approval. Device-bound tokens are recommended for MDM-managed
+   or an approval. The agent of an agent-only device joins a Jamf / Intune /
+   CrowdStrike record (never an Ordinode MDM device) only when the serial
+   matches, exactly one agent claims it and the hostname or hardware model
+   agrees (or, with a serial-matching token, nothing contradicts); the
+   external source then wins every field and the agent only fills gaps
+   (`internal/posture/engine.go` joinAgentOnlyDevices). Device-bound tokens are recommended for MDM-managed
    fleets.
 6. **Single replica.** The source scheduler, feeds refresh, posture cache and
    enroll rate limit are in-process. This matches Ordinode's existing
