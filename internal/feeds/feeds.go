@@ -176,6 +176,10 @@ func (s *Service) Load(ctx context.Context) error {
 			s.log.Warn("feeds: ignoring unreadable saved state", "feed", kind, "err", err)
 			continue
 		}
+		if kind == core.FeedApple && !s.sofaLoadedWithModels() {
+			// Served, but due now: re-parse for the model lists.
+			continue
+		}
 		loaded++
 		if st.FetchedAt != nil && (oldest == nil || st.FetchedAt.Before(*oldest)) {
 			t := *st.FetchedAt
@@ -200,6 +204,13 @@ func (s *Service) restore(st *core.FeedState) error {
 			return err
 		}
 		s.sofa, s.sofaETag, s.sofaMod = d, st.ETag, st.LastModified
+		if !sofaHasModels(d) {
+			// Saved by a version that did not read SupportedModels (or
+			// from a feed without them): forget the validators so the
+			// next refresh downloads and parses the feed again instead
+			// of getting "304 Not Modified" and keeping no model list.
+			s.sofaETag, s.sofaMod = "", ""
+		}
 		s.osCache = nil
 	case core.FeedMicrosoft:
 		var m map[string]msrcMonthState
@@ -229,6 +240,22 @@ func (s *Service) restore(st *core.FeedState) error {
 		c.restore(st.Capability)
 	}
 	return nil
+}
+
+func (s *Service) sofaLoadedWithModels() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return sofaHasModels(s.sofa)
+}
+
+// sofaHasModels reports whether any major of d has a supported-model list.
+func sofaHasModels(d SOFAData) bool {
+	for _, line := range d {
+		if len(line.Models) > 0 {
+			return true
+		}
+	}
+	return false
 }
 
 func indexMonths(m map[string]msrcMonthState) MSRCIndex {

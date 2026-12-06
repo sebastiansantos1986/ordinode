@@ -143,7 +143,7 @@ func TestDiscoversCloudPagesHostsAndSkipsServers(t *testing.T) {
 		case "cursor-2":
 			return respond(w, 200, map[string]any{"meta": map[string]any{"pagination": map[string]any{"total": 3}}, "resources": []any{
 				map[string]any{"device_id": "c", "hostname": "MAC-1", "system_serial_number": "C02X00001", "platform_name": "Mac", "major_version": "15", "minor_version": "6",
-					"product_type_desc": "Workstation", "reduced_functionality_mode": "yes", "status": "contained", "tags": []any{"FalconGroupingTags/IT"}},
+					"system_product_name": "MacBookPro14,1", "product_type_desc": "Workstation", "reduced_functionality_mode": "yes", "status": "contained", "tags": []any{"FalconGroupingTags/IT"}},
 			}})
 		}
 		return false
@@ -176,6 +176,9 @@ func TestDiscoversCloudPagesHostsAndSkipsServers(t *testing.T) {
 	mac := recs[1]
 	if !mac.Sensor.RFM || !mac.Sensor.Contained || mac.SerialNumber != "C02X00001" || mac.OS.Version != "15.6" || !mac.OSApproximate || mac.Sensor.Tags[0] != "FalconGroupingTags/IT" {
 		t.Fatalf("mac %+v sensor %+v", mac, mac.Sensor)
+	}
+	if mac.Model != "MacBookPro14,1" || mac.ModelIdentifier != "MacBookPro14,1" || recs[0].ModelIdentifier != "" {
+		t.Fatalf("model identifier: mac %q/%q win %q", mac.Model, mac.ModelIdentifier, recs[0].ModelIdentifier)
 	}
 	if mac.AppsCollected || mac.VulnerabilitiesCollected {
 		t.Fatal("apps/CVEs disabled: not collected")

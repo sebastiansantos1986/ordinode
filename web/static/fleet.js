@@ -551,7 +551,18 @@
         (fd.issues || []).length ? h('ul', { class: 'issue-list' }, fd.issues.map(function (i) {
           return h('li', null, sevPill(i.severity), h('div', null, h('b', { text: i.title }), i.detail ? h('div', { class: 'cell-sub', text: i.detail }) : null));
         })) : h('p', { class: 'text-green', text: 'No open issues.' }))));
-    out.push(tableCard('Seen by', table('tbl-min-560', 'Sources', ['Source', 'Source ID', 'Last check-in', 'OS version', 'State'], srcRows, 'No source reports this device.')));
+    // OS versions the sources disagree on; "rollback": the most recent
+    // report is lower than the version used (reimaged or restored?).
+    var osConf = (fd.conflicts || []).filter(function (c) { return c.field === 'os_version'; }).map(function (c) {
+      var used = (c.values || {})[c.used];
+      var others = Object.keys(c.values || {}).filter(function (k) { return k !== c.used; }).map(function (k) {
+        return (O.SOURCE_LABELS[k] || k) + ' reports ' + c.values[k];
+      });
+      return h('p', { class: 'small text-orange', role: 'note' }, 'OS versions differ: ' + (O.SOURCE_LABELS[c.used] || c.used) + ' ' + used + ' is used; ' + others.join(', ') +
+        (c.note === 'rollback' ? '. That is the most recent report and it is lower: if the device was reimaged or restored, its vulnerabilities are those of the lower version.' : '.'));
+    });
+    out.push(tableCard('Seen by', table('tbl-min-560', 'Sources', ['Source', 'Source ID', 'Last check-in', 'OS version', 'State'], srcRows, 'No source reports this device.'),
+      osConf.length ? h('div', null, osConf) : null));
     if ((fd.apps_behind || []).length) {
       out.push(tableCard('Applications behind target', table('tbl-min-560', 'Applications behind target', ['Application', 'Installed', 'Target', 'Severity'], fd.apps_behind.map(function (a) {
         return h('tr', null, h('td', { text: a.name }), h('td', { text: a.version }), h('td', null, a.target_version, h('div', { class: 'cell-sub', text: a.target_source === 'approved_baseline' ? 'approved baseline' : 'newest on your devices' })), h('td', null, sevPill(a.severity)));
@@ -2693,7 +2704,11 @@
       if (x.target) kids.push(h('span', { 'aria-hidden': 'true', text: ' → ' }), srOnly(' should move to '), h('b', { class: 'mono', text: x.target }));
       var why = '';
       if (x.status === 'unsupported') why = 'runs macOS ' + x.hardware_max_major + ' at most: replace it';
-      else if (x.status === 'major_upgrade') why = 'macOS ' + x.major + ' no longer gets security fixes' + (x.hardware === 'unknown' ? ' · hardware support unknown' : '');
+      else if (x.status === 'major_upgrade' && x.check_hardware) {
+        // Model unknown: the target stays on its own macOS; a newer one may not install.
+        why = 'macOS ' + x.major + ' no longer gets security fixes · check the hardware' +
+          (x.major_target ? ': macOS ' + String(x.major_target).split('.')[0] + ' only if this model supports it' : '');
+      } else if (x.status === 'major_upgrade') why = 'macOS ' + x.major + ' no longer gets security fixes' + (x.hardware === 'unknown' ? ' · hardware support unknown' : '');
       else if (x.status === 'up_to_date' && x.major_target) why = 'macOS ' + String(x.major_target).split('.')[0] + ' available';
       return h('td', null, h('div', null, kids), h('div', { class: 'cell-sub' }, macUpdateStatus(x.status), why ? (x.status === 'up_to_date' ? ' · ' : ' ') + why : null));
     }
@@ -2814,7 +2829,8 @@
         h('p', { class: 'small', text: 'Current version: the macOS version Ordinode MDM, Jamf, the Ordinode Agent, Intune or CrowdStrike reports (the most precise and freshest source wins; the source is named under the version).' }),
         h('p', { class: 'small', text: 'Target: the latest security release of the same major in Apple’s release data (the SOFA feed). A major more than two releases behind the newest no longer gets security fixes; then the target is the newest major the Mac can run.' }),
         h('p', { class: 'small', text: 'CVEs closed: the open OS vulnerabilities on the Mac (Apple security releases and CrowdStrike) that the target fixes. Exploited: those on the CISA Known Exploited Vulnerabilities list or that Apple says may have been actively exploited.' }),
-        h('p', { class: 'small', text: 'Hardware: Apple’s list of supported models per macOS (SOFA). When a Mac’s model is not in the list, hardware support is shown as unknown.' }),
+        h('p', { class: 'small', text: 'Hardware: Apple’s list of supported models per macOS (SOFA), found by the model identifier any source reports (for example MacBookPro14,1) or by the model name. ' +
+          'When the model is not known, hardware support is unknown and the target stays on the Mac’s own macOS until you check which macOS the hardware can run.' }),
         h('p', { class: 'small' }, 'More in the Knowledge Base: ', h('a', { href: '#/help/macos-updates', text: 'Find Macs that need a macOS update' }), '.')));
     return load();
   }

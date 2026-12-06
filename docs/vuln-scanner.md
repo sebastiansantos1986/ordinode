@@ -150,6 +150,22 @@ DisplayVersion 3.12.1150.0 -> 3.12.1) and Java ("Java 8 Update 471" ->
   YY.NNN.3xxxx), so a Classic 2020 Reader is not matched by a continuous
   range "< 25.001.x". NVD state saved before is re-downloaded in full
   once (schema 2) and served meanwhile.
+* CVEs NVD has not analyzed yet (issue #15, `internal/intel/derive.go`):
+  the CPE query only returns CVEs with a configuration, so after the CPE
+  queries two more NVD queries (`keywordSearch=Google Chrome` /
+  `keywordSearch=Firefox` with `pubStartDate` / `pubEndDate` over the last
+  119 days, at most 6 pages each) read the CVEs that have no
+  configuration (Received, Awaiting Analysis, Deferred) and derive the
+  range from the description, only in these vendors' fixed forms:
+  Google "Google Chrome [on Windows|Mac] prior to A.B.C.D" (one version;
+  Android / iOS / Linux / ChromeOS builds ignored; severity from
+  "(Chromium security severity: X)" without CVSS) and Mozilla "This
+  vulnerability affects Firefox < N, Firefox ESR < M, ..." (Firefox and
+  Firefox ESR; one range per ESR line when several are listed;
+  Thunderbird and Firefox for iOS ignored). Such entries are marked
+  (`Derived`), never replace NVD's own ranges and are dropped once NVD
+  analyzes or rejects the CVE; the diagnostic's `app_evidence` says
+  "derived from description" (reason, range text, `derived`).
 * A device is affected by a CVE when one of its ranges contains the
   installed version; the fix is the highest `versionEndExcluding` of the
   matching ranges ("Update Google Chrome to 142.0.7444.175 or later").
@@ -158,6 +174,16 @@ DisplayVersion 3.12.1150.0 -> 3.12.1) and Java ("Java 8 Update 471" ->
   Windows 10/11 -> MSRC CVEs whose fixing UBR for the device's build is
   newer than its UBR, with the KB. Majors / builds the feeds do not know
   give no findings ("unknown", not "clean").
+* macOS updates (issue #27) hardware support: SOFA `SupportedModels`
+  per major, looked up by any source's model identifier (Ordinode MDM,
+  Jamf `hardware.modelIdentifier`, CrowdStrike `system_product_name`,
+  Intune `model`, also read from the raw source records), then the
+  marketing name exactly, then by words when every matching listed model
+  agrees on the newest major ("MacBook Pro (16-inch, 2021)"). An
+  identifier older than every listed one of its family is unsupported.
+  Unknown hardware on an unsupported major: target = last release of its
+  own major, `check_hardware`. SOFA state saved without model lists is
+  downloaded again (no ETag) on the next refresh.
 * MSRC rows (issue #15): only Windows 10/11 client products (no Server,
   no hotpatch-only Server editions). The build of a row is the product's
   own release ("Windows 11 Version 25H2" = 26200, "Windows 10 Version
@@ -181,12 +207,22 @@ DisplayVersion 3.12.1150.0 -> 3.12.1) and Java ("Java 8 Update 471" ->
 * OS version used (issue #15): among the device's records with a precise
   version (Intune osVersion, Ordinode MDM, agent, CrowdStrike
   kernel_version / os_build with UBR, Jamf), the highest version reported
-  within 14 days of the device's newest check-in. Before, the freshest
-  record won, then source priority: Intune's osVersion, which can lag
-  the installed update by days, often hid the UBR CrowdStrike or the
-  agent already reported. On a device enrolled in Ordinode MDM the agent
-  is still only the fallback. CrowdStrike's build without UBR
-  ("26200") only fills gaps.
+  within 7 days (was 14) of the device's newest check-in. Before, the
+  freshest record won, then source priority: Intune's osVersion, which
+  can lag the installed update by days, often hid the UBR CrowdStrike or
+  the agent already reported. On a device enrolled in Ordinode MDM the
+  agent is still only the fallback. CrowdStrike's build without UBR
+  ("26200") only fills gaps, and a precise Windows version without UBR
+  ("10.0.26200") never beats one with a UBR ("10.0.26100.7171").
+  Rollback: when the device's most recent precise report is lower than
+  the version used (reimaged, restored, or a stale source with a higher
+  version still in the window), the device gets an `os_version` conflict
+  with `note: "rollback"` (`FleetDevice.Conflicts`, shown on the device
+  page under "Seen by"). Why 7 days: precise sources report at least
+  daily while a device is on, and the window is relative to the device's
+  own newest report (a laptop off for a month is unaffected); a longer
+  window only keeps a reimaged device on its old version, with its CVEs
+  hidden, for longer.
 * OS "current" (posture): for a build MSRC publishes, the latest
   security UBR is MSRC's, not the highest UBR in the fleet (an optional
   preview update on a few PCs no longer marks every other PC "update
@@ -218,10 +254,11 @@ DisplayVersion 3.12.1150.0 -> 3.12.1) and Java ("Java 8 Update 471" ->
   tested with recorded responses (internal/intel tests), never live.
 * NVD analysis lag: a CVE NVD has not analyzed yet has no CPE
   configuration, so the CPE query does not return it; CrowdStrike reports
-  it from vendor data. Recent Chrome / Firefox CVEs show as
-  CrowdStrike-only for days or weeks (not fixable by matching; a
-  description-based fallback for Chrome "prior to X" / Mozilla "< X"
-  texts is the next step).
+  it from vendor data. Chrome and Firefox / Firefox ESR are covered by
+  the description fallback (Matching rules); other products' recent CVEs
+  still show as CrowdStrike-only until NVD analyzes them. The fallback
+  is tested on recorded descriptions only (no NVD access from the build
+  workspace): the keyword query's live result size is not measured.
 * Optional components and editions: MSRC lists Windows client fixes per
   release and architecture, not per edition or installed feature. A CVE
   in Hyper-V, RRAS, or another feature a PC does not have counts as open

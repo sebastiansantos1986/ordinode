@@ -251,7 +251,12 @@ func TestServiceRefresh(t *testing.T) {
 		t.Fatalf("after incremental %+v", vs)
 	}
 	mu.Lock()
-	last := queries[len(queries)-1]
+	last := ""
+	for _, q := range queries {
+		if strings.Contains(q, "virtualMatchString=cpe%3A2.3%3Aa%3Agoogle%3Achrome") {
+			last = q // the last Chrome CPE query (recent keyword queries follow)
+		}
+	}
 	mu.Unlock()
 	if !strings.Contains(last, "lastModStartDate") {
 		t.Fatalf("second sync should be incremental: %s", last)

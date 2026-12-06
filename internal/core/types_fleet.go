@@ -556,6 +556,8 @@ type FleetDevice struct {
 	// Conflicts lists fields where the Ordinode Agent reports something
 	// else than the device's other sources. On an MDM-managed device the
 	// agent never overrides MDM's OS and app data; its value is shown here.
+	// Also an "os_version" rollback: the most recent report of any source
+	// is lower than the OS version used.
 	Conflicts []SourceConflict `json:"conflicts,omitempty"`
 
 	// Evaluation.
@@ -597,9 +599,11 @@ type MacOSUpdate struct {
 	SecurityTarget string `json:"security_target,omitempty"`
 	// MajorTarget: latest release of the newest major this Mac can run
 	// (newest major when the hardware is unknown), when it is a newer major.
+	// Never the Target of a Mac whose hardware is unknown (CheckHardware).
 	MajorTarget string `json:"major_target,omitempty"`
 	// Target: the release to move to (SecurityTarget, or MajorTarget when
-	// the major is no longer supported). "" when up to date or unknown.
+	// the major is no longer supported and the hardware is known to run
+	// it). "" when up to date or unknown.
 	Target string `json:"target,omitempty"`
 	// TargetFrom: "apple" (SOFA feed) or "fleet" (newest version seen on
 	// other Macs, when the feed is not loaded).
@@ -611,8 +615,18 @@ type MacOSUpdate struct {
 	ExploitedClosed int `json:"exploited_closed"`
 	// Hardware: supported (can run a macOS that still gets security
 	// fixes), unsupported, or unknown (model not in the SOFA model list).
+	// An identifier older than every listed model of its family
+	// ("MacBookPro11,1") is unsupported with HardwareMaxMajor one below the
+	// oldest major the list covers.
 	Hardware         string `json:"hardware"`
 	HardwareMaxMajor int    `json:"hardware_max_major,omitempty"`
+	// HardwareModel: the model identifier or marketing name the hardware
+	// support was found by ("MacBookPro14,1").
+	HardwareModel string `json:"hardware_model,omitempty"`
+	// CheckHardware: the Mac is on a major Apple no longer fixes and its
+	// model is unknown, so Target stays on its own major (a newer major
+	// may not install); MajorTarget is the newest macOS if it does.
+	CheckHardware bool `json:"check_hardware,omitempty"`
 }
 
 // SourceConflict is one field whose value differs between sources of a
@@ -622,6 +636,9 @@ type SourceConflict struct {
 	Field  string                `json:"field"` // "os_version" | "encrypted" | "apps" | "hostname" | "serial_number"
 	Used   SourceKind            `json:"used"`
 	Values map[SourceKind]string `json:"values"`
+	// Note: "rollback" when the device's most recent OS report is lower
+	// than the version used (reimage, restore or stale source).
+	Note string `json:"note,omitempty"`
 }
 
 // FleetDeviceSummary is the list form of FleetDevice (PatchOps

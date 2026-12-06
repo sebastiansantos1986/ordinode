@@ -62,7 +62,10 @@
 // FleetDevice.MacOSUpdate from the same OS baselines (status up_to_date |
 // security_update | major_upgrade | unsupported | unknown, the target
 // release, OS CVEs it closes and how many are exploited, Apple support of
-// the major, hardware support from SOFA SupportedModels); OSUpdates /
+// the major, hardware support from SOFA SupportedModels by any source's
+// model identifier, else the marketing name; unknown hardware on an
+// unsupported major keeps the target on its own major, CheckHardware);
+// OSUpdates /
 // WriteOSUpdatesCSV / WriteJamfSerialsCSV serve GET /posture/os-updates.
 //
 // Caching and history: stale-while-revalidate (issue #12, see
