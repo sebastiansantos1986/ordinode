@@ -708,12 +708,14 @@ func TestSOFAStateWithoutModelsIsDownloadedAgain(t *testing.T) {
 	old, _ := json.Marshal(SOFAData{26: {Name: "Tahoe 26", Latest: "26.7.3", Releases: []SOFARelease{}}})
 	store := &memStore{}
 	_ = store.PutFeedState(context.Background(), &core.FeedState{Kind: core.FeedApple, ETag: `"sofa-1"`, FetchedAt: &now, Data: old})
-	s, _ := New(Config{Enabled: true, Store: store, URLs: f.urls(), Clock: core.NewFixedClock(now.Add(48 * time.Hour))})
+	_ = store.PutFeedState(context.Background(), &core.FeedState{Kind: core.FeedKEV, FetchedAt: &now, Data: json.RawMessage(`[]`)})
+	_ = store.PutFeedState(context.Background(), &core.FeedState{Kind: core.FeedMicrosoft, FetchedAt: &now, Data: json.RawMessage(`{}`)})
+	s, _ := New(Config{Enabled: true, Store: store, URLs: f.urls(), Clock: core.NewFixedClock(now.Add(time.Hour))})
 	if err := s.Load(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if s.Baselines().MacModelMajors != nil {
-		t.Fatal("old state has no models")
+	if s.Baselines().MacModelMajors != nil || !s.Ready() || !s.Due() {
+		t.Fatal("old state without models: served, and due at once")
 	}
 	if err := s.Refresh(context.Background(), true); err != nil {
 		t.Fatal(err)
@@ -726,11 +728,11 @@ func TestSOFAStateWithoutModelsIsDownloadedAgain(t *testing.T) {
 		!reflect.DeepEqual(m["macbook air (13-inch, m4, 2025)"], []int{27, 26, 15}) {
 		t.Fatalf("models = %v %v %v", m["macbookpro14,1"], m["mac17,3"], m["macbook air (13-inch, m4, 2025)"])
 	}
-	// Saved again with models: the next refresh is conditional.
-	second, _ := New(Config{Enabled: true, Store: store, URLs: f.urls(), Clock: core.NewFixedClock(now.Add(96 * time.Hour))})
+	// Saved again with models: not due right away, next refresh conditional.
+	second, _ := New(Config{Enabled: true, Store: store, URLs: f.urls(), Clock: core.NewFixedClock(now.Add(time.Hour))})
 	_ = second.Load(context.Background())
-	if second.Baselines().MacModelMajors == nil {
-		t.Fatal("models restored")
+	if second.Baselines().MacModelMajors == nil || second.Due() {
+		t.Fatal("models restored, not due")
 	}
 	_ = second.Refresh(context.Background(), true)
 	if reqs := f.take(); !contains(reqs, `/sofa "sofa-1"`) {

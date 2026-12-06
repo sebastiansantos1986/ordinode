@@ -176,6 +176,10 @@ func (s *Service) Load(ctx context.Context) error {
 			s.log.Warn("feeds: ignoring unreadable saved state", "feed", kind, "err", err)
 			continue
 		}
+		if kind == core.FeedApple && !s.sofaLoadedWithModels() {
+			// Served, but due now: re-parse for the model lists.
+			continue
+		}
 		loaded++
 		if st.FetchedAt != nil && (oldest == nil || st.FetchedAt.Before(*oldest)) {
 			t := *st.FetchedAt
@@ -236,6 +240,12 @@ func (s *Service) restore(st *core.FeedState) error {
 		c.restore(st.Capability)
 	}
 	return nil
+}
+
+func (s *Service) sofaLoadedWithModels() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return sofaHasModels(s.sofa)
 }
 
 // sofaHasModels reports whether any major of d has a supported-model list.
