@@ -334,7 +334,13 @@ func TestOSRollbackConflict(t *testing.T) {
 	// The agent's OS conflict already covers the agent's lower report.
 	ag := base(core.SourceAgent, "ag-9", "10.0.26100.1742", time.Hour)
 	ag.TrustSerial = true
-	d = Merge([]core.SourceRecord{base(core.SourceIntune, "in-9", "10.0.26200.9711", 3*24*time.Hour), ag}, nil)[0]
+	// The agent belongs to an agent-only Ordinode device that joins the
+	// Intune record (same serial and hostname; posture.Merge, Shield).
+	out := Merge([]core.SourceRecord{base(core.SourceIntune, "in-9", "10.0.26200.9711", 3*24*time.Hour), ag}, map[string]string{"agent:ag-9": "dev-9"})
+	if len(out) != 1 {
+		t.Fatalf("agent not joined: %d devices", len(out))
+	}
+	d = out[0]
 	if len(d.Conflicts) != 1 || d.Conflicts[0].Note != "" {
 		t.Fatalf("agent conflict once: %+v", d.Conflicts)
 	}

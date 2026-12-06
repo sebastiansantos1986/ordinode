@@ -360,17 +360,13 @@ var reHostSuffix = regexp.MustCompile(`\.local$|\..*$`)
 //
 // Ordinode Agent records never correlate by what the agent reports (serial
 // number, hostname): anyone holding an unbound agent token can claim
-// those. Their key is their own ("src:agent:<id>"); Merge attaches an
-// agent to another record only through the Ordinode Device it is linked
-// to (deviceIDs), i.e. a device-bound token, an approved link or an MDM
-// adoption.
+// those. Their key is their own ("src:agent:<id>"), also with TrustSerial;
+// Merge attaches an agent to another record only through the Ordinode
+// Device it is linked to (deviceIDs: a device-bound token, an approved
+// link or an MDM adoption), or, for the agent of an agent-only device,
+// through the corroborated serial match of joinAgentOnlyDevices.
 func DeviceKey(r core.SourceRecord) string {
 	if r.Source == core.SourceAgent {
-		// Serial-trusted agents (fleet rollout tokens) match by serial
-		// only, never by hostname.
-		if s := core.NormalizeSerial(r.SerialNumber); r.TrustSerial && s != "" {
-			return "sn:" + s
-		}
 		return "src:" + string(r.Source) + ":" + r.SourceID
 	}
 	if s := core.NormalizeSerial(r.SerialNumber); s != "" {
@@ -501,11 +497,13 @@ func timeOrZero(t *time.Time) int64 {
 // Ordinode Device.ID so those groups get it as FleetDevice.ID.
 //
 // External and MDM records correlate by serial / hostname (DeviceKey). An
-// agent record joins only the group of the MDM record of the Ordinode
-// Device it is linked to (its deviceIDs entry); an agent of an agent-only
-// device, a pending-link placeholder or without a device stays alone (key
-// "dev:<device ID>" or "src:agent:<id>"), whatever serial or hostname it
-// reports.
+// agent record joins the group of the MDM record of the Ordinode Device it
+// is linked to (its deviceIDs entry). The agent(s) of an agent-only device
+// (linked device without an MDM record, key "dev:<device ID>") join a
+// Jamf / Intune / CrowdStrike record only under the corroborated serial
+// rule of joinAgentOnlyDevices; a pending-link placeholder (no serial) or
+// an agent without a device stays alone ("src:agent:<id>"), whatever
+// serial or hostname it reports.
 func Merge(records []core.SourceRecord, deviceIDs map[string]string) []core.FleetDevice {
 	keys := make([]string, len(records))
 	devOf := make([]string, len(records))
@@ -537,11 +535,19 @@ func Merge(records []core.SourceRecord, deviceIDs map[string]string) []core.Flee
 		}
 		groups[k] = append(groups[k], i)
 	}
+	j := joinAgentOnlyDevices(records, groups)
 	out := make([]core.FleetDevice, 0, len(order))
 	for _, key := range order {
+		if _, gone := j.moved[key]; gone {
+			continue
+		}
+		idx := append([]int(nil), groups[key]...)
+		for _, from := range j.joined[key] {
+			idx = append(idx, groups[from]...)
+		}
 		var group []*core.SourceRecord
 		deviceID, mdmDeviceID := "", ""
-		for _, i := range groups[key] {
+		for _, i := range idx {
 			group = append(group, &records[i])
 			if devOf[i] == "" {
 				continue
@@ -556,10 +562,11 @@ func Merge(records []core.SourceRecord, deviceIDs map[string]string) []core.Flee
 		if mdmDeviceID != "" {
 			deviceID = mdmDeviceID
 		}
-		d := mergeGroup(key, group)
+		d := mergeGroup(key, group, len(j.joined[key]) > 0)
 		if d.Platform != "macos" && d.Platform != "windows" {
 			continue
 		}
+		d.Conflicts = append(d.Conflicts, j.conflicts[key]...)
 		d.DeviceID = deviceID
 		d.ID = "ext:" + key
 		if deviceID != "" {
@@ -570,7 +577,190 @@ func Merge(records []core.SourceRecord, deviceIDs map[string]string) []core.Flee
 	return out
 }
 
-func mergeGroup(key string, group []*core.SourceRecord) core.FleetDevice {
+// Correlation of agent-only devices with external sources (issue #27
+// follow-up, "both worlds": the Ordinode Agent beside Jamf / Intune /
+// CrowdStrike, no Ordinode MDM).
+//
+// The agent reports its serial number, hostname and model itself, so all
+// three can be spoofed by anyone holding an unbound agent token. The group
+// "dev:<device ID>" of an agent-only device therefore joins the group
+// "sn:<serial>" of the serial its agent reports only when ALL of these
+// hold:
+//
+//  1. the target group has a Jamf / Intune / CrowdStrike record and NO
+//     Ordinode MDM record (an MDM device is reached only through a
+//     bound token, link review or adoption, never by a claim);
+//  2. exactly one agent-only device reports that serial (two or more:
+//     "ambiguous", none joins: a second agent must not take over, or
+//     push out, the real one);
+//  3. same platform (macos / windows);
+//  4. corroboration from the external record(s): the hostname (short,
+//     case-insensitive) or the hardware model (model / model identifier,
+//     a manufacturer prefix ignored) agrees with at least one of them; or,
+//     for an agent enrolled with a serial-matching token (TrustSerial, the
+//     admin opted in), neither disagrees (the external records report no
+//     hostname and no model to compare).
+//
+// Otherwise both devices stay as they are and each gets a "serial_claim"
+// conflict ("ambiguous" / "uncorroborated"). A joined group keeps the
+// external key and takes the agent-only Device.ID as its ID; mergeGroup
+// then uses the agent only as a fallback for every field (agentFallback).
+
+type agentJoins struct {
+	joined    map[string][]string // target key -> joined "dev:" keys
+	moved     map[string]string   // joined "dev:" key -> target key
+	conflicts map[string][]core.SourceConflict
+}
+
+// agentClaim: what the agent(s) of one agent-only device report.
+type agentClaim struct {
+	key      string // "dev:<device ID>"
+	serial   string // normalized; "" = no (consistent) serial
+	raw      string
+	platform string
+	trusted  bool
+	recs     []*core.SourceRecord
+}
+
+func joinAgentOnlyDevices(records []core.SourceRecord, groups map[string][]int) agentJoins {
+	j := agentJoins{joined: map[string][]string{}, moved: map[string]string{}, conflicts: map[string][]core.SourceConflict{}}
+	var claims []agentClaim
+	bySerial := map[string]int{}
+	for key, idx := range groups {
+		if !strings.HasPrefix(key, "dev:") {
+			continue
+		}
+		c := agentClaim{key: key, trusted: true}
+		for n, i := range idx {
+			r := &records[i]
+			if r.Source != core.SourceAgent {
+				c.serial = "" // not an agent-only device after all
+				break
+			}
+			s := core.NormalizeSerial(r.SerialNumber)
+			if n == 0 {
+				c.serial, c.raw, c.platform = s, r.SerialNumber, r.Platform
+			} else if s != c.serial || r.Platform != c.platform {
+				c.serial = "" // the device's agents disagree
+				break
+			}
+			c.trusted = c.trusted && r.TrustSerial
+			c.recs = append(c.recs, r)
+		}
+		if c.serial == "" {
+			continue
+		}
+		claims = append(claims, c)
+		bySerial[c.serial]++
+	}
+	sort.Slice(claims, func(a, b int) bool { return claims[a].key < claims[b].key }) // deterministic
+	for _, c := range claims {
+		target := "sn:" + c.serial
+		idx, ok := groups[target]
+		if !ok {
+			continue
+		}
+		var ext []*core.SourceRecord
+		eligible := true
+		for _, i := range idx {
+			switch records[i].Source {
+			case core.SourceMDM, core.SourceAgent:
+				eligible = false
+			default:
+				ext = append(ext, &records[i])
+			}
+		}
+		if !eligible || len(ext) == 0 {
+			continue
+		}
+		reason := ""
+		switch {
+		case bySerial[c.serial] > 1:
+			reason = "ambiguous"
+		case !samePlatform(c.platform, ext) || !corroborated(c, ext):
+			reason = "uncorroborated"
+		}
+		if reason == "" {
+			j.joined[target] = append(j.joined[target], c.key)
+			j.moved[c.key] = target
+			continue
+		}
+		cf := core.SourceConflict{Field: "serial_claim", Used: ext[0].Source, Reason: reason,
+			Values: map[core.SourceKind]string{ext[0].Source: ext[0].SerialNumber, core.SourceAgent: c.raw}}
+		j.conflicts[c.key] = append(j.conflicts[c.key], cf)
+		if len(j.conflicts[target]) == 0 || reason == "uncorroborated" {
+			j.conflicts[target] = append(j.conflicts[target], cf) // "ambiguous" once per target
+		}
+	}
+	return j
+}
+
+// samePlatform: the external records that name a desktop platform name
+// the agent's.
+func samePlatform(platform string, ext []*core.SourceRecord) bool {
+	for _, r := range ext {
+		if (r.Platform == "macos" || r.Platform == "windows") && r.Platform != platform {
+			return false
+		}
+	}
+	return true
+}
+
+// corroborated applies rule 4 of joinAgentOnlyDevices.
+func corroborated(c agentClaim, ext []*core.SourceRecord) bool {
+	hostKnown, modelKnown := false, false
+	for _, a := range c.recs {
+		ah := shortHostname(a.Hostname)
+		am := []string{normModel(a.Model), normModel(a.ModelIdentifier)}
+		for _, e := range ext {
+			if eh := shortHostname(e.Hostname); eh != "" && ah != "" {
+				hostKnown = true
+				if eh == ah {
+					return true
+				}
+			}
+			for _, em := range []string{normModel(e.Model), normModel(e.ModelIdentifier)} {
+				for _, x := range am {
+					if em == "" || x == "" {
+						continue
+					}
+					modelKnown = true
+					if sameModel(x, em) {
+						return true
+					}
+				}
+			}
+		}
+	}
+	return c.trusted && !hostKnown && !modelKnown
+}
+
+// shortHostname: lower-case host name without domain / ".local".
+func shortHostname(h string) string {
+	return strings.TrimSpace(reHostSuffix.ReplaceAllString(strings.ToLower(h), ""))
+}
+
+func normModel(s string) string {
+	return reWhitespaces.ReplaceAllString(strings.ToLower(strings.TrimSpace(s)), " ")
+}
+
+// sameModel: equal normalized models, or one is the other with a
+// manufacturer prefix ("dell inc. latitude 7440" / "latitude 7440").
+func sameModel(a, b string) bool {
+	if a == b {
+		return true
+	}
+	if len(a) < len(b) {
+		a, b = b, a
+	}
+	return len(b) >= 4 && strings.HasSuffix(a, " "+b)
+}
+
+// mergeGroup merges one group. agentFallback (an agent-only device joined
+// to external records by serial, see joinAgentOnlyDevices): every other
+// source wins every field, including OS version, app inventory, KBs and
+// the last check-in; the agent only fills gaps.
+func mergeGroup(key string, group []*core.SourceRecord, agentFallback bool) core.FleetDevice {
 	platform := group[0].Platform
 	for _, r := range group {
 		if r.Platform == "macos" || r.Platform == "windows" {
@@ -583,12 +773,28 @@ func mergeGroup(key string, group []*core.SourceRecord) core.FleetDevice {
 		priority = defaultPriority
 	}
 	ordered := append([]*core.SourceRecord(nil), group...)
+	if agentFallback {
+		priority = agentLast(priority)
+	}
 	sort.SliceStable(ordered, func(i, j int) bool {
 		return sourceIndex(priority, ordered[i].Source) < sourceIndex(priority, ordered[j].Source)
 	})
 	byTime := append([]*core.SourceRecord(nil), group...)
-	sort.SliceStable(byTime, func(i, j int) bool { return timeOrZero(byTime[i].LastCheckIn) > timeOrZero(byTime[j].LastCheckIn) })
+	sort.SliceStable(byTime, func(i, j int) bool {
+		if agentFallback && (byTime[i].Source == core.SourceAgent) != (byTime[j].Source == core.SourceAgent) {
+			return byTime[j].Source == core.SourceAgent // agent's check-in only without another source's
+		}
+		return timeOrZero(byTime[i].LastCheckIn) > timeOrZero(byTime[j].LastCheckIn)
+	})
 	freshest := byTime[0]
+	if agentFallback && freshest.LastCheckIn == nil {
+		for _, r := range byTime {
+			if r.LastCheckIn != nil {
+				freshest = r
+				break
+			}
+		}
+	}
 	first := func(pick func(r *core.SourceRecord) string) string {
 		for _, r := range ordered {
 			if v := pick(r); v != "" {
@@ -615,7 +821,8 @@ func mergeGroup(key string, group []*core.SourceRecord) core.FleetDevice {
 	}
 	mdm := bySource(core.SourceMDM)
 	candidates := append([]*core.SourceRecord{freshest}, ordered...)
-	if mdm != nil {
+	agentOSFallback := mdm != nil || agentFallback
+	if agentOSFallback {
 		// On an MDM device the agent's OS never overrides another source:
 		// it is only the fallback (conflicts are listed below).
 		var other, agent []*core.SourceRecord
@@ -628,7 +835,7 @@ func mergeGroup(key string, group []*core.SourceRecord) core.FleetDevice {
 		}
 		candidates = append(other, agent...)
 	}
-	osSource := pickOSSource(ordered[0], candidates, mdm != nil)
+	osSource := pickOSSource(ordered[0], candidates, agentOSFallback)
 	osVersion := osSource.OS.Version
 	if platform == "macos" {
 		osVersion = reMacPointZero.ReplaceAllString(osVersion, "$1")
@@ -723,9 +930,16 @@ func mergeGroup(key string, group []*core.SourceRecord) core.FleetDevice {
 	if !ok {
 		apps = append([]core.SourceKind{core.SourceAgent}, priority...)
 	}
-	if mdm != nil {
+	switch {
+	case agentFallback:
+		apps = agentLast(apps)
+	case mdm != nil:
 		// MDM's app inventory wins over the agent's on an MDM device.
 		apps = agentAfterMDM(apps)
+	}
+	gapOrder := group // vulnerabilities and KBs: first record that has them
+	if agentFallback {
+		gapOrder = ordered
 	}
 	for _, k := range apps {
 		for _, r := range group {
@@ -739,13 +953,13 @@ func mergeGroup(key string, group []*core.SourceRecord) core.FleetDevice {
 			break
 		}
 	}
-	for _, r := range group {
+	for _, r := range gapOrder {
 		if r.VulnerabilitiesCollected {
 			d.Vulnerabilities = append([]core.Vulnerability{}, r.Vulnerabilities...)
 			break
 		}
 	}
-	for _, r := range group {
+	for _, r := range gapOrder {
 		if r.KBsCollected {
 			d.ReportedKBs = append([]string{}, r.ReportedKBs...)
 			d.ReportedKBsAt = copyTime(r.ReportedKBsAt)
@@ -916,6 +1130,17 @@ func pickOSSource(fallback *core.SourceRecord, candidates []*core.SourceRecord, 
 		return precise[0] // unreachable: the newest record is recent
 	}
 	return best
+}
+
+// agentLast returns list with SourceAgent moved to the end.
+func agentLast(list []core.SourceKind) []core.SourceKind {
+	out := make([]core.SourceKind, 0, len(list)+1)
+	for _, k := range list {
+		if k != core.SourceAgent {
+			out = append(out, k)
+		}
+	}
+	return append(out, core.SourceAgent)
 }
 
 // agentAfterMDM returns list with SourceAgent moved right after SourceMDM.

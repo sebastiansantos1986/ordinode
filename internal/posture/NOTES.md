@@ -102,3 +102,25 @@ and `fleet-config.mjs`; `posturetest` ports `sample-fleet.mjs`.
    with `Agent.PendingLink`, so an unconfirmed serial claim never merges the
    agent into the device that owns the serial (integration fix; before, the
    claimed serial merged the placeholder into the real device in posture).
+6. **Agent-only device + Jamf / Intune / CrowdStrike ("both worlds", #27
+   follow-up, Shield).** Before, the agent of an agent-only device always
+   kept its own `dev:` group (even with `TrustSerial`, whose `sn:` key the
+   `dev:` override discarded), so such a Mac/PC was counted twice
+   (devices, posture, macOS updates, scanner comparison, "missing from
+   Jamf/Intune"). `joinAgentOnlyDevices` now moves the `dev:` group into
+   the `sn:<serial>` group of the serial the agent reports when:
+   the target has an external record and no `mdm` record; exactly one
+   agent-only device reports that serial; same platform; and the
+   hostname (short, case-insensitive) or the model (model / model
+   identifier, manufacturer prefix ignored) agrees with an external
+   record, or the agent has `TrustSerial` and the external records give
+   no hostname and no model to compare. Decision: serial matches but
+   hostname AND model both differ -> not joined, also with `TrustSerial`
+   (real hardware reports the model the MDM/EDR sees). Refused claims
+   add a `serial_claim` conflict (`Reason` ambiguous | uncorroborated) to
+   both devices. A joined group keeps the external key, takes the
+   agent-only Device.ID as ID, and `mergeGroup(agentFallback)` puts the
+   agent last for every field, OS (pickOSSource agent-fallback mode),
+   apps, KBs, vulnerabilities and the last check-in. `DeviceKey` of an
+   agent is always `src:agent:<id>` now; agents without a Device never
+   join. Tests: `agentjoin_test.go`.
