@@ -252,23 +252,44 @@ type appRiskScope struct {
 	sources     []string
 }
 
-var appRiskCache struct {
-	sync.Mutex
+// appRiskEntry is the index of one snapshot, built once (once).
+type appRiskEntry struct {
 	snap *core.PostureSnapshot
+	once sync.Once
 	idx  *appRiskIndex
 }
 
-// appRiskFor returns the index of snap, building it once per snapshot
-// (concurrent callers wait for the one build).
+var appRiskCache struct {
+	sync.Mutex
+	cur *appRiskEntry // the newest snapshot asked for
+}
+
+// appRiskFor returns the index of snap, building it once per snapshot:
+// concurrent callers for the same snapshot wait for the one build, callers
+// for another snapshot do not (the build runs outside the cache lock). Only
+// the newest snapshot is cached: a request that read the previous snapshot
+// just before a rebuild published the next one gets an index built for it
+// alone, instead of evicting the newer index (and the one after it then
+// rebuilding that again).
 func appRiskFor(snap *core.PostureSnapshot) *appRiskIndex {
 	appRiskCache.Lock()
-	defer appRiskCache.Unlock()
-	if appRiskCache.snap == snap && appRiskCache.idx != nil {
-		return appRiskCache.idx
+	e := appRiskCache.cur
+	if e == nil || e.snap != snap {
+		if e != nil && snap.GeneratedAt.Before(e.snap.GeneratedAt) {
+			appRiskCache.Unlock()
+			return buildAppRisk(snap)
+		}
+		e = &appRiskEntry{snap: snap}
+		appRiskCache.cur = e
 	}
-	idx := buildAppRisk(snap)
-	appRiskCache.snap, appRiskCache.idx = snap, idx
-	return idx
+	appRiskCache.Unlock()
+	e.once.Do(func() { e.idx = buildAppRisk(snap) })
+	if e.idx == nil {
+		// The build panicked in another caller (once is spent): build
+		// again for this one, so it panics or answers on its own.
+		return buildAppRisk(snap)
+	}
+	return e.idx
 }
 
 // AppRiskID is the stable row ID of an app: "app:<platform>:<slug>.<hash>"

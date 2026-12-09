@@ -5,9 +5,12 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/url"
+	"runtime/debug"
 	"strconv"
 	"sync"
 	"time"
@@ -22,7 +25,7 @@ import (
 //	GET  posture/app-risk.csv        (also GET posture/apps.csv?sort=risk…)
 //	GET  posture/app-risk/summary    donuts and tiles only (dashboard widgets)
 //	GET  posture/app-risk/{id}/devices (also posture/apps/{id}/devices)
-//	POST posture/scan                refresh inventory + feeds (admin; 202)
+//	POST posture/scan                refresh inventory + feeds (not viewers or read-only tokens; 202)
 //	GET  posture/scan                state of the last scan
 //
 // posture/apps and posture/apps.csv already serve the App inventory page
@@ -300,6 +303,17 @@ func (a *API) runScan(parent context.Context, job *scanJob) {
 		a.scans.mu.Unlock()
 	}
 	var err error
+	// The job always ends: a panic in a step (a connector, the feeds, the
+	// posture build) fails the scan instead of taking the server down
+	// and leaving the job "running" (which would throttle every later
+	// scan).
+	defer func() {
+		if r := recover(); r != nil {
+			a.log.Error("api: posture scan panicked", "panic", fmt.Sprint(r), "stack", string(debug.Stack()))
+			err = errors.New("internal error")
+			a.finishScan(job, err)
+		}
+	}()
 	if src := a.cfg.Services.Sources; src != nil && anySourceConfigured(ctx, src) {
 		step("sources")
 		err = src.Sync(ctx, core.SyncRequest{Wait: true})
@@ -316,6 +330,11 @@ func (a *API) runScan(parent context.Context, job *scanJob) {
 		step("posture")
 		_, err = a.cfg.Services.Posture.Snapshot(ctx, true)
 	}
+	a.finishScan(job, err)
+}
+
+// finishScan records the end of job (err nil: done) and wakes its waiters.
+func (a *API) finishScan(job *scanJob, err error) {
 	end := time.Now()
 	a.scans.mu.Lock()
 	job.FinishedAt = &end

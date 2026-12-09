@@ -206,4 +206,32 @@ func TestPostureScan(t *testing.T) {
 		t.Fatalf("%+v", j)
 	}
 	wantError(t, h.do("POST", "/api/v1/posture/scan", `{"x":1}`), 400, "bad_request")
+
+	// A panicking step fails the scan (the server stays up, the job ends).
+	h.api.scans.mu.Lock()
+	old = h.api.scans.job.StartedAt.Add(-scanInterval)
+	h.api.scans.job.StartedAt = &old
+	h.api.scans.mu.Unlock()
+	f.posture.err = nil
+	h.api.cfg.RefreshFeeds = func() { panic("boom") }
+	wantStatus(t, h.do("POST", "/api/v1/posture/scan", nil), http.StatusAccepted)
+	if j := waitScan(t, h.api); j.Status != "failed" || j.Error != "the feeds step failed; see the server log" || j.FinishedAt == nil {
+		t.Fatalf("%+v", j)
+	}
+}
+
+// Ids carry ':' : the console sends them with encodeURIComponent (%3A).
+func TestAppRiskDevicesEncodedID(t *testing.T) {
+	h := newHarness(t)
+	f := withFleet(h)
+	f.posture.snap = appRiskSnap()
+	id := url.QueryEscape(posture.AppRiskID("windows", "Example Browser"))
+	if !strings.Contains(id, "%3A") {
+		t.Fatal(id)
+	}
+	w := h.do("GET", "/api/v1/posture/app-risk/"+id+"/devices", nil)
+	wantStatus(t, w, 200)
+	if d := decode[posture.AppRiskDevicesResult](t, w); d.Total != 1 {
+		t.Fatalf("%s", w.Body.String())
+	}
 }

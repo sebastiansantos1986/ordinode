@@ -462,3 +462,18 @@ func BenchmarkAppRiskBigInventory(b *testing.B) {
 		buildAppRisk(snap)
 	}
 }
+
+// A reader still holding the previous snapshot (it read it just before a
+// rebuild published the next one) must not evict the newer index.
+func TestAppRiskCacheKeepsNewest(t *testing.T) {
+	now := time.Now()
+	older := &core.PostureSnapshot{GeneratedAt: now.Add(-time.Minute)}
+	newer := &core.PostureSnapshot{GeneratedAt: now}
+	n := appRiskFor(newer)
+	if o := appRiskFor(older); o == n || o.snap != older {
+		t.Fatal("older snapshot served the newer index")
+	}
+	if appRiskFor(newer) != n {
+		t.Fatal("older snapshot evicted the newer index")
+	}
+}
