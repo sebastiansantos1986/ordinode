@@ -21,6 +21,7 @@ You can read these articles here or in the console: click **Knowledge Base** at 
 
 - [Fix first and Vulnerabilities](fix-first-and-vulnerabilities.md)
 - [Find Macs that need a macOS update](macos-updates.md)
+- [Find outdated and vulnerable apps](third-party-apps.md)
 
 ## End users
 
