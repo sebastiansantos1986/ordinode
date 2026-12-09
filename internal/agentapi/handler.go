@@ -65,8 +65,11 @@ const (
 	// about ten (phases, download progress every 15 s, the result); a
 	// bucket of PatchReportBurst refilled with PatchReportPerMinute keeps a
 	// looping agent from writing the job table (and the audit log) at the
-	// general per-agent limit.
-	PatchReportBurst     = 20
+	// general per-agent limit. The burst covers one agent run (up to 5 jobs
+	// back to back, about 8 reports each, when downloads are small and
+	// quick): a rejected final report would leave the job "running" on the
+	// server after the app changed.
+	PatchReportBurst     = 40
 	PatchReportPerMinute = 12
 )
 

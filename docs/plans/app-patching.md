@@ -314,7 +314,10 @@ Items for Shield to review:
   Temurin's release path; macOS: VS Code's commit path), the agent reads the installer's own version
   BEFORE it runs and refuses (`version_downgrade_refused`) unless it is known, ≥ the target and newer
   than the installed copy: Windows MSI `ProductVersion` (Windows Installer database opened read-only,
-  `SELECT Value FROM Property WHERE Property='ProductVersion'`), exe product / file version; macOS app
+  `SELECT Value FROM Property WHERE Property='ProductVersion'`; Edge's MSI carries the Chromium
+  build.patch there (form `B.P.0` expected; to be confirmed on a real MSI: other forms are refused), so its rule has `msi_version:
+  chromium_build` and the build.patch is compared with the target's / installed copy's, Shield
+  round 2), exe product / file version; macOS app
   bundles (dmg / zip) `CFBundleShortVersionString` of the staged app; macOS pkgs the app's
   `<bundle CFBundleShortVersionString>` in the package's `PackageInfo` / `Distribution`
   (`pkgutil --expand`, metadata only). For a fixed vendor "latest" URL (Chrome, Zoom) the file cannot
@@ -326,7 +329,7 @@ Items for Shield to review:
   attach` runs as root. Unsigned dmgs (several vendors do not sign theirs) are still attached
   read-only / nobrowse / noautoopen and only their verified app or pkg is used: a residual risk in the
   disk-image parser. Option: refuse unsigned dmgs per app once the vendors are checked.
-* Report calls (round 2): `POST /agent/v1/patch-jobs/{id}/report` has a per-agent bucket (burst 20,
+* Report calls (round 2): `POST /agent/v1/patch-jobs/{id}/report` has a per-agent bucket (burst 40,
   12/min) besides the general 60 calls/min.
 * Discovery (round 2): the default transport refuses loopback / private / link-local (cloud
   metadata) / CGNAT addresses after its own DNS resolution and connects to the checked address (no

@@ -704,7 +704,7 @@ $PatchAllowedHosts = @(
 $PatchRulesJson = @'
 {
   "google-chrome-win": {"installer":"msi","args":[],"msi_properties":[],"success_codes":[],"signers":["Google LLC"],"display_name":"^Google Chrome$","publisher":"^Google LLC$","arch":["x64"],"processes":["chrome"],"close":"never","url":"^https://dl\\.google\\.com/dl/chrome/install/googlechromestandaloneenterprise64\\.msi$","hosts":["dl.google.com"],"sha256":false,"max_mb":1024},
-  "microsoft-edge-win": {"installer":"msi","args":[],"msi_properties":[],"success_codes":[],"signers":["Microsoft Corporation"],"display_name":"^Microsoft Edge$","publisher":"^Microsoft Corporation$","arch":["x64"],"processes":["msedge"],"close":"never","url":"^https://msedge\\.sf\\.dl\\.delivery\\.mp\\.microsoft\\.com/filestreamingservice/files/[A-Za-z0-9-]+/MicrosoftEdgeEnterpriseX64\\.msi$","hosts":["msedge.sf.dl.delivery.mp.microsoft.com"],"sha256":true,"max_mb":1024},
+  "microsoft-edge-win": {"installer":"msi","args":[],"msi_properties":[],"success_codes":[],"signers":["Microsoft Corporation"],"display_name":"^Microsoft Edge$","publisher":"^Microsoft Corporation$","arch":["x64"],"processes":["msedge"],"close":"never","msi_version":"chromium_build","url":"^https://msedge\\.sf\\.dl\\.delivery\\.mp\\.microsoft\\.com/filestreamingservice/files/[A-Za-z0-9-]+/MicrosoftEdgeEnterpriseX64\\.msi$","hosts":["msedge.sf.dl.delivery.mp.microsoft.com"],"sha256":true,"max_mb":1024},
   "mozilla-firefox-win": {"installer":"msi","args":[],"msi_properties":[],"success_codes":[],"signers":["Mozilla Corporation"],"display_name":"^Mozilla Firefox( \\(.*\\))?$","publisher":"^Mozilla$","arch":["x64"],"processes":["firefox"],"close":"prompt","url":"^https://download-installer\\.cdn\\.mozilla\\.net/pub/firefox/releases/{version}/win64/en-US/Firefox%20Setup%20{version}\\.msi$","hosts":["download-installer.cdn.mozilla.net"],"sha256":false,"max_mb":1024},
   "mozilla-firefox-esr-win": {"installer":"msi","args":[],"msi_properties":[],"success_codes":[],"signers":["Mozilla Corporation"],"display_name":"^Mozilla Firefox ESR( \\(.*\\))?$","publisher":"^Mozilla$","arch":["x64"],"processes":["firefox"],"close":"prompt","url":"^https://download-installer\\.cdn\\.mozilla\\.net/pub/firefox/releases/{version}esr/win64/en-US/Firefox%20Setup%20{version}esr\\.msi$","hosts":["download-installer.cdn.mozilla.net"],"sha256":false,"max_mb":1024},
   "zoom-win": {"installer":"msi","args":[],"msi_properties":[],"success_codes":[],"signers":["Zoom Video Communications, Inc."],"display_name":"^Zoom( Workplace)?( ?\\(64-?bit\\))?$","publisher":"^Zoom Video Communications, Inc\\.$","arch":["x64"],"processes":["Zoom"],"close":"prompt","url":"^https://zoom\\.us/client/latest/ZoomInstallerFull\\.msi\\?archType=x64$","hosts":["zoom.us","cdn.zoom.us"],"sha256":false,"max_mb":1024},
@@ -778,7 +778,7 @@ function Assert-PatchJob($Job) {
     installer = [pscustomobject]@{ type = [string]$rule.installer; args = @($rule.args); msi_properties = @($rule.msi_properties); success_codes = @($rule.success_codes) }
     signer_subjects = @($rule.signers); display_name = [string]$rule.display_name; publisher = [string]$rule.publisher
     arch = @($rule.arch); processes = @($rule.processes); close = [string]$rule.close; download_hosts = @($rule.hosts)
-    version_check = (Test-PatchUrlNeedsVersionCheck $rule)
+    version_check = (Test-PatchUrlNeedsVersionCheck $rule); msi_version = [string]$rule.msi_version
   }
   foreach ($k in $fields.Keys) { $Job | Add-Member -NotePropertyName $k -NotePropertyValue $fields[$k] -Force }
   # The rules themselves are checked too (defence in depth: a bad edit of this file).
@@ -850,6 +850,23 @@ function Get-PatchInstallerVersion($Job, [string]$Path) {
   } catch { return '' }
 }
 
+# Edge's MSI ProductVersion is not the browser version: MSI limits its fields, so the MSI carries
+# the Chromium build and patch ("2903.112.0" for 131.0.2903.112). Build numbers grow across majors,
+# so for such rules (msi_version = chromium_build) a 3-part ProductVersion "B.P.0" becomes
+# "M.0.B.P" with the target's major M only when B.P is not older than the target's build.patch,
+# otherwise "0.0.B.P" (older than any target). A full 4-part version is used as is. '' = unusable.
+function ConvertFrom-PatchMsiVersion($Job, [string]$Version) {
+  if ([string]$Job.msi_version -ne 'chromium_build' -or $Job.installer.type -ne 'msi') { return $Version }
+  $p = @($Version -split '\.')
+  if ($p.Count -eq 4) { return $Version }
+  if ($p.Count -ne 3 -or ($p | Where-Object { $_ -notmatch '^[0-9]{1,9}$' })) { return '' }
+  $t = @([string]$Job.target_version -split '\.')
+  if ($t.Count -ne 4) { return '' }
+  $bp = '{0}.{1}' -f $p[0], $p[1]
+  if ((Compare-PatchVersion $bp ('{0}.{1}' -f $t[2], $t[3])) -lt 0) { return "0.0.$bp" }
+  return ('{0}.0.{1}' -f $t[0], $bp)
+}
+
 # Downgrade guard (Shield): before anything runs, the installer's own version must be at least the
 # target and newer than the installed copy. Required when the URL does not pin the version
 # (version_check); otherwise the version is only logged (some vendors' MSI ProductVersion is not the
@@ -861,6 +878,8 @@ function Assert-PatchInstallerVersion($Job, [string]$Path, [string]$Before) {
     return $v
   }
   if (-not $v -or $v -notmatch '^[0-9]') { Stop-Patch 'version_downgrade_refused' 'The installer''s version cannot be read, and this app''s download URL does not pin the version' }
+  $v = ConvertFrom-PatchMsiVersion $Job $v
+  if (-not $v) { Stop-Patch 'version_downgrade_refused' 'The installer''s version is not in the form this app''s rules expect' }
   if ((Compare-PatchVersion $v $Job.target_version) -lt 0) { Stop-Patch 'version_downgrade_refused' "The installer is version $v, older than the job's $($Job.target_version)" }
   if ($Before -and (Compare-PatchVersion $v $Before) -le 0) { Stop-Patch 'version_downgrade_refused' "The installer is version $v, not newer than the installed $Before" }
   return $v

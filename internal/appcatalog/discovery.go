@@ -467,8 +467,29 @@ func blockedIP(ip net.IP) bool {
 		if v4[0] == 100 && v4[1]&0xc0 == 64 { // 100.64.0.0/10
 			return true
 		}
-		if v4[0] == 0 {
+		if v4[0] == 0 || v4[0] >= 240 { // "this network", reserved 240/4 and broadcast
 			return true
+		}
+		if v4[0] == 192 && v4[1] == 0 && v4[2] == 0 { // 192.0.0.0/24 (IETF protocol assignments)
+			return true
+		}
+		if v4[0] == 198 && v4[1]&0xfe == 18 { // 198.18.0.0/15 (benchmarking, used inside networks)
+			return true
+		}
+	} else if len(ip) == net.IPv6len {
+		// IPv6 forms that carry an IPv4 address a gateway may translate to:
+		// NAT64 64:ff9b::/96 and 64:ff9b:1::/48, 6to4 2002::/16.
+		switch {
+		case ip[0] == 0x00 && ip[1] == 0x64 && ip[2] == 0xff && ip[3] == 0x9b && ip[4] == 0 && ip[5] == 1:
+			return true // 64:ff9b:1::/48, local-use NAT64: any embedding
+		case ip[0] == 0x00 && ip[1] == 0x64 && ip[2] == 0xff && ip[3] == 0x9b:
+			if blockedIP(net.IP(ip[12:16])) {
+				return true
+			}
+		case ip[0] == 0x20 && ip[1] == 0x02:
+			if blockedIP(net.IP(ip[2:6])) {
+				return true
+			}
 		}
 	}
 	return ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() ||

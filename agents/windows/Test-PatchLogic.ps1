@@ -126,6 +126,23 @@ foreach ($c in $cases) {
 }
 $script:fakeInstallerVersion = '131.0.2903.99'
 Check ((Get-Code { Assert-PatchInstallerVersion $edge 'x.msi' '131.0.2903.99' }) -eq 'version_downgrade_refused') 'not newer than the installed copy refused'
+# Edge's MSI ProductVersion is the Chromium build.patch ("2903.99.0"), not the browser version: a
+# plain comparison would let any older build (2849.80.0 > 131) through.
+Check ($edge.msi_version -eq 'chromium_build') 'Edge rule: MSI version is the Chromium build'
+$cases = @(
+  @('2849.80.0', 'version_downgrade_refused', 'Edge MSI build older than the target refused'),
+  @('2903.98.0', 'version_downgrade_refused', 'Edge MSI patch older than the target refused'),
+  @('2903.99.0', '', 'Edge MSI build of the target accepted'),
+  @('2957.55.0', '', 'Edge MSI newer build accepted'),
+  @('2903.99', 'version_downgrade_refused', 'Edge MSI version in an unknown form refused'),
+  @('130.0.2849.80', 'version_downgrade_refused', 'Edge 4-part version still compared as is')
+)
+foreach ($c in $cases) {
+  $script:fakeInstallerVersion = $c[0]
+  Check ((Get-Code { Assert-PatchInstallerVersion $edge 'x.msi' '130.0.2849.80' }) -eq $c[1]) $c[2]
+}
+$script:fakeInstallerVersion = '2903.99.0'
+Check ((Get-Code { Assert-PatchInstallerVersion $edge 'x.msi' '131.0.2903.99' }) -eq 'version_downgrade_refused') 'Edge MSI build equal to the installed copy refused'
 $chrome = New-Job; [void](Assert-PatchJob $chrome)
 $script:fakeInstallerVersion = '77.58.37504'   # Chrome's MSI ProductVersion is not the app version
 Check ((Get-Code { Assert-PatchInstallerVersion $chrome 'x.msi' '130.0.6723.117' }) -eq '') 'fixed-URL apps only log the installer version'
