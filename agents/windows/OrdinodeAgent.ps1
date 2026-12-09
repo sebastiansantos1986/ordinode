@@ -778,6 +778,7 @@ function Assert-PatchJob($Job) {
     installer = [pscustomobject]@{ type = [string]$rule.installer; args = @($rule.args); msi_properties = @($rule.msi_properties); success_codes = @($rule.success_codes) }
     signer_subjects = @($rule.signers); display_name = [string]$rule.display_name; publisher = [string]$rule.publisher
     arch = @($rule.arch); processes = @($rule.processes); close = [string]$rule.close; download_hosts = @($rule.hosts)
+    version_check = (Test-PatchUrlNeedsVersionCheck $rule)
   }
   foreach ($k in $fields.Keys) { $Job | Add-Member -NotePropertyName $k -NotePropertyValue $fields[$k] -Force }
   # The rules themselves are checked too (defence in depth: a bad edit of this file).
@@ -807,6 +808,100 @@ function Test-PatchHost([Uri]$Uri, [string[]]$Hosts) {
   $h = $Uri.Host.ToLowerInvariant()
   if ($PatchAllowedHosts -notcontains $h) { return $false }
   return (-not $Hosts -or $Hosts.Count -eq 0 -or $Hosts -contains $h)
+}
+
+# Whether the rule's URL pattern lets the server pick one of several files WITHOUT the version in
+# the URL (Edge's per-build folder, Temurin's release path): then the installer's own version must be
+# read and checked before it runs (Assert-PatchInstallerVersion). A fixed URL (the vendor's single
+# "latest" file: Chrome, Zoom) or a URL with {version} in it cannot be pointed at an older build.
+function Test-PatchUrlNeedsVersionCheck($Rule) {
+  $u = [string]$Rule.url
+  if ($u.Contains('{version}')) { return $false }
+  $plain = ($u -replace '\\.', '').TrimStart('^').TrimEnd('$')
+  return [bool]($plain -match '[\[\(\*\+\?\|]|\{[0-9]')
+}
+
+# The version inside the verified installer: an MSI's ProductVersion (Windows Installer database,
+# opened read-only) or an exe's product / file version. '' when it cannot be read.
+function Get-PatchInstallerVersion($Job, [string]$Path) {
+  if ($Job.installer.type -eq 'msi') {
+    $wi = $null; $db = $null; $view = $null; $rec = $null
+    try {
+      $wi = New-Object -ComObject WindowsInstaller.Installer
+      $db = $wi.GetType().InvokeMember('OpenDatabase', 'InvokeMethod', $null, $wi, @($Path, 0))  # 0 = msiOpenDatabaseModeReadOnly
+      $view = $db.GetType().InvokeMember('OpenView', 'InvokeMethod', $null, $db, @("SELECT Value FROM Property WHERE Property='ProductVersion'"))
+      [void]$view.GetType().InvokeMember('Execute', 'InvokeMethod', $null, $view, $null)
+      $rec = $view.GetType().InvokeMember('Fetch', 'InvokeMethod', $null, $view, $null)
+      if ($null -eq $rec) { return '' }
+      return ([string]$rec.GetType().InvokeMember('StringData', 'GetProperty', $null, $rec, @(1))).Trim()
+    } catch {
+      Write-AgentLog ("Patch {0}: could not read the MSI ProductVersion: {1}" -f $Job.id, $_.Exception.Message)
+      return ''
+    } finally {
+      if ($view) { try { [void]$view.GetType().InvokeMember('Close', 'InvokeMethod', $null, $view, $null) } catch { } }
+      foreach ($o in @($rec, $view, $db, $wi)) { if ($o) { try { [void][Runtime.InteropServices.Marshal]::ReleaseComObject($o) } catch { } } }
+    }
+  }
+  try {
+    $info = (Get-Item -LiteralPath $Path).VersionInfo
+    $v = [string]$info.ProductVersion
+    if ($v -notmatch '^[0-9]') { $v = [string]$info.FileVersion }
+    return (($v -replace '[^0-9.].*$', '').Trim('.'))
+  } catch { return '' }
+}
+
+# Downgrade guard (Shield): before anything runs, the installer's own version must be at least the
+# target and newer than the installed copy. Required when the URL does not pin the version
+# (version_check); otherwise the version is only logged (some vendors' MSI ProductVersion is not the
+# app version, e.g. Chrome's).
+function Assert-PatchInstallerVersion($Job, [string]$Path, [string]$Before) {
+  $v = Get-PatchInstallerVersion $Job $Path
+  if (-not $Job.version_check) {
+    if ($v) { Write-AgentLog ("Patch {0}: installer version {1}" -f $Job.id, $v) }
+    return $v
+  }
+  if (-not $v -or $v -notmatch '^[0-9]') { Stop-Patch 'version_downgrade_refused' 'The installer''s version cannot be read, and this app''s download URL does not pin the version' }
+  if ((Compare-PatchVersion $v $Job.target_version) -lt 0) { Stop-Patch 'version_downgrade_refused' "The installer is version $v, older than the job's $($Job.target_version)" }
+  if ($Before -and (Compare-PatchVersion $v $Before) -le 0) { Stop-Patch 'version_downgrade_refused' "The installer is version $v, not newer than the installed $Before" }
+  return $v
+}
+
+# The console session (where the signed-in user sees the prompt): -1 when none.
+function Get-PatchConsoleSession {
+  try {
+    if (-not ('Ordinode.Wts' -as [type])) {
+      Add-Type -Namespace Ordinode -Name Wts -MemberDefinition '[System.Runtime.InteropServices.DllImport("kernel32.dll")] public static extern uint WTSGetActiveConsoleSessionId();'
+    }
+    $id = [Ordinode.Wts]::WTSGetActiveConsoleSessionId()
+    if ($id -eq [uint32]::MaxValue) { return -1 }
+    return [int]$id
+  } catch { return -1 }
+}
+
+# Splits the app's processes into those of the prompted session and all others.
+function Split-PatchSessions($Processes, [int]$Session) {
+  $all = @($Processes | Where-Object { $_ })
+  return [pscustomobject]@{
+    Mine = @($all | Where-Object { [int]$_.SessionId -eq $Session })
+    Others = @($all | Where-Object { [int]$_.SessionId -ne $Session })
+  }
+}
+
+# The app is open in a session that never saw the prompt (another user on an RDS host, fast user
+# switching, a disconnected session): it is never closed there. Postpones the job when it can wait
+# (returns $true); past the deadline / for "Patch now" the job fails busy_other_sessions so the admin
+# sees it.
+function Skip-PatchBusySessions($Job, $Others, $Certificate) {
+  $ids = (@($Others | ForEach-Object { [int]$_.SessionId }) | Sort-Object -Unique) -join ', '
+  $why = "the app is open in another session ($ids); it is only closed where the user was asked"
+  if ([bool]$Job.can_defer) {
+    try {
+      [void](Send-PatchReport $Job ([ordered]@{ status = 'deferred'; message = "busy_other_sessions: $why" }) $Certificate)
+      Write-AgentLog ("Patch {0}: postponed, {1}" -f $Job.id, $why)
+      return $true
+    } catch { if ((Get-StatusCode $_) -ne 409) { throw } }
+  }
+  Stop-Patch 'busy_other_sessions' $why
 }
 
 # Installed copies of the app: @{ version; scope = machine | user }.
@@ -979,18 +1074,20 @@ function Request-PatchConsent($Job) {
   return 'install'
 }
 
-# Waits up to $Seconds for the app to exit; with -Force, ends what is left (only for jobs that
-# cannot wait: "Patch now" or past the deadline, after the user was told).
-function Wait-PatchAppsClosed($Job, [int]$Seconds, [switch]$Force) {
+# Waits up to $Seconds for the app to exit in session $Session; with -Force, ends what is left THERE
+# (only for jobs that cannot wait: "Patch now" or past the deadline, after the user was told). Other
+# sessions are never touched.
+function Wait-PatchAppsClosed($Job, [int]$Seconds, [int]$Session, [switch]$Force) {
+  $mine = { @((Split-PatchSessions (Get-PatchRunning $Job) $Session).Mine) }
   $until = (Get-Date).AddSeconds($Seconds)
   while ((Get-Date) -lt $until) {
-    if (@(Get-PatchRunning $Job).Count -eq 0) { return $true }
+    if ((& $mine).Count -eq 0) { return $true }
     Start-Sleep -Seconds 3
   }
-  if (-not $Force) { return (@(Get-PatchRunning $Job).Count -eq 0) }
-  foreach ($p in @(Get-PatchRunning $Job)) { try { Stop-Process -Id $p.Id -Force -ErrorAction Stop } catch { } }
+  if (-not $Force) { return ((& $mine).Count -eq 0) }
+  foreach ($p in (& $mine)) { try { Stop-Process -Id $p.Id -Force -ErrorAction Stop } catch { } }
   Start-Sleep -Seconds 2
-  return (@(Get-PatchRunning $Job).Count -eq 0)
+  return ((& $mine).Count -eq 0)
 }
 
 # Runs the verified installer. Returns @{ code; reboot }.
@@ -1043,8 +1140,13 @@ function Invoke-PatchJob($Job, $Certificate) {
     if ($Job.sha256 -and $hash -ne [string]$Job.sha256) { Stop-Patch 'hash_mismatch' "SHA-256 $hash does not match the vendor's $($Job.sha256)" }
     $signer = Assert-PatchSignature $Job $file
     Write-AgentLog ("Patch {0}: {1} {2} downloaded, SHA-256 {3}, signed by {4}" -f $Job.id, $Job.name, $Job.target_version, $hash, $signer)
+    [void](Assert-PatchInstallerVersion $Job $file $before)
 
     if ($Job.close -eq 'prompt' -and @(Get-PatchRunning $Job).Count -gt 0) {
+      # Only the console session sees the prompt, so only there is the app closed.
+      $session = Get-PatchConsoleSession
+      $split = Split-PatchSessions (Get-PatchRunning $Job) $session
+      if ($split.Others.Count -gt 0) { if (Skip-PatchBusySessions $Job $split.Others $Certificate) { return $false } }
       Send-PatchProgress $Job 'waiting_for_user' 88 $Certificate
       $answer = 'install'
       if (Test-UserSignedIn) { $answer = Request-PatchConsent $Job }
@@ -1060,15 +1162,18 @@ function Invoke-PatchJob($Job, $Certificate) {
       }
       Send-PatchProgress $Job 'closing_app' 90 $Certificate
       $mustGo = -not [bool]$Job.can_defer
-      if (-not (Wait-PatchAppsClosed $Job 120 -Force:$mustGo)) {
+      if (-not (Wait-PatchAppsClosed $Job 120 $session -Force:$mustGo)) {
         if ([bool]$Job.can_defer) {
           try { [void](Send-PatchReport $Job ([ordered]@{ status = 'deferred'; message = 'the app is still open' }) $Certificate); return $false }
           catch { if ((Get-StatusCode $_) -ne 409) { throw } }
-          [void](Wait-PatchAppsClosed $Job 5 -Force)
+          [void](Wait-PatchAppsClosed $Job 5 $session -Force)
         } else {
           Stop-Patch 'app_running' 'The app could not be closed'
         }
       }
+      # Opened in another session meanwhile?
+      $split = Split-PatchSessions (Get-PatchRunning $Job) $session
+      if ($split.Others.Count -gt 0) { if (Skip-PatchBusySessions $Job $split.Others $Certificate) { return $false } }
     }
     Send-PatchProgress $Job 'installing' 92 $Certificate
     $run = Invoke-PatchInstaller $Job $file $folder

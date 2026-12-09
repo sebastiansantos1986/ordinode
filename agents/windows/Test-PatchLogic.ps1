@@ -18,7 +18,7 @@ function Check([bool]$Condition, [string]$What) {
   if (-not $Condition) { Write-Host "FAIL: $What"; $script:failures++ }
 }
 function Get-Code([scriptblock]$Block) {
-  try { & $Block; return '' } catch { return (Get-PatchErrorCode $_) }
+  try { [void](& $Block); return '' } catch { return (Get-PatchErrorCode $_) }
 }
 
 # Versions.
@@ -102,6 +102,60 @@ Check ($noFields.installer.type -eq 'msi' -and (@($noFields.signer_subjects) -jo
 $j = New-Job; $j.download_url = 'https://evil.example/chrome.msi'
 Check ((Get-Code { Get-PatchDownload $j (Join-Path $tmp 'x.msi') $null }) -eq 'host_not_allowed') 'download refuses an unknown host'
 Check (-not (Test-Path (Join-Path $tmp 'x.msi'))) 'nothing written'
+
+# --- Round 2 (Shield): downgrade guard before install ---
+$needs = @{}
+foreach ($p in $PatchRules.PSObject.Properties) { $needs[$p.Name] = (Test-PatchUrlNeedsVersionCheck $p.Value) }
+Check ($needs['microsoft-edge-win'] -and $needs['temurin-21-win']) 'Edge and Temurin (no version in the URL) need the installer version check'
+foreach ($id in 'google-chrome-win', 'zoom-win', 'mozilla-firefox-win', 'mozilla-firefox-esr-win', 'vscode-win', 'git-win', 'putty-win') {
+  Check (-not $needs[$id]) "${id}: fixed URL or version in the URL, no installer version check"
+}
+$edge = '{"id":"j-e","app_id":"microsoft-edge-win","name":"Microsoft Edge","target_version":"131.0.2903.99","download_url":"https://msedge.sf.dl.delivery.mp.microsoft.com/filestreamingservice/files/0b8a3d47-1c6e-4a3c-9a52-5a8b7d0e2f10/MicrosoftEdgeEnterpriseX64.msi","sha256":"a0b1c2d3e4f5a6b7c8d9e0f1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b1","max_bytes":1000}' | ConvertFrom-Json
+Check ((Get-Code { Assert-PatchJob $edge }) -eq '' -and $edge.version_check) 'the Edge job gets version_check from the rules'
+$script:fakeInstallerVersion = ''
+function Get-PatchInstallerVersion($Job, [string]$Path) { return $script:fakeInstallerVersion }
+$cases = @(
+  @('', 'version_downgrade_refused', 'unreadable version refused'),
+  @('130.0.2849.80', 'version_downgrade_refused', 'older than the target refused (a downgrade an attacker could serve)'),
+  @('131.0.2903.99', '', 'target version accepted'),
+  @('132.0.1.1', '', 'newer than the target accepted')
+)
+foreach ($c in $cases) {
+  $script:fakeInstallerVersion = $c[0]
+  Check ((Get-Code { Assert-PatchInstallerVersion $edge 'x.msi' '130.0.2849.80' }) -eq $c[1]) $c[2]
+}
+$script:fakeInstallerVersion = '131.0.2903.99'
+Check ((Get-Code { Assert-PatchInstallerVersion $edge 'x.msi' '131.0.2903.99' }) -eq 'version_downgrade_refused') 'not newer than the installed copy refused'
+$chrome = New-Job; [void](Assert-PatchJob $chrome)
+$script:fakeInstallerVersion = '77.58.37504'   # Chrome's MSI ProductVersion is not the app version
+Check ((Get-Code { Assert-PatchInstallerVersion $chrome 'x.msi' '130.0.6723.117' }) -eq '') 'fixed-URL apps only log the installer version'
+
+# --- Round 2 (Shield): close the app only in the prompted session ---
+$procs = @([pscustomobject]@{ Id = 11; SessionId = 1 }, [pscustomobject]@{ Id = 12; SessionId = 1 }, [pscustomobject]@{ Id = 21; SessionId = 2 })
+$split = Split-PatchSessions $procs 1
+Check ($split.Mine.Count -eq 2 -and $split.Others.Count -eq 1 -and $split.Others[0].Id -eq 21) 'split by session'
+$split = Split-PatchSessions @() 1
+Check ($split.Mine.Count -eq 0 -and $split.Others.Count -eq 0) 'nothing running'
+$script:stopped = @()
+function Get-PatchRunning($Job) { return @($procs | Where-Object { $script:stopped -notcontains $_.Id }) }
+function Stop-Process { param([int]$Id, [switch]$Force, $ErrorAction) $script:stopped += $Id }
+function Start-Sleep { param([int]$Seconds) }
+$closed = Wait-PatchAppsClosed (New-Job) 0 1 -Force
+Check ($closed -and (($script:stopped | Sort-Object) -join ',') -eq '11,12') 'force-close ends only the prompted session''s processes'
+$script:stopped = @()
+$closed = Wait-PatchAppsClosed (New-Job) 0 1
+Check ((-not $closed) -and $script:stopped.Count -eq 0) 'without -Force nothing is ended'
+
+$script:reported = @()
+function Send-PatchReport($Job, $Body, $Certificate) { $script:reported += $Body.status; if ($script:report409) { throw 'conflict' } }
+function Get-StatusCode($ErrorRecord) { return 409 }
+$wait = New-Job; $wait.can_defer = $true
+$script:report409 = $false
+Check ((Skip-PatchBusySessions $wait @($procs[2]) $null) -eq $true -and $script:reported[-1] -eq 'deferred') 'busy in another session: postponed when the job can wait'
+$now = New-Job; $now.can_defer = $false
+Check ((Get-Code { Skip-PatchBusySessions $now @($procs[2]) $null }) -eq 'busy_other_sessions') 'busy in another session past the deadline / Patch now: reported, not closed'
+$script:report409 = $true
+Check ((Get-Code { Skip-PatchBusySessions $wait @($procs[2]) $null }) -eq 'busy_other_sessions') 'no postponement left: reported, not closed'
 
 Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue
 if ($failures) { Write-Host "$failures check(s) failed"; exit 1 }

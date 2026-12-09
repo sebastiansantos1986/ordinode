@@ -22,7 +22,22 @@ key="${2#Print :}"; sed -n "s/^$key=//p" "$3"
 EOF
 cat > "$tmp/bin/pkgutil" <<'EOF'
 #!/bin/sh
+# --check-signature <pkg>: prints <pkg>.sig. --expand <pkg> <dir>: a
+# PackageInfo from <pkg>.pkginfo when the test wrote one.
+if [ "$1" = --expand ]; then
+  mkdir -p "$3" || exit 1
+  [ -f "$2.pkginfo" ] && cp "$2.pkginfo" "$3/PackageInfo"
+  exit 0
+fi
 cat "$2.sig"
+EOF
+cat > "$tmp/bin/codesign" <<'EOF'
+#!/bin/sh
+# -dv: prints $FAKE_CODESIGN_INFO (stderr); --verify: exits $FAKE_CODESIGN_VERIFY.
+case "$1" in
+  -dv) printf '%s\n' "$FAKE_CODESIGN_INFO" >&2; exit 0 ;;
+  --verify) exit "${FAKE_CODESIGN_VERIFY:-0}" ;;
+esac
 EOF
 cat > "$tmp/bin/spctl" <<'EOF'
 #!/bin/sh
@@ -40,7 +55,7 @@ exit 0
 EOF
 chmod +x "$tmp/bin"/*
 export ORDINODE_PLISTBUDDY="$tmp/bin/PlistBuddy" ORDINODE_PKGUTIL="$tmp/bin/pkgutil" ORDINODE_SPCTL="$tmp/bin/spctl" \
-  ORDINODE_INSTALLER="$tmp/bin/installer" ORDINODE_OSASCRIPT="$tmp/bin/osascript" FAKE_CALLS="$tmp/calls"
+  ORDINODE_INSTALLER="$tmp/bin/installer" ORDINODE_OSASCRIPT="$tmp/bin/osascript" ORDINODE_CODESIGN="$tmp/bin/codesign" FAKE_CALLS="$tmp/calls"
 : > "$FAKE_CALLS"
 source "$here/ordinode-agent.sh"
 
@@ -94,7 +109,8 @@ run_job() {
   local -a f; f=("${(@f)$(job "$@")}")
   : > "$TEST_REPORTS"; PATCH_ERR="" PATCH_MSG=""
   # The pkg's .sig / .version companions travel with the download.
-  patch_download() { cp "$tmp/fixture" "$3"; cp "$tmp/fixture.sig" "$3.sig"; cp "$tmp/fixture.version" "$3.version"; }
+  patch_download() { cp "$tmp/fixture" "$3"; cp "$tmp/fixture.sig" "$3.sig"; cp "$tmp/fixture.version" "$3.version"
+    [[ -f "$tmp/fixture.pkginfo" ]] && cp "$tmp/fixture.pkginfo" "$3.pkginfo"; return 0; }
   patch_job "${f[@]}"
   local rc=$?
   REPORTS=("${(@f)$(cat "$TEST_REPORTS")}"); [[ -s "$TEST_REPORTS" ]] || REPORTS=()
@@ -177,6 +193,69 @@ PATCH_JOB_HOSTS=""
 reset_app 130.0.6723.117; fixture "$GOOD_SIG" 131.0.6778.140; : > "$FAKE_CALLS"
 FAKE_HTTP=409 run_job; rc=$?
 check "canceled job stops" '(( rc == 1 )) && [[ "$PATCH_ERR" == canceled ]] && ! grep -q installer "$FAKE_CALLS"'
+
+# --- Round 2 (Shield): downgrade guard before install ---
+needs=()
+for l in "${PATCH_RULES[@]}"; do patch_rule "${l%%|*}"; patch_needs_version_check && needs+=("${l%%|*}"); done
+check "version check required only where the URL does not pin the version (${needs[*]})" '[[ "${needs[*]}" == "vscode-mac" ]]'
+check "guard: newer than installed" 'patch_version_guard 131.0.1 130.0 131.0.1 0'
+check "guard: older than installed refused" '! patch_version_guard 129.0 130.0 131.0 0 && [[ "$PATCH_ERR" == version_downgrade_refused ]]'
+PATCH_ERR=""
+check "guard: same as installed refused" '! patch_version_guard 130.0 130.0 131.0 0'
+check "guard: unknown version allowed when the URL pins it" 'patch_version_guard "" 130.0 131.0 0'
+check "guard: unknown version refused when the URL does not pin it" '! patch_version_guard "" 130.0 131.0 1'
+check "guard: below target refused when the URL does not pin it" '! patch_version_guard 130.5 130.0 131.0 1'
+check "guard: below target allowed for a vendor latest URL (rollout lag)" 'patch_version_guard 130.5 130.0 131.0 0'
+
+PKGINFO='<pkg-info format-version="2" identifier="com.google.Chrome" version="131.0.6778.140"><payload numberOfFiles="1" installKBytes="1"/><bundle-version><bundle CFBundleShortVersionString="%s" CFBundleVersion="6778.140" id="com.google.Chrome" path="./Google Chrome.app"/><bundle CFBundleShortVersionString="9.9.9" id="com.google.Keystone" path="./Keystone.app"/></bundle-version></pkg-info>'
+# A pkg whose app is OLDER than the installed one is refused before installer runs.
+: > "$FAKE_CALLS"; reset_app 130.0.6723.117; fixture "$GOOD_SIG" 131.0.6778.140
+printf "$PKGINFO" 120.0.1 > "$tmp/fixture.pkginfo"
+run_job; rc=$?
+check "pkg holding an older app refused (rc=$rc $PATCH_ERR)" '(( rc == 1 )) && [[ "$PATCH_ERR" == version_downgrade_refused ]] && ! grep -q installer "$FAKE_CALLS"'
+cp "$tmp/fixture.pkginfo" "$tmp/probe.pkg.pkginfo"; : > "$tmp/probe.pkg"
+check "the bundle version, not another bundle's" '[[ "$(patch_pkg_version "$tmp/probe.pkg" com.google.Keystone "$tmp")" == 9.9.9 ]]'
+: > "$FAKE_CALLS"; printf "$PKGINFO" 131.0.6778.140 > "$tmp/fixture.pkginfo"
+run_job; rc=$?
+check "pkg holding the new app installs" '(( rc == 0 )) && grep -q installer "$FAKE_CALLS"'
+rm -f "$tmp/fixture.pkginfo"
+
+# dmg signature before attaching it as root.
+print -r -- dmg > "$tmp/x.dmg"
+export FAKE_CODESIGN_INFO="$tmp/x.dmg: code object is not signed at all"
+check "unsigned dmg: attached read-only, content verified later" 'patch_verify_dmg "$tmp/x.dmg" BQR82RBBHL'
+FAKE_CODESIGN_INFO=$'Executable=x\nTeamIdentifier=BQR82RBBHL'
+check "dmg signed by the app's team" 'patch_verify_dmg "$tmp/x.dmg" BQR82RBBHL'
+PATCH_ERR=""; FAKE_CODESIGN_INFO=$'Executable=x\nTeamIdentifier=ABCDE12345'
+check "dmg signed by another team refused" '! patch_verify_dmg "$tmp/x.dmg" BQR82RBBHL && [[ "$PATCH_ERR" == signer_mismatch ]]'
+PATCH_ERR=""; FAKE_CODESIGN_INFO=$'Executable=x\nTeamIdentifier=BQR82RBBHL'; export FAKE_CODESIGN_VERIFY=1
+check "dmg with a broken signature refused" '! patch_verify_dmg "$tmp/x.dmg" BQR82RBBHL && [[ "$PATCH_ERR" == signature_invalid ]]'
+PATCH_ERR=""; FAKE_CODESIGN_VERIFY=0; export FAKE_SPCTL=3
+check "dmg Gatekeeper rejection refused" '! patch_verify_dmg "$tmp/x.dmg" BQR82RBBHL && [[ "$PATCH_ERR" == signature_invalid ]]'
+FAKE_SPCTL=0
+
+# --- Round 2 (Shield): close the app only for the console user ---
+# Fake process table: "user pid name" lines.
+FAKE_PROCS=$'alice 101 firefox\nalice 102 firefox\nbob 201 firefox'
+pgrep() { # pgrep -x [-u user] -- name
+  local user="" name; shift; [[ "$1" == -u ]] && { user="$2"; shift 2; }; shift; name="$1"
+  print -r -- "$FAKE_PROCS" | awk -v u="$user" -v n="$name" '$3 == n && (u == "" || $1 == u) { print $2 }'
+}
+KILLED=()
+pkill() { KILLED+=("$*"); FAKE_PROCS="$(print -r -- "$FAKE_PROCS" | grep -v "^$3 ")"; }
+check "other users' PIDs" '[[ "$(patch_other_pids firefox alice)" == 201 ]]'
+check "nobody at the console: every PID is another session" '[[ "$(patch_other_pids firefox "")" == $'"'"'101\n102\n201'"'"' ]]'
+PATCH_CLOSE_POLL=0
+patch_close org.mozilla.firefox firefox 1 alice
+check "force close ends only the console user's copy (${KILLED[*]})" '[[ "${KILLED[*]}" == "-x -u alice -- firefox" ]] && [[ "$(patch_pids firefox)" == 201 ]]'
+: > "$TEST_REPORTS"
+patch_busy job-9 1 201; rc=$?
+check "busy elsewhere: postponed when the job can wait" '(( rc == 2 )) && grep -q "\"status\":\"deferred\"" "$TEST_REPORTS" && grep -q busy_other_sessions "$TEST_REPORTS"'
+PATCH_ERR=""; patch_busy job-9 0 201; rc=$?
+check "busy elsewhere past the deadline: reported, not closed" '(( rc == 1 )) && [[ "$PATCH_ERR" == busy_other_sessions ]]'
+PATCH_ERR=""; FAKE_HTTP=409 patch_busy job-9 1 201; rc=$?
+check "busy elsewhere with no postponement left: reported" '(( rc == 1 )) && [[ "$PATCH_ERR" == busy_other_sessions ]]'
+unset FAKE_PROCS; unfunction pgrep pkill
 
 if (( fails )); then print -r -- "$fails check(s) failed"; exit 1; fi
 print -r -- "macOS patch logic OK"

@@ -777,6 +777,99 @@ patch_verify_app() {
   return 0
 }
 
+# patch_needs_version_check: the PR_* app's URL pattern lets the server pick
+# one of several files without the version in the URL (a regex class or
+# group, no {version}); then the installer's own version must be read and be
+# at least the target (same rule as the Windows agent).
+patch_needs_version_check() {
+  [[ "$PR_URL" == *'{version}'* ]] && return 1
+  local plain="${PR_URL//\\?/}"
+  plain="${plain#^}"; plain="${plain%\$}"
+  [[ "$plain" == *[\[\(\*\+\?\|]* || "$plain" =~ '\{[0-9]' ]]
+}
+
+# patch_pkg_version <pkg> <bundle id> <work dir>: the version of the app the
+# package installs, from its PackageInfo / Distribution <bundle> entries
+# (pkgutil --expand only unpacks the archive's table of contents and
+# metadata; the payload stays compressed). Prints nothing when unknown.
+patch_pkg_version() {
+  local dir="$3/expanded" f
+  rm -rf "$dir"
+  "$PKGUTIL" --expand "$1" "$dir" >>"$LOG" 2>&1 || return 0
+  for f in "$dir"/PackageInfo(N.) "$dir"/Distribution(N.) "$dir"/*/PackageInfo(N.); do
+    grep -o '<bundle [^>]*>' "$f" 2>/dev/null | grep -F "id=\"$2\"" |
+      sed -n 's/.*CFBundleShortVersionString="\([^"]*\)".*/\1/p'
+  done | head -n 1
+  rm -rf "$dir"
+}
+
+# patch_version_guard <new version> <installed> <target> <required 1|0>:
+# refuses a downgrade before anything is installed (Shield). The new version
+# must be newer than the installed one; with required (no version in the
+# URL) it must be known and at least the target.
+patch_version_guard() {
+  local v="$1" before="$2" target="$3" req="$4"
+  if [[ -z "$v" ]]; then
+    [[ "$req" == 1 ]] && { PATCH_ERR=version_downgrade_refused; PATCH_MSG="the installer's version cannot be read and this app's URL does not pin it"; return 1; }
+    log "patch: the installer's version is not listed; it is checked after the install"
+    return 0
+  fi
+  if [[ "$req" == 1 && "$(ver_cmp "$v" "$target")" == -1 ]]; then
+    PATCH_ERR=version_downgrade_refused; PATCH_MSG="the installer is version $v, older than the job's $target"; return 1
+  fi
+  if [[ -n "$before" && "$(ver_cmp "$v" "$before")" != 1 ]]; then
+    PATCH_ERR=version_downgrade_refused; PATCH_MSG="the installer is version $v, not newer than the installed $before"; return 1
+  fi
+  return 0
+}
+
+# patch_verify_dmg <dmg> <team id>: a signed disk image must be signed by the
+# app's Team ID and accepted by Gatekeeper BEFORE it is attached as root. An
+# unsigned image (many vendors do not sign theirs) is only attached
+# read-only, without browsing or auto-open, and its content is verified.
+patch_verify_dmg() {
+  local out team
+  out="$("$CODESIGN" -dv --verbose=2 "$1" 2>&1)"
+  if print -r -- "$out" | grep -q "not signed at all"; then
+    log "patch: the disk image is not signed; its app / package is verified after mounting it read-only"
+    return 0
+  fi
+  "$CODESIGN" --verify "$1" >>"$LOG" 2>&1 || { PATCH_ERR=signature_invalid; PATCH_MSG="codesign: the disk image's signature is invalid"; return 1; }
+  team="$(print -r -- "$out" | sed -n 's/^TeamIdentifier=//p' | head -n 1)"
+  [[ "$team" == "$2" ]] || { PATCH_ERR=signer_mismatch; PATCH_MSG="disk image signed by Team ID '${team:-none}', expected $2"; return 1; }
+  "$SPCTL" --assess --type open --context context:primary-signature -vv "$1" >>"$LOG" 2>&1 ||
+    { PATCH_ERR=signature_invalid; PATCH_MSG="Gatekeeper rejected the disk image"; return 1; }
+  return 0
+}
+
+# patch_pids <processes> [user]: PIDs of the app's processes (of one user).
+patch_pids() {
+  local p
+  for p in ${(s:,:)1}; do
+    if [[ -n "${2:-}" ]]; then pgrep -x -u "$2" -- "$p" 2>/dev/null; else pgrep -x -- "$p" 2>/dev/null; fi
+  done | sort -u
+}
+
+# patch_other_pids <processes> <console user>: PIDs of the app that are NOT
+# the console user's (another user's session via fast user switching, or
+# anyone when nobody is at the console). The app is never closed there.
+patch_other_pids() {
+  local -a all mine
+  all=(${(f)"$(patch_pids "$1")"})
+  [[ -n "$2" ]] && mine=(${(f)"$(patch_pids "$1" "$2")"})
+  print -rl -- ${all:|mine}
+}
+
+# patch_busy <id> <can defer 1|0> <pids>: postpones the job (returns 2) when
+# it can wait; else fails busy_other_sessions (returns 1). Never closes them.
+patch_busy() {
+  local why="the app is open in another user's session (PIDs ${(j:, :)${(f)3}}); it is only closed for the user who was asked"
+  if [[ "$2" == 1 && "$(patch_report "$1" deferred message "busy_other_sessions: $why")" == 200 ]]; then
+    log "patch $1: postponed, $why"; return 2
+  fi
+  PATCH_ERR=busy_other_sessions; PATCH_MSG="$why"; return 1
+}
+
 # patch_consent <title> <body> <can defer 1|0>: asks the signed-in user;
 # prints install or defer.
 patch_consent() {
@@ -792,16 +885,18 @@ patch_consent() {
   print install
 }
 
-# patch_close <bundle id> <processes> <force 1|0>: asks the app to quit (it
-# may ask to save), waits up to 2 minutes; force ends what is left.
+# patch_close <bundle id> <processes> <force 1|0> <user>: asks the app to
+# quit in the console user's session (it may ask to save), waits up to 2
+# minutes; force ends what is left of THAT user's processes only.
 patch_close() {
   local i
   as_user "$OSASCRIPT" -e "tell application id \"$1\" to quit" >>"$LOG" 2>&1
-  for (( i = 0; i < 40; i++ )); do patch_running "$2" || return 0; sleep 3; done
+  [[ -n "$4" ]] || return 1
+  for (( i = 0; i < 40; i++ )); do [[ -z "$(patch_pids "$2" "$4")" ]] && return 0; sleep "${PATCH_CLOSE_POLL:-3}"; done
   [[ "$3" == 1 ]] || return 1
-  local p; for p in ${(s:,:)2}; do pkill -x -- "$p" 2>/dev/null; done
-  sleep 3
-  ! patch_running "$2"
+  local p; for p in ${(s:,:)2}; do pkill -x -u "$4" -- "$p" 2>/dev/null; done
+  sleep "${PATCH_CLOSE_POLL:-3}"
+  [[ -z "$(patch_pids "$2" "$4")" ]]
 }
 
 # patch_job <fields...> (PATCH_JOB_JS order). Returns 0 when the app changed.
@@ -850,6 +945,7 @@ patch_job() {
     case "$itype" in
       pkg) src="$work/download.pkg"; patch_verify_pkg "$src" "$team" || return 1 ;;
       dmg)
+        patch_verify_dmg "$work/download.dmg" "$team" || return 1
         mnt="$work/mnt"; mkdir -m 700 "$mnt"
         "$HDIUTIL" attach -nobrowse -readonly -noautoopen -mountpoint "$mnt" "$work/download.dmg" >>"$LOG" 2>&1 || { _fail bad_package "hdiutil could not open the disk image"; return 1; }
         local -a found; found=("$mnt"/*.app(N/) "$mnt"/*.pkg(N.))   # no symlinks (/ and . do not follow them)
@@ -874,14 +970,25 @@ patch_job() {
         patch_verify_app "${apps[1]}" "$team" "$bid" || return 1
         src="${apps[1]}" ;;
     esac
-    # An app bundle must be newer than the installed one (no downgrade, even
-    # with a URL the pattern allows).
-    if [[ "$itype" != pkg && -n "$before" ]]; then
+    # Downgrade guard before anything is installed (Shield): an app bundle
+    # must be newer than the installed one; a package's app version (from its
+    # PackageInfo / Distribution) too, when the package lists it. Where the
+    # URL does not pin the version, the version must be known and >= target.
+    local vreq=0; patch_needs_version_check && vreq=1
+    if [[ "$itype" == pkg ]]; then
+      newver="$(patch_pkg_version "$src" "$bid" "$work")"
+      patch_version_guard "$newver" "$before" "$target" "$vreq" || return 1
+    else
       newver="$(plist_value "$src/Contents/Info.plist" CFBundleShortVersionString)"
-      [[ -n "$newver" && "$(ver_cmp "$newver" "$before")" == 1 ]] || { _fail version_not_newer "the download holds ${newver:-no version}, not newer than the installed $before"; return 1; }
+      [[ -n "$newver" ]] || { _fail version_downgrade_refused "the download's app has no version"; return 1; }
+      patch_version_guard "$newver" "$before" "$target" "$vreq" || return 1
     fi
     log "patch $id: $name $target downloaded and verified (Team ID $team)"
     if [[ "$close" == prompt ]] && patch_running "$procs"; then
+      # Only the console user sees the prompt, so only their copy is closed.
+      local cuser others; cuser="$(console_user)"
+      others="$(patch_other_pids "$procs" "$cuser")"
+      if [[ -n "$others" ]]; then patch_busy "$id" "$defer" "$others"; return $?; fi
       patch_progress "$id" waiting_for_user 85 || return 1
       if [[ "$(patch_consent "$ptitle" "$pbody" "$defer")" == defer ]]; then
         code="$(patch_report "$id" deferred)"
@@ -889,10 +996,13 @@ patch_job() {
         defer=0   # no postponement left: install now
       fi
       patch_progress "$id" closing_app 88 || return 1
-      if ! patch_close "$bid" "$procs" "$([[ "$defer" == 1 ]] && print 0 || print 1)"; then
+      if ! patch_close "$bid" "$procs" "$([[ "$defer" == 1 ]] && print 0 || print 1)" "$cuser"; then
         if [[ "$defer" == 1 && "$(patch_report "$id" deferred message "the app is still open")" == 200 ]]; then return 2; fi
-        patch_close "$bid" "$procs" 1 || { _fail app_running "the app could not be closed"; return 1; }
+        patch_close "$bid" "$procs" 1 "$cuser" || { _fail app_running "the app could not be closed"; return 1; }
       fi
+      # Opened in another session meanwhile?
+      others="$(patch_other_pids "$procs" "$cuser")"
+      if [[ -n "$others" ]]; then patch_busy "$id" "$defer" "$others"; return $?; fi
     fi
     patch_progress "$id" installing 90 || return 1
     if [[ "$itype" == pkg ]]; then

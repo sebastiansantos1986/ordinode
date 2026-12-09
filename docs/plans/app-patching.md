@@ -184,7 +184,8 @@ ring deploys). At most 5000 devices per request; one audit event per request
 
 Error codes reported by agents: `bad_job host_not_allowed download_failed too_large hash_mismatch
 signature_invalid signer_mismatch bad_package not_installed per_user_install unsupported_architecture
-app_running installer_failed installer_timeout version_check_failed version_unchanged agent_error`.
+app_running busy_other_sessions version_downgrade_refused version_downgraded installer_failed
+installer_timeout version_check_failed version_unchanged agent_error`.
 "succeeded" with an installed version below the target but above the old one is accepted with a note
 (Chrome's "latest" MSI can trail the version feed during a staged rollout); unchanged is `failed
 version_unchanged`.
@@ -201,8 +202,15 @@ version_unchanged`.
   installs anyway. After the last deferral or the deadline it behaves like Patch now. No answer within
   15 minutes counts as "Later" while deferrals are left.
 * Apps with `close: never` (Chrome, Edge, Git, Temurin) install without asking.
-* Nobody signed in: install right away (apps with `close: prompt` that are running in a disconnected
-  session are postponed while deferrals are left).
+* **Only the prompted session is touched (round 2).** The prompt goes to the console user (Windows:
+  the active console session, `WTSGetActiveConsoleSessionId`; macOS: the owner of `/dev/console`), and
+  only that session's copy of the app is asked to quit or, for a job that cannot wait, ended. If the
+  app is also open in any other session (RDS, fast user switching, a disconnected session, or nobody
+  at the console), the agent never closes it there: the job is postponed (`deferred`, message
+  `busy_other_sessions: …`) while it can wait, and past the deadline / for Patch now it fails
+  `busy_other_sessions` so the admin sees it ("skip and report"; notifying the other sessions is a
+  later option). The check runs again after the close, in case the app was opened elsewhere meanwhile.
+* Nobody signed in and the app not running: install right away.
 * Restart: never forced. `reboot_required` is reported (MSI 3010/1641); the console can show it and a
   popup rule can ask for a restart.
 
@@ -300,12 +308,29 @@ Items for Shield to review:
 
 * The change of the documented model ("agents never install") and whether `MDM_APP_PATCHING` should
   additionally require a per-agent opt-in (today: per-agent opt-out).
-* A compromised server can still choose *which* catalog app (and version string) a device installs,
-  and could send a URL on an allowed host that serves a different validly-signed file from the same
-  vendor (e.g. an older signed build: a **downgrade**). Mitigations today: the agent only patches an
-  installed app and never when the installed version is ≥ target; signature name must match. Proposed:
-  phase 4 agent-side signed catalog entries, and refusing installers whose file version is below the
-  installed one (Windows: MSI ProductVersion / exe FileVersion check before install).
+* A compromised server can still choose *which* catalog app (and version string) a device installs.
+  **Downgrades (round 2, done):** URL patterns with `{version}` pin the build. Where a pattern lets the
+  server pick among several files without the version in the URL (Windows: Edge's per-build folder,
+  Temurin's release path; macOS: VS Code's commit path), the agent reads the installer's own version
+  BEFORE it runs and refuses (`version_downgrade_refused`) unless it is known, ≥ the target and newer
+  than the installed copy: Windows MSI `ProductVersion` (Windows Installer database opened read-only,
+  `SELECT Value FROM Property WHERE Property='ProductVersion'`), exe product / file version; macOS app
+  bundles (dmg / zip) `CFBundleShortVersionString` of the staged app; macOS pkgs the app's
+  `<bundle CFBundleShortVersionString>` in the package's `PackageInfo` / `Distribution`
+  (`pkgutil --expand`, metadata only). For a fixed vendor "latest" URL (Chrome, Zoom) the file cannot
+  be chosen by the server; Windows then only logs the MSI version (Chrome's MSI ProductVersion is not
+  the app version), macOS still refuses a pkg whose listed app version is not newer than the installed
+  one. After the install, an older version is reported `version_downgraded`.
+* dmg images (round 2): a signed dmg must be signed by the app's Team ID (`codesign --verify`) and
+  accepted by Gatekeeper (`spctl -a -t open --context context:primary-signature`) before `hdiutil
+  attach` runs as root. Unsigned dmgs (several vendors do not sign theirs) are still attached
+  read-only / nobrowse / noautoopen and only their verified app or pkg is used: a residual risk in the
+  disk-image parser. Option: refuse unsigned dmgs per app once the vendors are checked.
+* Report calls (round 2): `POST /agent/v1/patch-jobs/{id}/report` has a per-agent bucket (burst 20,
+  12/min) besides the general 60 calls/min.
+* Discovery (round 2): the default transport refuses loopback / private / link-local (cloud
+  metadata) / CGNAT addresses after its own DNS resolution and connects to the checked address (no
+  rebinding); the environment's HTTPS proxy is exempt (the proxy resolves vendors).
 * GitHub-hosted downloads (`github.com`, `objects.githubusercontent.com`,
   `release-assets.githubusercontent.com`) are broad hosts: anyone can publish there, so the signer
   check is the only barrier. Consider requiring a published digest for GitHub entries (Git's assets
