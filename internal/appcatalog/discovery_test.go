@@ -134,6 +134,30 @@ func TestDiscoveryCache(t *testing.T) {
 	}
 }
 
+// A failing vendor is not asked again for FailureTTL (viewers reloading
+// ?latest=1 cannot make the server hammer it).
+func TestDiscoveryFailureIsCachedBriefly(t *testing.T) {
+	r := vendorRoutes()
+	r["www.chiark.greenend.org.uk/~sgtatham/putty/latest.html"] = "body:<html>maintenance</html>"
+	v := &fakeVendor{routes: r}
+	d := newDiscoverer(t, v)
+	now := time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC)
+	d.Now = func() time.Time { return now }
+	for i := 0; i < 3; i++ {
+		if _, err := d.LatestVersion(context.Background(), "putty-win"); !errors.Is(err, ErrDiscovery) {
+			t.Fatalf("got %v", err)
+		}
+	}
+	if n := v.calls.Load(); n != 1 {
+		t.Fatalf("%d requests, want 1", n)
+	}
+	now = now.Add(FailureTTL + time.Second)
+	_, _ = d.LatestVersion(context.Background(), "putty-win")
+	if n := v.calls.Load(); n != 2 {
+		t.Fatalf("%d requests after FailureTTL, want 2", n)
+	}
+}
+
 func TestDiscoveryRefusesRedirectOffTheList(t *testing.T) {
 	r := vendorRoutes()
 	r["slack.com/ssb/download-osx-universal"] = "redirect:https://evil.example.com/desktop-releases/mac/universal/9.9.9/Slack.dmg"

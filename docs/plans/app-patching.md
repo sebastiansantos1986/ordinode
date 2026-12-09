@@ -94,6 +94,7 @@ fields included):
 | detection (Windows) | `display_name` (required) and `publisher` regexes over the uninstall key, in a subset that means the same in RE2 and .NET (`PatternRE`: literals, `^ $ . * + ? ( ) \| [ ] -`, `\.` `\(` `\)` `\+`). Matching is case-insensitive; the publisher must agree when inventory reports one. |
 | detection (macOS) | `bundle_id`; `app_path` must be `/Applications/<name>.app`; version key `CFBundleShortVersionString` (or `CFBundleVersion`). |
 | discovery | `json` (path syntax `a.0.b`, filters `[Key=Value,Key2=Value2]`, optional `url_path`, `sha256_path`, `regex` on the value), `text` (regex with one group), `redirect` (follow redirects, regex on the final URL; `use_final_url`), `github` (latest release, not draft/prerelease; tag regex; `asset_regex` with `{version}`; asset `digest`). `plus_to_dot` for `21.0.5+11` → `21.0.5.11`. |
+| download pin (Shield) | `download.url_pattern` (required): anchored regex in a subset that means the same in RE2, .NET and POSIX ERE; `{version}` = the regex-escaped target version (put it in wherever the vendor versions its URLs). `download.hosts` (required): the hosts the download and its redirects may use, the pattern's host first. `require_sha256`: discovery must find the vendor's hash; **mandatory for GitHub-hosted downloads**. Discovery refuses a URL outside the pattern. |
 | URLs | `https`, default port, no user info, host in `allowed_hosts`. Download templates may use only `{version}`, `{version_nodots}`, `{major}`, `{major_minor}`; the discovered version must match `^[0-9][0-9A-Za-z.+_-]{0,63}$` before it is substituted (path-escaped). Discovery-provided URLs are checked the same way. |
 | signer | Windows: Authenticode simple names (the certificate CN as `GetNameInfo(SimpleName)` returns it). macOS: Developer ID Team ID (10 chars). **Required for every entry**: unsigned installers cannot be in the catalog. |
 | installer | Windows `msi` (`msi_properties` like `ALLUSERS=1`: `^[A-Z][A-Z0-9_]{1,40}=[A-Za-z0-9_.-]{0,60}$`) or `exe` (`args` like `/VERYSILENT`, `--silent`, `/LOG=x.log`: `^[/-][A-Za-z][A-Za-z0-9_-]{0,40}(=[A-Za-z0-9_.,-]{1,60})?$`; no spaces, quotes, paths, shell characters); macOS `pkg`, `dmg` (one .app or one .pkg inside), `zip` (one .app), no arguments. `success_codes` besides 0 (3010/1641 always OK for msi). |
@@ -244,8 +245,9 @@ apps in those tools; the admin prepares them and maps them per app.
   Device.Read.All, GroupMember.ReadWrite.All.
 * Jobs `via: jamf|intune` become `submitted`; `Reconcile` marks them succeeded when inventory shows
   the target version, or expired after `expire_days`.
-* **Gates (all three required)**: (1) the server flag `MDM_JAMF_DEPLOY` / `MDM_INTUNE_WRITE` — only
-  then does the server pass the connector to apppatch at all; (2) the admin setting "Allow Ordinode to
+* **Gates (all required)**: (1) the server flags `MDM_APP_PATCHING_TOOLS` **and** `MDM_JAMF_DEPLOY` /
+  `MDM_INTUNE_WRITE` — only then does the server pass the connector to apppatch at all (the second
+  pair alone also turns on update plan / baseline writes, so it is not enough); (2) the admin setting "Allow Ordinode to
   deploy through Jamf / Intune" (`allow_jamf_deploy` / `allow_intune_deploy`, default **false**,
   turning it on or off is audited `patch_settings.jamf_deploy_on|off`); (3) a mapping for the app.
   `TestToolDeployGates` proves the deployers are never called otherwise. Labels for Nova: "Allow
@@ -255,7 +257,18 @@ apps in those tools; the admin prepares them and maps them per app.
 
 ## 10. Safety (for Shield)
 
-Trust model: **the server chooses what and where; the agent enforces how**.
+Trust model (after the Shield review): **the server chooses which catalog app, which device and
+when; the agent decides everything that runs**. Each agent carries its own copy of every catalog
+entry's safety fields (`$PatchRulesJson` in OrdinodeAgent.ps1, `PATCH_RULES` in ordinode-agent.sh;
+`TestAgentPatchRulesMatchCatalog` keeps them equal to catalog.json): installer type and arguments,
+MSI properties, success codes, signer names / Team ID, detection, app path, processes, close mode,
+download URL pattern and hosts, SHA-256 requirement. The job only contributes the app ID, the
+target version (must be newer than the installed one), the URL (must match the app's pattern with
+that version), the vendor hash and the prompt text. Unknown app IDs are refused, so a catalog
+change that adds an app or changes a safety field needs an agent release.
+
+Opt-in (Shield): agent jobs go only to devices on the opt-in list (`opt_in_devices`, static
+`opt_in_groups`, or `opt_in_all`), default **none**; checked at creation and at delivery.
 
 1. **Only actionable agents.** Jobs are created only for `FleetDevice.AgentActionable()` devices
    (never a claim join), whose agent is active, has no `PendingLink`, has the device's platform and
@@ -362,9 +375,11 @@ patch for everyone; (6) patch policies (§8); (7) signed catalog refresh; (8) mo
 
 ## 13. Test plan for Sebastian's Windows PC (tonight)
 
-Server: run with `MDM_APP_PATCHING=true` (and nothing else new). Install the agent from this branch's
-kit (`Install-OrdinodeAgent.ps1 -ServerUrl … -EnrollmentToken …`; use a token **for this device** so
-the agent is trusted, not a serial claim). Then:
+Server: run with `MDM_APP_PATCHING=true` (and nothing else new; leave `MDM_APP_PATCHING_TOOLS`
+off). Install the agent from this branch's kit (`Install-OrdinodeAgent.ps1 -ServerUrl …
+-EnrollmentToken …`; use a token **for this device** so the agent is trusted, not a serial claim).
+Opt the PC in: `PUT /api/v1/patching/settings {"opt_in_devices":["<device id>"]}` (everything else
+at defaults; a preview before that shows `not_opted_in`). Then:
 
 1. `GET /api/v1/patching/apps?latest=1` — every Windows entry shows a `latest_version` (no
    `latest_error`). Any error = an endpoint to fix before going further.

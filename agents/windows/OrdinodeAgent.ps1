@@ -675,7 +675,8 @@ function Invoke-OrdinodePopups {
 
 # --- App patching ----------------------------------------------------------------------------------
 # Ordinode patch jobs update one catalog app (Chrome, Firefox, Zoom...) to the vendor's latest version.
-# The server says which app and version; this agent decides how safely:
+# The server says which app (its catalog ID) and version; this agent decides everything else from its
+# own $PatchRules (below): installer, arguments, signer, detection, download URL pattern and hosts.
 #   - it downloads only over HTTPS from the hosts in $PatchAllowedHosts (built into this script, so a
 #     server cannot point it anywhere else; every redirect is checked too), at most max_bytes, into
 #     C:\ProgramData\Ordinode\patches\<job> (SYSTEM and Administrators only);

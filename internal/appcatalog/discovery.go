@@ -43,9 +43,20 @@ type Discoverer struct {
 	// UserAgent sent to vendors (default "Ordinode-AppCatalog/1").
 	UserAgent string
 
-	mu    sync.Mutex
-	cache map[string]Latest
+	mu     sync.Mutex
+	cache  map[string]Latest
+	failed map[string]failure // recent failures: not retried for FailureTTL
 }
+
+type failure struct {
+	err error
+	at  time.Time
+}
+
+// FailureTTL: a failed discovery is answered from memory for this long, so
+// viewers reloading ?latest=1 cannot make the server hammer a vendor that is
+// down (Shield).
+const FailureTTL = 5 * time.Minute
 
 // MaxResponseBytes caps a discovery response.
 const MaxResponseBytes = 8 << 20
@@ -138,16 +149,30 @@ func (d *Discoverer) LatestVersion(ctx context.Context, entryID string) (*Latest
 		d.mu.Unlock()
 		return &l, nil
 	}
+	if f, ok := d.failed[e.ID]; ok && d.now().Sub(f.at) < FailureTTL {
+		d.mu.Unlock()
+		return nil, f.err
+	}
 	d.mu.Unlock()
 	l, err := d.discover(ctx, e)
 	if err != nil {
-		return nil, fmt.Errorf("%w: %s: %v", ErrDiscovery, e.ID, err)
+		err = fmt.Errorf("%w: %s: %v", ErrDiscovery, e.ID, err)
+		if ctx.Err() == nil { // a canceled request says nothing about the vendor
+			d.mu.Lock()
+			if d.failed == nil {
+				d.failed = map[string]failure{}
+			}
+			d.failed[e.ID] = failure{err, d.now()}
+			d.mu.Unlock()
+		}
+		return nil, err
 	}
 	d.mu.Lock()
 	if d.cache == nil {
 		d.cache = map[string]Latest{}
 	}
 	d.cache[e.ID] = *l
+	delete(d.failed, e.ID)
 	d.mu.Unlock()
 	return l, nil
 }
@@ -157,10 +182,11 @@ func (d *Discoverer) Forget(id string) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if id == "" {
-		d.cache = nil
+		d.cache, d.failed = nil, nil
 		return
 	}
 	delete(d.cache, id)
+	delete(d.failed, id)
 }
 
 func firstGroup(re string, s string) (string, error) {

@@ -590,7 +590,9 @@ popups() {
 # --- app patching ----------------------------------------------------------------
 # Ordinode patch jobs update one catalog app (Chrome, Firefox, Zoom...) that is
 # already in /Applications to the vendor's latest version. The server says
-# which app and version; this script decides how safely:
+# which app (catalog ID) and version; this script decides everything else
+# from its own PATCH_RULES (installer, Team ID, bundle, app path, download
+# URL pattern and hosts):
 #   - downloads only over HTTPS from PATCH_ALLOWED_HOSTS (built in here, so a
 #     server cannot point it anywhere else; every redirect is checked), at most
 #     max_bytes, into a root-only folder;
@@ -850,7 +852,7 @@ patch_job() {
       dmg)
         mnt="$work/mnt"; mkdir -m 700 "$mnt"
         "$HDIUTIL" attach -nobrowse -readonly -noautoopen -mountpoint "$mnt" "$work/download.dmg" >>"$LOG" 2>&1 || { _fail bad_package "hdiutil could not open the disk image"; return 1; }
-        local -a found; found=("$mnt"/*.app(N/) "$mnt"/*.pkg(N))
+        local -a found; found=("$mnt"/*.app(N/) "$mnt"/*.pkg(N.))   # no symlinks (/ and . do not follow them)
         (( ${#found} == 1 )) || { _fail bad_package "the disk image holds ${#found} apps/packages, expected one"; return 1; }
         if [[ "${found[1]}" == *.pkg ]]; then
           src="$work/inner.pkg"; cp "${found[1]}" "$src"; itype=pkg
