@@ -149,6 +149,8 @@ posture/query                    -> core
 posture                          -> core, posture/query
 posture/posturetest              -> core               (tests only)
 patching                         -> core, posture/query
+appcatalog                       -> core
+apppatch                         -> core, appcatalog
 connectors                       -> core
 connectors/{intune,jamf,crowdstrike} -> core, connectors
 agentinstall                     -> core, plist
@@ -175,6 +177,8 @@ files: `internal/core/{types_agent,types_fleet,store_fleet,services_fleet,fleet_
 | `internal/feeds` | SOFA (Apple), MSRC CVRF, CISA KEV with conditional GET; state in `feed_states` |
 | `internal/posture` (+ `query`, `posturetest`) | merge of MDM + agent + external records by serial (hostname fallback) into `FleetDevice`s, checks, risk score, software/OS rules, tracked KBs, dashboards, the Cyclops-style query language; `posture.Service` (`core.PostureService`) with a 5-minute cache and daily history |
 | `internal/patching` | catalog, findings (`Assess`), simulation-only remediation drafts, update plans (rings, progress from inventory), evidence reports (JSON/CSV) |
+| `internal/appcatalog` | catalog of third-party apps the agent can patch (embedded, SHA-256 pinned `catalog.json`): detection, vendor version discovery on allow-listed HTTPS hosts, download templates, expected signers, installer types; `Match` for inventory apps ([docs/plans/app-patching.md](docs/plans/app-patching.md)) |
+| `internal/apppatch` | `core.AppPatchService` (only with `MDM_APP_PATCHING`): patch jobs per device + app (Patch now / Bulk patch), agent next-job / report, deferrals, expiry, gated Jamf / Intune delivery |
 | `internal/server` | builds every service from config, mounts `/agent/v1/`, runs the source scheduler, the feeds refresher and posture invalidation (`OnSynced`), adapts `agentapi.LinkApprover` to `api.AgentLinkService` |
 | `web/static/{fleet,patching,agents}.js` | the console screens of the merge (posture, explore, dashboards, rules, findings, catalog, plans, notifications, evidence, agents, link review, sources, agent settings) |
 
@@ -224,9 +228,14 @@ inventory reports it.
   agent).
 * At most one active agent per device; a new one revokes the old
   (`agent.replaced`). Revocation revokes the certificate.
-* Agents only report data and fetch policy/notifications. Remediation and
-  notifications are **simulation only**: nothing is downloaded, executed or
-  installed by the server or the agent on its behalf.
+* Agents report data and fetch policy/notifications. Remediation drafts and
+  notifications are **simulation only**. The one exception is app patching
+  (`MDM_APP_PATCHING`, off by default; docs/plans/app-patching.md): an
+  admin-created patch job makes the agent update an installed catalog app
+  with the vendor's installer, downloaded only from hosts built into the
+  agent and installed only after the agent verified the vendor signature
+  (Authenticode signer / Developer ID Team ID + Gatekeeper). Jobs go only to
+  `AgentActionable` devices whose agent is active and linked.
 
 **Flows.**
 
@@ -264,7 +273,10 @@ agent_token.created agent_token.revoked notification.queued
 notification.settings_updated catalog.saved catalog.deleted
 remediation.drafted update_plan.saved update_plan.deleted
 posture.rules_saved posture.patches_saved dashboard.saved dashboard.deleted
-source.sync_requested feeds.refresh_requested`. Notification *actions* are
+source.sync_requested feeds.refresh_requested patch_job.created
+patch_job.succeeded patch_job.failed patch_job.canceled patch_job.tool_deployed
+patch_job.tool_failed patch_settings.saved patch_settings.jamf_deploy_on|off
+patch_settings.intune_deploy_on|off`. Notification *actions* are
 evidence records, not audit events.
 
 ---
