@@ -159,6 +159,57 @@ type Download struct {
 	// ended at.
 	UseFinalURL bool `json:"use_final_url,omitempty"`
 	MaxMB       int  `json:"max_mb,omitempty"` // default 1024
+	// URLPattern (required) is an anchored regex every download URL of the
+	// entry must match, with {version} standing for the regex-escaped
+	// target version: "^https://github\.com/owner/repo/releases/download/
+	// v{version}/App-{version}\.exe$". The agents carry the same pattern
+	// (agents/patch_test.go checks it) and refuse any other URL, so a server
+	// cannot send a device another file from an allowed host, and when the
+	// version is part of the URL, not an older one either. The syntax is
+	// the subset that means the same in RE2, .NET and POSIX ERE (zsh).
+	URLPattern string `json:"url_pattern"`
+	// Hosts (required) are the hosts the download may go through,
+	// redirects included (each one also in allowed_hosts). The first is
+	// the URL pattern's host.
+	Hosts []string `json:"hosts"`
+	// RequireSHA256: discovery must find the vendor's SHA-256 and the agent
+	// refuses a job without one. Required for downloads from GitHub (a host
+	// anyone can publish on).
+	RequireSHA256 bool `json:"require_sha256,omitempty"`
+}
+
+// URLPatternRE is the URL pattern subset: literals, escaped . + ? ( ),
+// classes, groups, ? * + {n} quantifiers and the {version} placeholder.
+var URLPatternRE = regexp.MustCompile(`^\^https://[a-z0-9.\\-]+/(?:[A-Za-z0-9/_%=&,~:-]|\\[.+?()]|[.*+?()|\[\]^]|\{version\}|\{[0-9]{1,3}\})*\$$`)
+
+// githubHosts are hosts anyone can publish files on.
+var githubHosts = map[string]bool{"github.com": true, "objects.githubusercontent.com": true, "release-assets.githubusercontent.com": true}
+
+// URLRegexp returns the entry's download URL pattern for a version.
+func (e *Entry) URLRegexp(version string) (*regexp.Regexp, error) {
+	return regexp.Compile(strings.ReplaceAll(e.Download.URLPattern, "{version}", regexp.QuoteMeta(version)))
+}
+
+// URLAllowed reports whether rawURL is a download URL of the entry for
+// version (the pattern matches and the host is one of the entry's hosts).
+func (e *Entry) URLAllowed(rawURL, version string) bool {
+	if !VersionRE.MatchString(version) {
+		return false
+	}
+	re, err := e.URLRegexp(version)
+	if err != nil || !re.MatchString(rawURL) {
+		return false
+	}
+	u, err := url.Parse(rawURL)
+	if err != nil || u.Scheme != "https" || u.User != nil || u.Port() != "" {
+		return false
+	}
+	for _, h := range e.Download.Hosts {
+		if strings.EqualFold(u.Hostname(), h) {
+			return true
+		}
+	}
+	return false
 }
 
 // Installer says how to run the installer silently.
@@ -187,7 +238,7 @@ var embedded []byte
 
 // EmbeddedSHA256 pins catalog.json. Change it in the same reviewed commit
 // as the catalog (TestEmbeddedPin prints the new value).
-const EmbeddedSHA256 = "f24d810c86446c5bca33cbba74da9c9fee38a0a4d08e73d852321cb7707176ed"
+const EmbeddedSHA256 = "e00cfb2a384e3743402626191a51c2bc63c9f96ad0c07295b9b4d93e0557c13b"
 
 var (
 	defaultOnce sync.Once
@@ -430,7 +481,54 @@ func (c *Catalog) validateEntry(e *Entry) error {
 	if e.Download.MaxMB < 0 || e.Download.MaxMB > 4096 {
 		return bad("max_mb")
 	}
-	return c.validateDiscovery(e, bad)
+	if err := c.validateDiscovery(e, bad); err != nil {
+		return err
+	}
+	return c.validateDownload(e, bad)
+}
+
+// validateDownload checks the URL pattern, the entry's hosts and the
+// SHA-256 rule (GitHub-hosted downloads need the vendor's hash).
+func (c *Catalog) validateDownload(e *Entry, bad func(string, ...any) error) error {
+	dl := e.Download
+	if !URLPatternRE.MatchString(dl.URLPattern) {
+		return bad("download url_pattern %q: an anchored https pattern (^https://host/...$) in the portable subset is required", dl.URLPattern)
+	}
+	if _, err := e.URLRegexp("1.2.3"); err != nil {
+		return bad("download url_pattern: %v", err)
+	}
+	patternHost := strings.ReplaceAll(strings.SplitN(strings.TrimPrefix(dl.URLPattern, "^https://"), "/", 2)[0], `\.`, ".")
+	if !HostRE.MatchString(patternHost) || !c.HostAllowed(patternHost) {
+		return bad("download url_pattern host %q is not in allowed_hosts", patternHost)
+	}
+	if len(dl.Hosts) == 0 || dl.Hosts[0] != patternHost {
+		return bad("download hosts must start with the url_pattern host %q", patternHost)
+	}
+	github := false
+	for _, h := range dl.Hosts {
+		if !c.HostAllowed(h) {
+			return bad("download host %q is not in allowed_hosts", h)
+		}
+		github = github || githubHosts[h]
+	}
+	if e.Discovery.Type == DiscoverGitHub {
+		github = true
+	}
+	if github && !dl.RequireSHA256 {
+		return bad("downloads from GitHub need require_sha256 (anyone can publish there)")
+	}
+	if dl.RequireSHA256 && e.Discovery.Type != DiscoverGitHub && e.Discovery.SHA256Path == "" {
+		return bad("require_sha256 needs a hash from discovery (sha256_path or a github asset digest)")
+	}
+	if dl.URL != "" {
+		// The template, filled in, must be a URL the pattern accepts.
+		const v = "1.2.3"
+		u, err := e.DownloadURL(v)
+		if err != nil || !e.URLAllowed(u, v) {
+			return bad("download url %q does not match url_pattern", dl.URL)
+		}
+	}
+	return nil
 }
 
 func (c *Catalog) validateDiscovery(e *Entry, bad func(string, ...any) error) error {

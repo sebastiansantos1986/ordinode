@@ -143,6 +143,28 @@ func TestLoadRejectsUnsafeCatalogs(t *testing.T) {
 			sub(app(m, "vscode-win"), "download")["url"] = "https://update.code.visualstudio.com/x.exe"
 		}, "twice"},
 		{"schema", func(m map[string]any) { m["schema"] = 2 }, "schema"},
+		// Shield: every entry pins its download URLs and hosts.
+		{"no url pattern", func(m map[string]any) { delete(sub(app(m, "putty-win"), "download"), "url_pattern") }, "url_pattern"},
+		{"unanchored url pattern", func(m map[string]any) {
+			sub(app(m, "putty-win"), "download")["url_pattern"] = `https://the\.earth\.li/.*`
+		}, "url_pattern"},
+		{"non-portable url pattern", func(m map[string]any) {
+			sub(app(m, "putty-win"), "download")["url_pattern"] = `^https://the\.earth\.li/\d+\.msi$`
+		}, "url_pattern"},
+		{"url pattern host not allowed", func(m map[string]any) {
+			sub(app(m, "putty-win"), "download")["url_pattern"] = `^https://evil\.example\.com/x\.msi$`
+		}, "allowed_hosts"},
+		{"template outside the pattern", func(m map[string]any) {
+			sub(app(m, "putty-win"), "download")["url_pattern"] = `^https://the\.earth\.li/~sgtatham/putty/latest\.msi$`
+		}, "does not match url_pattern"},
+		{"hosts do not start with the pattern host", func(m map[string]any) {
+			sub(app(m, "putty-win"), "download")["hosts"] = []any{"dl.google.com"}
+		}, "hosts must start"},
+		{"github without hash", func(m map[string]any) { delete(sub(app(m, "git-win"), "download"), "require_sha256") }, "require_sha256"},
+		{"github redirect host without hash", func(m map[string]any) {
+			d := sub(app(m, "putty-win"), "download")
+			d["hosts"] = []any{"the.earth.li", "objects.githubusercontent.com"}
+		}, "require_sha256"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

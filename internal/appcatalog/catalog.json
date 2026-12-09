@@ -37,7 +37,11 @@
         "url": "https://versionhistory.googleapis.com/v1/chrome/platforms/win64/channels/stable/versions/all/releases?filter=endtime=none&order_by=version%20desc",
         "version_path": "releases.0.version"
       },
-      "download": { "url": "https://dl.google.com/dl/chrome/install/googlechromestandaloneenterprise64.msi" },
+      "download": {
+        "url": "https://dl.google.com/dl/chrome/install/googlechromestandaloneenterprise64.msi",
+        "url_pattern": "^https://dl\\.google\\.com/dl/chrome/install/googlechromestandaloneenterprise64\\.msi$",
+        "hosts": ["dl.google.com"]
+      },
       "installer": { "type": "msi" },
       "signer": { "subjects": ["Google LLC"] },
       "arch": ["x64"],
@@ -58,7 +62,11 @@
         "url": "https://versionhistory.googleapis.com/v1/chrome/platforms/mac/channels/stable/versions/all/releases?filter=endtime=none&order_by=version%20desc",
         "version_path": "releases.0.version"
       },
-      "download": { "url": "https://dl.google.com/dl/chrome/mac/universal/stable/gcem/GoogleChrome.pkg" },
+      "download": {
+        "url": "https://dl.google.com/dl/chrome/mac/universal/stable/gcem/GoogleChrome.pkg",
+        "url_pattern": "^https://dl\\.google\\.com/dl/chrome/mac/universal/stable/gcem/GoogleChrome\\.pkg$",
+        "hosts": ["dl.google.com"]
+      },
       "installer": { "type": "pkg" },
       "signer": { "team_id": "EQHXZ8M8AV" },
       "processes": ["Google Chrome"],
@@ -79,7 +87,11 @@
         "url_path": "[Product=Stable].Releases.[Platform=Windows,Architecture=x64].Artifacts.[ArtifactName=msi].Location",
         "sha256_path": "[Product=Stable].Releases.[Platform=Windows,Architecture=x64].Artifacts.[ArtifactName=msi].Hash"
       },
-      "download": {},
+      "download": {
+        "url_pattern": "^https://msedge\\.sf\\.dl\\.delivery\\.mp\\.microsoft\\.com/filestreamingservice/files/[A-Za-z0-9-]+/MicrosoftEdgeEnterpriseX64\\.msi$",
+        "hosts": ["msedge.sf.dl.delivery.mp.microsoft.com"],
+        "require_sha256": true
+      },
       "installer": { "type": "msi" },
       "signer": { "subjects": ["Microsoft Corporation"] },
       "arch": ["x64"],
@@ -101,7 +113,11 @@
         "url_path": "[Product=Stable].Releases.[Platform=MacOS,Architecture=universal].Artifacts.[ArtifactName=pkg].Location",
         "sha256_path": "[Product=Stable].Releases.[Platform=MacOS,Architecture=universal].Artifacts.[ArtifactName=pkg].Hash"
       },
-      "download": {},
+      "download": {
+        "url_pattern": "^https://msedge\\.sf\\.dl\\.delivery\\.mp\\.microsoft\\.com/filestreamingservice/files/[A-Za-z0-9-]+/MicrosoftEdge-{version}\\.pkg$",
+        "hosts": ["msedge.sf.dl.delivery.mp.microsoft.com"],
+        "require_sha256": true
+      },
       "installer": { "type": "pkg" },
       "signer": { "team_id": "UBF8T346G9" },
       "processes": ["Microsoft Edge"],
@@ -121,7 +137,11 @@
         "url": "https://product-details.mozilla.org/1.0/firefox_versions.json",
         "version_path": "LATEST_FIREFOX_VERSION"
       },
-      "download": { "url": "https://download-installer.cdn.mozilla.net/pub/firefox/releases/{version}/win64/en-US/Firefox%20Setup%20{version}.msi" },
+      "download": {
+        "url": "https://download-installer.cdn.mozilla.net/pub/firefox/releases/{version}/win64/en-US/Firefox%20Setup%20{version}.msi",
+        "url_pattern": "^https://download-installer\\.cdn\\.mozilla\\.net/pub/firefox/releases/{version}/win64/en-US/Firefox%20Setup%20{version}\\.msi$",
+        "hosts": ["download-installer.cdn.mozilla.net"]
+      },
       "installer": { "type": "msi" },
       "signer": { "subjects": ["Mozilla Corporation"] },
       "arch": ["x64"],
@@ -142,7 +162,11 @@
         "url": "https://product-details.mozilla.org/1.0/firefox_versions.json",
         "version_path": "LATEST_FIREFOX_VERSION"
       },
-      "download": { "url": "https://download-installer.cdn.mozilla.net/pub/firefox/releases/{version}/mac/en-US/Firefox%20{version}.pkg" },
+      "download": {
+        "url": "https://download-installer.cdn.mozilla.net/pub/firefox/releases/{version}/mac/en-US/Firefox%20{version}.pkg",
+        "url_pattern": "^https://download-installer\\.cdn\\.mozilla\\.net/pub/firefox/releases/{version}/mac/en-US/Firefox%20{version}\\.pkg$",
+        "hosts": ["download-installer.cdn.mozilla.net"]
+      },
       "installer": { "type": "pkg" },
       "signer": { "team_id": "43AQ936H96" },
       "processes": ["firefox"],
@@ -162,7 +186,11 @@
         "version_path": "FIREFOX_ESR",
         "regex": "^([0-9][0-9.]*)esr$"
       },
-      "download": { "url": "https://download-installer.cdn.mozilla.net/pub/firefox/releases/{version}esr/win64/en-US/Firefox%20Setup%20{version}esr.msi" },
+      "download": {
+        "url": "https://download-installer.cdn.mozilla.net/pub/firefox/releases/{version}esr/win64/en-US/Firefox%20Setup%20{version}esr.msi",
+        "url_pattern": "^https://download-installer\\.cdn\\.mozilla\\.net/pub/firefox/releases/{version}esr/win64/en-US/Firefox%20Setup%20{version}esr\\.msi$",
+        "hosts": ["download-installer.cdn.mozilla.net"]
+      },
       "installer": { "type": "msi" },
       "signer": { "subjects": ["Mozilla Corporation"] },
       "arch": ["x64"],
@@ -184,7 +212,11 @@
         "version_path": "result.downloadVO.zoom.version",
         "regex": "^([0-9]+\\.[0-9]+\\.[0-9]+)"
       },
-      "download": { "url": "https://zoom.us/client/latest/ZoomInstallerFull.msi?archType=x64" },
+      "download": {
+        "url": "https://zoom.us/client/latest/ZoomInstallerFull.msi?archType=x64",
+        "url_pattern": "^https://zoom\\.us/client/latest/ZoomInstallerFull\\.msi\\?archType=x64$",
+        "hosts": ["zoom.us", "cdn.zoom.us"]
+      },
       "installer": { "type": "msi" },
       "signer": { "subjects": ["Zoom Video Communications, Inc."] },
       "arch": ["x64"],
@@ -206,7 +238,11 @@
         "version_path": "result.downloadVO.zoom.version",
         "regex": "^([0-9]+\\.[0-9]+\\.[0-9]+)"
       },
-      "download": { "url": "https://zoom.us/client/latest/ZoomInstallerIT.pkg" },
+      "download": {
+        "url": "https://zoom.us/client/latest/ZoomInstallerIT.pkg",
+        "url_pattern": "^https://zoom\\.us/client/latest/ZoomInstallerIT\\.pkg$",
+        "hosts": ["zoom.us", "cdn.zoom.us"]
+      },
       "installer": { "type": "pkg" },
       "signer": { "team_id": "BJ4HAAB9B3" },
       "processes": ["zoom.us"],
@@ -228,7 +264,11 @@
         "url_path": "url",
         "sha256_path": "sha256hash"
       },
-      "download": {},
+      "download": {
+        "url_pattern": "^https://vscode\\.download\\.prss\\.microsoft\\.com/dbazure/download/stable/[0-9a-f]{40}/VSCodeSetup-x64-{version}\\.exe$",
+        "hosts": ["vscode.download.prss.microsoft.com"],
+        "require_sha256": true
+      },
       "installer": { "type": "exe", "args": ["/VERYSILENT", "/NORESTART", "/SUPPRESSMSGBOXES", "/SP-"] },
       "signer": { "subjects": ["Microsoft Corporation"] },
       "arch": ["x64"],
@@ -250,7 +290,11 @@
         "url_path": "url",
         "sha256_path": "sha256hash"
       },
-      "download": {},
+      "download": {
+        "url_pattern": "^https://vscode\\.download\\.prss\\.microsoft\\.com/dbazure/download/stable/[0-9a-f]{40}/VSCode-darwin-universal\\.zip$",
+        "hosts": ["vscode.download.prss.microsoft.com"],
+        "require_sha256": true
+      },
       "installer": { "type": "zip" },
       "signer": { "team_id": "UBF8T346G9" },
       "processes": ["Code", "Electron"],
@@ -270,7 +314,11 @@
         "regex": "^v([0-9]+\\.[0-9]+\\.[0-9]+)\\.windows\\.[0-9]+$",
         "asset_regex": "Git-{version}(\\.[0-9]+)?-64-bit\\.exe"
       },
-      "download": {},
+      "download": {
+        "url_pattern": "^https://github\\.com/git-for-windows/git/releases/download/v{version}\\.windows\\.[0-9]+/Git-{version}(\\.[0-9]+)?-64-bit\\.exe$",
+        "hosts": ["github.com", "objects.githubusercontent.com", "release-assets.githubusercontent.com"],
+        "require_sha256": true
+      },
       "installer": { "type": "exe", "args": ["/VERYSILENT", "/NORESTART", "/NOCANCEL", "/SP-", "/SUPPRESSMSGBOXES"] },
       "signer": { "subjects": ["Johannes Schindelin"] },
       "arch": ["x64"],
@@ -290,7 +338,11 @@
         "url": "https://www.chiark.greenend.org.uk/~sgtatham/putty/latest.html",
         "regex": "latest release \\(([0-9]+\\.[0-9]+)\\)"
       },
-      "download": { "url": "https://the.earth.li/~sgtatham/putty/{version}/w64/putty-64bit-{version}-installer.msi" },
+      "download": {
+        "url": "https://the.earth.li/~sgtatham/putty/{version}/w64/putty-64bit-{version}-installer.msi",
+        "url_pattern": "^https://the\\.earth\\.li/~sgtatham/putty/{version}/w64/putty-64bit-{version}-installer\\.msi$",
+        "hosts": ["the.earth.li"]
+      },
       "installer": { "type": "msi" },
       "signer": { "subjects": ["Simon Tatham"] },
       "arch": ["x64"],
@@ -310,7 +362,11 @@
         "url": "https://slack.com/ssb/download-osx-universal",
         "regex": "/desktop-releases/mac/universal/([0-9.]+)/"
       },
-      "download": { "use_final_url": true },
+      "download": {
+        "use_final_url": true,
+        "url_pattern": "^https://downloads\\.slack-edge\\.com/desktop-releases/mac/universal/{version}/[A-Za-z0-9._-]+\\.dmg$",
+        "hosts": ["downloads.slack-edge.com"]
+      },
       "installer": { "type": "dmg" },
       "signer": { "team_id": "BQR82RBBHL" },
       "processes": ["Slack"],
@@ -334,7 +390,11 @@
         "sha256_path": "0.binary.installer.checksum",
         "plus_to_dot": true
       },
-      "download": {},
+      "download": {
+        "url_pattern": "^https://github\\.com/adoptium/temurin21-binaries/releases/download/jdk-21\\.[0-9.]+%2B[0-9]+/OpenJDK21U-jdk_x64_windows_hotspot_21\\.[0-9._]+\\.msi$",
+        "hosts": ["github.com", "objects.githubusercontent.com", "release-assets.githubusercontent.com"],
+        "require_sha256": true
+      },
       "installer": { "type": "msi" },
       "signer": { "subjects": ["Eclipse.org Foundation, Inc."] },
       "arch": ["x64"],

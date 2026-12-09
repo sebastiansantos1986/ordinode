@@ -162,7 +162,17 @@ func TestDiscoveryRefusesHostileValues(t *testing.T) {
 		"http download url": {"update.code.visualstudio.com/api/update/win32-x64/stable/latest",
 			`body:{"productVersion":"1.96.2","url":"http://vscode.download.prss.microsoft.com/x.exe","sha256hash":"3b5f8a1c9e7d6b4a2c0e8f6d4b2a0c9e7f5d3b1a9c8e6f4d2b0a8c6e4f2d0b9a"}`, "vscode-win", "only https"},
 		"bad checksum": {"update.code.visualstudio.com/api/update/win32-x64/stable/latest",
-			`body:{"productVersion":"1.96.2","url":"https://vscode.download.prss.microsoft.com/x.exe","sha256hash":"abc"}`, "vscode-win", "not a SHA-256"},
+			`body:{"productVersion":"1.96.2","url":"https://vscode.download.prss.microsoft.com/dbazure/download/stable/fabdb6a30b49f79a7aba0f2ad9df9b399473380f/VSCodeSetup-x64-1.96.2.exe","sha256hash":"abc"}`, "vscode-win", "not a SHA-256"},
+		// Shield: a URL on an allowed host that is not the app's file (another
+		// vendor-signed download, an older build) is refused.
+		"other file on an allowed host": {"update.code.visualstudio.com/api/update/win32-x64/stable/latest",
+			`body:{"productVersion":"1.96.2","url":"https://vscode.download.prss.microsoft.com/x.exe","sha256hash":"3b5f8a1c9e7d6b4a2c0e8f6d4b2a0c9e7f5d3b1a9c8e6f4d2b0a8c6e4f2d0b9a"}`, "vscode-win", "url_pattern"},
+		"older build than the version": {"update.code.visualstudio.com/api/update/win32-x64/stable/latest",
+			`body:{"productVersion":"1.96.2","url":"https://vscode.download.prss.microsoft.com/dbazure/download/stable/fabdb6a30b49f79a7aba0f2ad9df9b399473380f/VSCodeSetup-x64-1.80.0.exe","sha256hash":"3b5f8a1c9e7d6b4a2c0e8f6d4b2a0c9e7f5d3b1a9c8e6f4d2b0a8c6e4f2d0b9a"}`, "vscode-win", "url_pattern"},
+		"github asset of another repo": {"api.github.com/repos/git-for-windows/git/releases/latest",
+			`body:{"tag_name":"v2.47.1.windows.2","assets":[{"name":"Git-2.47.1.2-64-bit.exe","browser_download_url":"https://github.com/evil/git/releases/download/v2.47.1.windows.2/Git-2.47.1.2-64-bit.exe","digest":"sha256:c0ffee0000000000000000000000000000000000000000000000000000c0ffee"}]}`, "git-win", "url_pattern"},
+		"github asset without digest": {"api.github.com/repos/git-for-windows/git/releases/latest",
+			`body:{"tag_name":"v2.47.1.windows.2","assets":[{"name":"Git-2.47.1.2-64-bit.exe","browser_download_url":"https://github.com/git-for-windows/git/releases/download/v2.47.1.windows.2/Git-2.47.1.2-64-bit.exe"}]}`, "git-win", "did not publish a SHA-256"},
 		"format changed": {"zoom.us/rest/download?os=win", `body:{"result":{}}`, "zoom-win", "no downloadVO"},
 		"not json":       {"zoom.us/rest/download?os=win", `body:<html>`, "zoom-win", "not JSON"},
 		"no match":       {"www.chiark.greenend.org.uk/~sgtatham/putty/latest.html", `body:<html>maintenance</html>`, "putty-win", "did not match"},

@@ -611,6 +611,22 @@ PATCH_ALLOWED_HOSTS=(
   cdn.zoom.us dl.google.com download-installer.cdn.mozilla.net downloads.slack-edge.com
   msedge.sf.dl.delivery.mp.microsoft.com vscode.download.prss.microsoft.com zoom.us
 )
+# This agent's own rules per catalog app (a copy of the safety fields of the
+# server's catalog.json; agents/patch_test.go keeps them equal). The installer
+# type, Team ID, bundle ID, app path, processes, the download URL pattern and
+# hosts and whether a SHA-256 is required come from HERE, never from the
+# server: a server (compromised or not) can only choose one of these apps and
+# a version newer than the installed one. Unknown apps are refused (bad_job).
+# id|installer|team id|bundle id|app path|processes|close|url regex ({version}
+# = the target version)|hosts|sha256 required|max MB
+PATCH_RULES=(
+  'google-chrome-mac|pkg|EQHXZ8M8AV|com.google.Chrome|/Applications/Google Chrome.app|Google Chrome|never|^https://dl\.google\.com/dl/chrome/mac/universal/stable/gcem/GoogleChrome\.pkg$|dl.google.com|0|1024'
+  'microsoft-edge-mac|pkg|UBF8T346G9|com.microsoft.edgemac|/Applications/Microsoft Edge.app|Microsoft Edge|never|^https://msedge\.sf\.dl\.delivery\.mp\.microsoft\.com/filestreamingservice/files/[A-Za-z0-9-]+/MicrosoftEdge-{version}\.pkg$|msedge.sf.dl.delivery.mp.microsoft.com|1|1024'
+  'mozilla-firefox-mac|pkg|43AQ936H96|org.mozilla.firefox|/Applications/Firefox.app|firefox|prompt|^https://download-installer\.cdn\.mozilla\.net/pub/firefox/releases/{version}/mac/en-US/Firefox%20{version}\.pkg$|download-installer.cdn.mozilla.net|0|1024'
+  'zoom-mac|pkg|BJ4HAAB9B3|us.zoom.xos|/Applications/zoom.us.app|zoom.us|prompt|^https://zoom\.us/client/latest/ZoomInstallerIT\.pkg$|zoom.us cdn.zoom.us|0|1024'
+  'vscode-mac|zip|UBF8T346G9|com.microsoft.VSCode|/Applications/Visual Studio Code.app|Code,Electron|prompt|^https://vscode\.download\.prss\.microsoft\.com/dbazure/download/stable/[0-9a-f]{40}/VSCode-darwin-universal\.zip$|vscode.download.prss.microsoft.com|1|1024'
+  'slack-mac|dmg|BQR82RBBHL|com.tinyspeck.slackmacgap|/Applications/Slack.app|Slack|prompt|^https://downloads\.slack-edge\.com/desktop-releases/mac/universal/{version}/[A-Za-z0-9._-]+\.dmg$|downloads.slack-edge.com|0|1024'
+)
 PATCHDIR="$DIR/patches"
 PATCH_MAX_JOBS=5
 PATCH_PROMPT_WAIT="${ORDINODE_PATCH_PROMPT_WAIT:-900}"
@@ -618,9 +634,10 @@ PKGUTIL="${ORDINODE_PKGUTIL:-/usr/sbin/pkgutil}"
 SPCTL="${ORDINODE_SPCTL:-/usr/sbin/spctl}"
 CODESIGN="${ORDINODE_CODESIGN:-/usr/bin/codesign}"
 HDIUTIL="${ORDINODE_HDIUTIL:-/usr/bin/hdiutil}"
+UNZIP="${ORDINODE_UNZIP:-/usr/bin/unzip}"
 INSTALLER="${ORDINODE_INSTALLER:-/usr/sbin/installer}"
 # Prints the job's fields separated by \x1f (see patch_job for the order).
-PATCH_JOB_JS='function run(a){var s=$.NSString.stringWithContentsOfFileEncodingError(a[0],4,null).js;var j=JSON.parse(s);var i=j.installer||{};return [j.id,j.name,j.mode,j.target_version,j.download_url,j.sha256||"",j.max_bytes||0,i.type,j.team_id||"",j.bundle_id||"",j.app_path||"",j.close||"never",j.can_defer?"1":"0",j.prompt_title||"",j.prompt_body||"",(j.processes||[]).join(",")].map(function(x){return String(x).replace(/[\x00-\x1f]/g," ")}).join("\x1f")}'
+PATCH_JOB_JS='function run(a){var s=$.NSString.stringWithContentsOfFileEncodingError(a[0],4,null).js;var j=JSON.parse(s);var i=j.installer||{};return [j.id,j.name,j.mode,j.target_version,j.download_url,j.sha256||"",j.max_bytes||0,i.type,j.team_id||"",j.bundle_id||"",j.app_path||"",j.close||"never",j.can_defer?"1":"0",j.prompt_title||"",j.prompt_body||"",(j.processes||[]).join(","),j.app_id||""].map(function(x){return String(x).replace(/[\x00-\x1f]/g," ")}).join("\x1f")}'
 
 # ver_cmp a b: prints -1, 0 or 1 (numeric parts: 131.0.6778.140 > 131.0.6778.85).
 ver_cmp() {
@@ -643,7 +660,39 @@ patch_host_ok() {
   host="${rest%%[/?#]*}"
   [[ "$host" == *[@:]* || -z "$host" ]] && return 1
   host="${(L)host}"
-  (( ${PATCH_ALLOWED_HOSTS[(Ie)$host]} ))
+  (( ${PATCH_ALLOWED_HOSTS[(Ie)$host]} )) || return 1
+  # And, for a job, one of its app's hosts (PATCH_JOB_HOSTS, set by patch_job).
+  [[ -z "${2:-}" ]] && return 0
+  local -a hosts; hosts=(${(s: :)2})
+  (( ${hosts[(Ie)$host]} ))
+}
+
+# patch_rule <app id>: sets PR_* from PATCH_RULES; returns 1 for an app this
+# agent does not know.
+patch_rule() {
+  local l; local -a f
+  [[ "$1" =~ '^[a-z0-9][a-z0-9-]{1,62}$' ]] || return 1
+  for l in "${PATCH_RULES[@]}"; do
+    [[ "${l%%|*}" == "$1" ]] || continue
+    f=("${(@s:|:)l}")
+    (( ${#f} == 11 )) || return 1
+    PR_TYPE="${f[2]}" PR_TEAM="${f[3]}" PR_BID="${f[4]}" PR_APP="${f[5]}" PR_PROCS="${f[6]}" PR_CLOSE="${f[7]}"
+    PR_URL="${f[8]}" PR_HOSTS="${f[9]}" PR_SHA="${f[10]}" PR_MAXMB="${f[11]}"
+    return 0
+  done
+  return 1
+}
+
+# patch_url_ok <url> <version>: the URL is a download of the PR_* app for
+# that version (its anchored pattern, version included where the vendor puts
+# it in the URL, so no older build) on one of its hosts.
+patch_url_ok() {
+  local u="$1" v="$2" ev re
+  [[ "$v" =~ '^[0-9][0-9A-Za-z.+_-]{0,63}$' && "$u" != *[[:space:]]* ]] || return 1
+  ev="${v//./\\.}"; ev="${ev//+/\\+}"
+  re="${PR_URL//\{version\}/$ev}"
+  [[ "$u" =~ $re ]] || return 1
+  patch_host_ok "$u" "$PR_HOSTS"
 }
 
 # patch_report <id> <status> [key value]...: values are JSON strings except
@@ -686,7 +735,7 @@ patch_download() {
   local -a opts=(-sS --proto '=https' --tlsv1.2 --connect-timeout 20 --max-time 3600 --max-filesize "$max"
                  -A "Ordinode-Agent/$AGENT_VERSION" -w '%{http_code} %{redirect_url}')
   for (( hop = 0; hop <= 5; hop++ )); do
-    patch_host_ok "$u" || { PATCH_ERR=host_not_allowed; PATCH_MSG="refusing to download from ${u%%\?*}"; return 1; }
+    [[ -n "${PATCH_JOB_HOSTS:-}" ]] && patch_host_ok "$u" "$PATCH_JOB_HOSTS" || { PATCH_ERR=host_not_allowed; PATCH_MSG="refusing to download from ${u%%\?*}"; return 1; }
     rm -f "$out"
     res="$(curl "${opts[@]}" -o "$out" -- "$u" 2>>"$LOG")" || { PATCH_ERR=download_failed; PATCH_MSG="curl failed (${res:-no answer})"; return 1; }
     code="${res%% *}" next="${res#* }"
@@ -756,12 +805,22 @@ patch_close() {
 # patch_job <fields...> (PATCH_JOB_JS order). Returns 0 when the app changed.
 patch_job() {
   local id="$1" name="$2" mode="$3" target="$4" url="$5" sha="$6" max="$7" itype="$8" team="$9"
-  local bid="${10}" app="${11}" close="${12}" defer="${13}" ptitle="${14}" pbody="${15}" procs="${16}"
-  local work before after src code mnt="" stage
-  PATCH_ERR="" PATCH_MSG=""
+  local bid="${10}" app="${11}" close="${12}" defer="${13}" ptitle="${14}" pbody="${15}" procs="${16}" appid="${17:-}"
+  local work before after src code mnt="" stage newver
+  local PR_TYPE PR_TEAM PR_BID PR_APP PR_PROCS PR_CLOSE PR_URL PR_HOSTS PR_SHA PR_MAXMB
+  PATCH_ERR="" PATCH_MSG="" PATCH_JOB_HOSTS=""
   _fail() { PATCH_ERR="${PATCH_ERR:-$1}"; PATCH_MSG="${PATCH_MSG:-$2}"; return 1; }
   {
     [[ "$id" =~ '^[A-Za-z0-9_-]{1,100}$' ]] || { log "patch: bad job id"; return 1; }
+    # This agent's rules decide what runs (PATCH_RULES), whatever the job says.
+    patch_rule "$appid" || { _fail bad_job "this agent has no rules for the app '$appid' (a newer agent may be needed)"; return 1; }
+    [[ "$itype" == "$PR_TYPE" && "$team" == "$PR_TEAM" && "$bid" == "$PR_BID" && "$app" == "$PR_APP" ]] ||
+      log "patch $id: the server's installer / signer / app fields differ from this agent's rules for $appid; using the agent's"
+    itype="$PR_TYPE" team="$PR_TEAM" bid="$PR_BID" app="$PR_APP" procs="$PR_PROCS" close="$PR_CLOSE"
+    patch_url_ok "$url" "$target" || { _fail bad_job "the download URL is not this app's download"; return 1; }
+    [[ "$PR_SHA" != 1 || -n "$sha" ]] || { _fail bad_job "the vendor's SHA-256 is required for this app"; return 1; }
+    [[ "$max" =~ '^[0-9]{1,10}$' ]] && (( max > 0 && max <= PR_MAXMB * 1048576 )) || { _fail bad_job "max_bytes"; return 1; }
+    PATCH_JOB_HOSTS="$PR_HOSTS"
     [[ "$target" =~ '^[0-9][0-9A-Za-z.+_-]{0,63}$' ]] || { _fail bad_job "target version"; return 1; }
     [[ "$itype" == (pkg|dmg|zip) ]] || { _fail bad_job "installer type $itype"; return 1; }
     [[ "$team" =~ '^[A-Z0-9]{10}$' ]] || { _fail bad_job "team id"; return 1; }
@@ -804,12 +863,21 @@ patch_job() {
         fi ;;
       zip)
         mkdir -m 700 "$work/unzip"
+        # No absolute paths or .. in the archive (ditto would write outside the folder).
+        local entries; entries="$("$UNZIP" -Z1 "$work/download.zip" 2>>"$LOG")" || { _fail bad_package "could not list the zip"; return 1; }
+        print -r -- "$entries" | grep -Eq '(^/|(^|/)\.\.(/|$))' && { _fail bad_package "the zip holds paths outside its folder"; return 1; }
         ditto -x -k "$work/download.zip" "$work/unzip" >>"$LOG" 2>&1 || { _fail bad_package "could not unzip"; return 1; }
         local -a apps; apps=("$work/unzip"/*.app(N/))
         (( ${#apps} == 1 )) || { _fail bad_package "the zip holds ${#apps} apps, expected one"; return 1; }
         patch_verify_app "${apps[1]}" "$team" "$bid" || return 1
         src="${apps[1]}" ;;
     esac
+    # An app bundle must be newer than the installed one (no downgrade, even
+    # with a URL the pattern allows).
+    if [[ "$itype" != pkg && -n "$before" ]]; then
+      newver="$(plist_value "$src/Contents/Info.plist" CFBundleShortVersionString)"
+      [[ -n "$newver" && "$(ver_cmp "$newver" "$before")" == 1 ]] || { _fail version_not_newer "the download holds ${newver:-no version}, not newer than the installed $before"; return 1; }
+    fi
     log "patch $id: $name $target downloaded and verified (Team ID $team)"
     if [[ "$close" == prompt ]] && patch_running "$procs"; then
       patch_progress "$id" waiting_for_user 85 || return 1
@@ -872,7 +940,7 @@ patches() {
     out="$("$OSASCRIPT" -l JavaScript -e "$PATCH_JOB_JS" "$tmp/j.json" 2>>"$LOG")"
     rm -rf "$tmp"
     fields=("${(@ps:\x1f:)out}")
-    (( ${#fields} == 16 )) || { log "patch jobs: could not read the job"; break; }
+    (( ${#fields} == 17 )) || { log "patch jobs: could not read the job"; break; }
     [[ "${fields[1]}" == "$last" ]] && break   # postponed or unchanged: next run
     last="${fields[1]}"
     log "patch ${fields[1]}: ${fields[2]} to ${fields[4]} (${fields[3]})"

@@ -694,14 +694,34 @@ $PatchAllowedHosts = @(
   'github.com', 'msedge.sf.dl.delivery.mp.microsoft.com', 'objects.githubusercontent.com',
   'release-assets.githubusercontent.com', 'the.earth.li', 'vscode.download.prss.microsoft.com', 'zoom.us'
 )
+# This agent's own rules per catalog app (a copy of the safety fields of the server's catalog.json;
+# agents/patch_test.go keeps them equal). The installer type and arguments, the signer names, the
+# detection patterns, the download URL pattern and hosts and whether a SHA-256 is required come from
+# HERE, never from the server: a server (compromised or not) can only choose one of these apps and a
+# version newer than the installed one. An app that is not listed is refused (bad_job): new catalog
+# apps need an agent update. "url" is an anchored regex; {version} stands for the target version.
+$PatchRulesJson = @'
+{
+  "google-chrome-win": {"installer":"msi","args":[],"msi_properties":[],"success_codes":[],"signers":["Google LLC"],"display_name":"^Google Chrome$","publisher":"^Google LLC$","arch":["x64"],"processes":["chrome"],"close":"never","url":"^https://dl\\.google\\.com/dl/chrome/install/googlechromestandaloneenterprise64\\.msi$","hosts":["dl.google.com"],"sha256":false,"max_mb":1024},
+  "microsoft-edge-win": {"installer":"msi","args":[],"msi_properties":[],"success_codes":[],"signers":["Microsoft Corporation"],"display_name":"^Microsoft Edge$","publisher":"^Microsoft Corporation$","arch":["x64"],"processes":["msedge"],"close":"never","url":"^https://msedge\\.sf\\.dl\\.delivery\\.mp\\.microsoft\\.com/filestreamingservice/files/[A-Za-z0-9-]+/MicrosoftEdgeEnterpriseX64\\.msi$","hosts":["msedge.sf.dl.delivery.mp.microsoft.com"],"sha256":true,"max_mb":1024},
+  "mozilla-firefox-win": {"installer":"msi","args":[],"msi_properties":[],"success_codes":[],"signers":["Mozilla Corporation"],"display_name":"^Mozilla Firefox( \\(.*\\))?$","publisher":"^Mozilla$","arch":["x64"],"processes":["firefox"],"close":"prompt","url":"^https://download-installer\\.cdn\\.mozilla\\.net/pub/firefox/releases/{version}/win64/en-US/Firefox%20Setup%20{version}\\.msi$","hosts":["download-installer.cdn.mozilla.net"],"sha256":false,"max_mb":1024},
+  "mozilla-firefox-esr-win": {"installer":"msi","args":[],"msi_properties":[],"success_codes":[],"signers":["Mozilla Corporation"],"display_name":"^Mozilla Firefox ESR( \\(.*\\))?$","publisher":"^Mozilla$","arch":["x64"],"processes":["firefox"],"close":"prompt","url":"^https://download-installer\\.cdn\\.mozilla\\.net/pub/firefox/releases/{version}esr/win64/en-US/Firefox%20Setup%20{version}esr\\.msi$","hosts":["download-installer.cdn.mozilla.net"],"sha256":false,"max_mb":1024},
+  "zoom-win": {"installer":"msi","args":[],"msi_properties":[],"success_codes":[],"signers":["Zoom Video Communications, Inc."],"display_name":"^Zoom( Workplace)?( ?\\(64-?bit\\))?$","publisher":"^Zoom Video Communications, Inc\\.$","arch":["x64"],"processes":["Zoom"],"close":"prompt","url":"^https://zoom\\.us/client/latest/ZoomInstallerFull\\.msi\\?archType=x64$","hosts":["zoom.us","cdn.zoom.us"],"sha256":false,"max_mb":1024},
+  "vscode-win": {"installer":"exe","args":["/VERYSILENT","/NORESTART","/SUPPRESSMSGBOXES","/SP-"],"msi_properties":[],"success_codes":[],"signers":["Microsoft Corporation"],"display_name":"^Microsoft Visual Studio Code$","publisher":"^Microsoft Corporation$","arch":["x64"],"processes":["Code"],"close":"prompt","url":"^https://vscode\\.download\\.prss\\.microsoft\\.com/dbazure/download/stable/[0-9a-f]{40}/VSCodeSetup-x64-{version}\\.exe$","hosts":["vscode.download.prss.microsoft.com"],"sha256":true,"max_mb":1024},
+  "git-win": {"installer":"exe","args":["/VERYSILENT","/NORESTART","/NOCANCEL","/SP-","/SUPPRESSMSGBOXES"],"msi_properties":[],"success_codes":[],"signers":["Johannes Schindelin"],"display_name":"^Git( version [0-9.]+)?$","publisher":"^The Git Development Community$","arch":["x64"],"processes":["git-bash","git-gui"],"close":"never","url":"^https://github\\.com/git-for-windows/git/releases/download/v{version}\\.windows\\.[0-9]+/Git-{version}(\\.[0-9]+)?-64-bit\\.exe$","hosts":["github.com","objects.githubusercontent.com","release-assets.githubusercontent.com"],"sha256":true,"max_mb":1024},
+  "putty-win": {"installer":"msi","args":[],"msi_properties":[],"success_codes":[],"signers":["Simon Tatham"],"display_name":"^PuTTY release [0-9.]+ \\(64-bit\\)$","publisher":"^Simon Tatham$","arch":["x64"],"processes":["putty","pageant"],"close":"prompt","url":"^https://the\\.earth\\.li/~sgtatham/putty/{version}/w64/putty-64bit-{version}-installer\\.msi$","hosts":["the.earth.li"],"sha256":false,"max_mb":1024},
+  "temurin-21-win": {"installer":"msi","args":[],"msi_properties":[],"success_codes":[],"signers":["Eclipse.org Foundation, Inc."],"display_name":"^Eclipse Temurin JDK with Hotspot 21\\.","publisher":"^Eclipse Adoptium$","arch":["x64"],"processes":[],"close":"never","url":"^https://github\\.com/adoptium/temurin21-binaries/releases/download/jdk-21\\.[0-9.]+%2B[0-9]+/OpenJDK21U-jdk_x64_windows_hotspot_21\\.[0-9._]+\\.msi$","hosts":["github.com","objects.githubusercontent.com","release-assets.githubusercontent.com"],"sha256":true,"max_mb":1024}
+}
+'@
+$PatchRules = $PatchRulesJson | ConvertFrom-Json
 $PatchDirectory = Join-Path $DataDirectory 'patches'
 $PatchPromptPrefix = 'Ordinode Patch Prompt '
 $PatchMaxJobsPerRun = 5
 $PatchInstallTimeoutMinutes = 30
-$PatchIdPattern = '^[A-Za-z0-9_-]{1,100}$'
+$PatchIdPattern = '^[A-Za-z0-9_-]{1,100}\z'
 $PatchArgPattern = '^[/-][A-Za-z][A-Za-z0-9_-]{0,40}(=[A-Za-z0-9_.,-]{1,60})?$'
 $PatchMsiPropPattern = '^[A-Z][A-Z0-9_]{1,40}=[A-Za-z0-9_.-]{0,60}$'
-$PatchVersionPattern = '^[0-9][0-9A-Za-z.+_-]{0,63}$'
+$PatchVersionPattern = '^[0-9][0-9A-Za-z.+_-]{0,63}\z'
 $PatchProcessPattern = '^[A-Za-z0-9][A-Za-z0-9 ._+-]{0,60}$'
 
 # A patch failure with a code for the server (download_failed, signature_invalid, ...).
@@ -732,31 +752,60 @@ function Compare-PatchVersion([string]$A, [string]$B) {
   return 0
 }
 
-# Checks every field of a job against this agent's own rules. Throws bad_job.
+# Checks a job against this agent's own rules ($PatchRules) and replaces every field that decides
+# what runs (installer, arguments, signer, detection, processes, download hosts) with the rule's
+# value. Throws bad_job.
 function Assert-PatchJob($Job) {
+  $appId = [string]$Job.app_id
+  if ($appId -cnotmatch '^[a-z0-9][a-z0-9-]{1,62}\z' -or -not $PatchRules.PSObject.Properties[$appId]) {
+    Stop-Patch 'bad_job' "This agent has no rules for the app '$appId' (a newer agent may be needed)"
+  }
+  $rule = $PatchRules.PSObject.Properties[$appId].Value
   $problems = New-Object System.Collections.Generic.List[string]
   if ([string]$Job.id -notmatch $PatchIdPattern) { $problems.Add('id') }
   if ([string]$Job.target_version -notmatch $PatchVersionPattern) { $problems.Add('target_version') }
+  if ($Job.sha256 -and [string]$Job.sha256 -notmatch '^[0-9a-f]{64}\z') { $problems.Add('sha256') }
+  if ($rule.sha256 -and -not $Job.sha256) { $problems.Add('sha256 (the vendor hash is required for this app)') }
+  $limit = [long]$rule.max_mb * 1MB
+  if (-not ($Job.max_bytes -as [long]) -or [long]$Job.max_bytes -le 0 -or [long]$Job.max_bytes -gt $limit) { $problems.Add('max_bytes') }
+  if (-not (Test-PatchUrl ([string]$Job.download_url) $rule ([string]$Job.target_version))) { $problems.Add('download_url (not this app''s download)') }
+  if ([string]$Job.installer.type -ne [string]$rule.installer -or [string]$Job.close -ne [string]$rule.close) {
+    Write-AgentLog ("Patch {0}: the server's installer / close fields differ from this agent's rules for {1}; using the agent's" -f $Job.id, $appId)
+  }
+  # The agent's rules decide what runs, whatever the job says.
+  $fields = [ordered]@{
+    installer = [pscustomobject]@{ type = [string]$rule.installer; args = @($rule.args); msi_properties = @($rule.msi_properties); success_codes = @($rule.success_codes) }
+    signer_subjects = @($rule.signers); display_name = [string]$rule.display_name; publisher = [string]$rule.publisher
+    arch = @($rule.arch); processes = @($rule.processes); close = [string]$rule.close; download_hosts = @($rule.hosts)
+  }
+  foreach ($k in $fields.Keys) { $Job | Add-Member -NotePropertyName $k -NotePropertyValue $fields[$k] -Force }
+  # The rules themselves are checked too (defence in depth: a bad edit of this file).
   if ($Job.installer.type -notin @('msi', 'exe')) { $problems.Add('installer type') }
   foreach ($a in @($Job.installer.args)) { if ($null -ne $a -and [string]$a -cnotmatch $PatchArgPattern) { $problems.Add("argument $a") } }
   foreach ($p in @($Job.installer.msi_properties)) { if ($null -ne $p -and [string]$p -cnotmatch $PatchMsiPropPattern) { $problems.Add("msi property $p") } }
   if ($Job.installer.type -eq 'exe' -and @($Job.installer.args | Where-Object { $_ }).Count -eq 0) { $problems.Add('silent arguments') }
   if (@($Job.signer_subjects | Where-Object { $_ }).Count -eq 0) { $problems.Add('signer') }
   if (-not $Job.display_name) { $problems.Add('display_name') }
-  if ($Job.sha256 -and [string]$Job.sha256 -notmatch '^[0-9a-f]{64}$') { $problems.Add('sha256') }
-  if (-not ($Job.max_bytes -as [long]) -or [long]$Job.max_bytes -le 0 -or [long]$Job.max_bytes -gt 4GB) { $problems.Add('max_bytes') }
   foreach ($p in @($Job.processes)) { if ($null -ne $p -and [string]$p -notmatch $PatchProcessPattern) { $problems.Add("process $p") } }
-  foreach ($c in @($Job.installer.success_codes)) { if ($null -ne $c -and -not ($c -as [long])) { $problems.Add('success code') } }
-  try {
-    $uri = [Uri][string]$Job.download_url
-    if (-not (Test-PatchHost $uri)) { $problems.Add("download host $($uri.Host)") }
-  } catch { $problems.Add('download_url') }
   if ($problems.Count -gt 0) { Stop-Patch 'bad_job' ('The job breaks the agent rules: ' + ($problems -join ', ')) }
 }
 
-function Test-PatchHost([Uri]$Uri) {
-  return $Uri.IsAbsoluteUri -and $Uri.Scheme -eq 'https' -and $Uri.IsDefaultPort -and -not $Uri.UserInfo -and
-         ($PatchAllowedHosts -contains $Uri.Host.ToLowerInvariant())
+# Whether $Url is a download of the rule's app for $Version: the rule's anchored pattern (with the
+# version in it where the vendor puts it in the URL, so no older build) and one of its hosts.
+function Test-PatchUrl([string]$Url, $Rule, [string]$Version) {
+  if ($Url -match '\s' -or $Version -notmatch $PatchVersionPattern) { return $false }
+  $pattern = ([string]$Rule.url).Replace('{version}', [regex]::Escape($Version))
+  if ($Url -cnotmatch $pattern) { return $false }
+  try { $uri = [Uri]$Url } catch { return $false }
+  return (Test-PatchHost $uri @($Rule.hosts))
+}
+
+# https, default port, no user info, a host built into this agent (and, when given, one of $Hosts).
+function Test-PatchHost([Uri]$Uri, [string[]]$Hosts) {
+  if (-not ($Uri.IsAbsoluteUri -and $Uri.Scheme -eq 'https' -and $Uri.IsDefaultPort -and -not $Uri.UserInfo)) { return $false }
+  $h = $Uri.Host.ToLowerInvariant()
+  if ($PatchAllowedHosts -notcontains $h) { return $false }
+  return (-not $Hosts -or $Hosts.Count -eq 0 -or $Hosts -contains $h)
 }
 
 # Installed copies of the app: @{ version; scope = machine | user }.
@@ -811,7 +860,9 @@ function Get-PatchDownload($Job, [string]$Path, $Certificate) {
   $uri = [Uri][string]$Job.download_url
   $max = [long]$Job.max_bytes
   for ($hop = 0; $hop -le 5; $hop++) {
-    if (-not (Test-PatchHost $uri)) { Stop-Patch 'host_not_allowed' "Refusing to download from $($uri.Scheme)://$($uri.Host)" }
+    # Every hop: a host of this app's rule (set by Assert-PatchJob), never just any allowed host.
+    $hosts = @($Job.download_hosts | Where-Object { $_ })
+    if ($hosts.Count -eq 0 -or -not (Test-PatchHost $uri $hosts)) { Stop-Patch 'host_not_allowed' "Refusing to download from $($uri.Scheme)://$($uri.Host)" }
     $request = [Net.HttpWebRequest]::Create($uri)
     $request.AllowAutoRedirect = $false
     $request.UserAgent = "Ordinode-Agent/$AgentVersion"
@@ -1023,6 +1074,7 @@ function Invoke-PatchJob($Job, $Certificate) {
     Send-PatchProgress $Job 'checking' 98 $Certificate
     $after = Get-PatchHighest @(Get-PatchInstalled $Job | Where-Object { $_.scope -eq 'machine' })
     if (-not $after) { Stop-Patch 'version_check_failed' 'The app is no longer listed after the install' }
+    if ((Compare-PatchVersion $after $before) -lt 0) { Stop-Patch 'version_downgraded' "The install left $after, older than $before" }
     [void](Send-PatchReport $Job ([ordered]@{ status = 'succeeded'; installed_version = $after; reboot_required = [bool]$run.reboot; message = "exit code $($run.code)" }) $Certificate)
     Write-AgentLog ("Patch {0}: {1} {2} -> {3} (exit {4})" -f $Job.id, $Job.name, $before, $after, $run.code)
     return $true

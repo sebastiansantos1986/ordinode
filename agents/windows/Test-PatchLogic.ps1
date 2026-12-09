@@ -29,6 +29,7 @@ Check ((Compare-PatchVersion '0.82' '0.81') -eq 1) 'PuTTY'
 
 # Hosts.
 Check (Test-PatchHost ([Uri]'https://dl.google.com/x.msi')) 'allowed host'
+Check (-not (Test-PatchHost ([Uri]'https://dl.google.com/x.msi') @('the.earth.li'))) 'host of another app refused'
 Check (Test-PatchHost ([Uri]'https://DL.GOOGLE.COM/x.msi')) 'host case'
 Check (-not (Test-PatchHost ([Uri]'http://dl.google.com/x.msi'))) 'http refused'
 Check (-not (Test-PatchHost ([Uri]'https://dl.google.com:8443/x.msi'))) 'port refused'
@@ -38,48 +39,64 @@ Check (-not (Test-PatchHost ([Uri]'https://evil.example/x.msi'))) 'unknown host 
 
 function New-Job {
   return [pscustomobject]@{
-    id = '0b8a3d47-1c6e-4a3c-9a52-5a8b7d0e2f10'; name = 'Google Chrome'; target_version = '131.0.6778.140'
+    id = '0b8a3d47-1c6e-4a3c-9a52-5a8b7d0e2f10'; app_id = 'google-chrome-win'; name = 'Google Chrome'; target_version = '131.0.6778.140'
     download_url = 'https://dl.google.com/dl/chrome/install/googlechromestandaloneenterprise64.msi'
     sha256 = ''; max_bytes = 1073741824
-    installer = [pscustomobject]@{ type = 'msi'; args = @(); msi_properties = @('ALLUSERS=1'); success_codes = @() }
+    installer = [pscustomobject]@{ type = 'msi'; args = @(); msi_properties = @(); success_codes = @() }
     signer_subjects = @('Google LLC'); display_name = '^Google Chrome$'; publisher = '^Google LLC$'
     arch = @('x64'); processes = @('chrome'); close = 'never'; can_defer = $false
   }
 }
 Check ((Get-Code { Assert-PatchJob (New-Job) }) -eq '') 'a good msi job passes'
-$exe = New-Job; $exe.installer = [pscustomobject]@{ type = 'exe'; args = @('/VERYSILENT', '/NORESTART', '/SP-', '/LOG=install.log'); msi_properties = @(); success_codes = @(3010) }
-Check ((Get-Code { Assert-PatchJob $exe }) -eq '') 'a good exe job passes'
+
+# The agent's own rules replace what decides what runs, whatever the server sent (Shield).
+$evil = New-Job
+$evil.installer = [pscustomobject]@{ type = 'exe'; args = @('/S', '&', 'calc.exe'); msi_properties = @('TRANSFORMS=\\evil\x.mst'); success_codes = @(1) }
+$evil.signer_subjects = @('Evil Corp'); $evil.display_name = '.*'; $evil.publisher = ''; $evil.processes = @('explorer'); $evil.close = 'prompt'; $evil.arch = @()
+Check ((Get-Code { Assert-PatchJob $evil }) -eq '') 'a job with hostile installer fields is taken with the agent''s fields'
+Check ($evil.installer.type -eq 'msi' -and @($evil.installer.args).Count -eq 0 -and @($evil.installer.msi_properties).Count -eq 0 -and @($evil.installer.success_codes).Count -eq 0) 'installer comes from the agent''s rules'
+Check ((@($evil.signer_subjects) -join '|') -eq 'Google LLC') 'signer comes from the agent''s rules'
+Check ($evil.display_name -eq '^Google Chrome$' -and $evil.publisher -eq '^Google LLC$') 'detection comes from the agent''s rules'
+Check ((@($evil.processes) -join '|') -eq 'chrome' -and $evil.close -eq 'never' -and (@($evil.arch) -join '|') -eq 'x64') 'processes, close and arch come from the agent''s rules'
+Check ((@($evil.download_hosts) -join '|') -eq 'dl.google.com') 'download hosts come from the agent''s rules'
 
 $bad = @{
-  'script installer'      = { $j = New-Job; $j.installer.type = 'ps1'; $j }
-  'shell in args'         = { $j = New-Job; $j.installer = [pscustomobject]@{ type = 'exe'; args = @('/S', '&', 'calc.exe') }; $j }
-  'path in args'          = { $j = New-Job; $j.installer = [pscustomobject]@{ type = 'exe'; args = @('/LOG=C:\Windows\x.txt') }; $j }
-  'quote in args'         = { $j = New-Job; $j.installer = [pscustomobject]@{ type = 'exe'; args = @('/D="C:\x"') }; $j }
-  'exe without args'      = { $j = New-Job; $j.installer = [pscustomobject]@{ type = 'exe'; args = @() }; $j }
-  'msi transform'         = { $j = New-Job; $j.installer.msi_properties = @('TRANSFORMS=\\evil\x.mst'); $j }
-  'lower-case msi prop'   = { $j = New-Job; $j.installer.msi_properties = @('transforms=x'); $j }
-  'no signer'             = { $j = New-Job; $j.signer_subjects = @(); $j }
-  'bad sha'               = { $j = New-Job; $j.sha256 = 'abc'; $j }
-  'evil host'             = { $j = New-Job; $j.download_url = 'https://evil.example/chrome.msi'; $j }
-  'http url'              = { $j = New-Job; $j.download_url = 'http://dl.google.com/chrome.msi'; $j }
-  'bad id'                = { $j = New-Job; $j.id = '..\..\Windows'; $j }
-  'bad version'           = { $j = New-Job; $j.target_version = '1.0;calc'; $j }
-  'huge download'         = { $j = New-Job; $j.max_bytes = 10TB; $j }
-  'process with path'     = { $j = New-Job; $j.processes = @('C:\x\chrome.exe'); $j }
-  'no detection'          = { $j = New-Job; $j.display_name = ''; $j }
+  'unknown app'                = { $j = New-Job; $j.app_id = 'evil-app'; $j }
+  'no app id'                  = { $j = New-Job; $j.app_id = $null; $j }
+  'other file on an allowed host' = { $j = New-Job; $j.download_url = 'https://dl.google.com/dl/earth/client/GE7/release_7_3_6/googleearthpro-x64.msi'; $j }
+  'another app''s host'        = { $j = New-Job; $j.download_url = 'https://the.earth.li/~sgtatham/putty/0.82/w64/putty-64bit-0.82-installer.msi'; $j }
+  'older firefox build'        = { $j = New-Job; $j.app_id = 'mozilla-firefox-win'; $j.target_version = '133.0.3'; $j.download_url = 'https://download-installer.cdn.mozilla.net/pub/firefox/releases/115.0/win64/en-US/Firefox%20Setup%20115.0.msi'; $j }
+  'git from another repo'      = { $j = New-Job; $j.app_id = 'git-win'; $j.target_version = '2.47.1'; $j.sha256 = 'c0ffee0000000000000000000000000000000000000000000000000000c0ffee'; $j.download_url = 'https://github.com/evil/git/releases/download/v2.47.1.windows.2/Git-2.47.1.2-64-bit.exe'; $j }
+  'git without the hash'       = { $j = New-Job; $j.app_id = 'git-win'; $j.target_version = '2.47.1'; $j.download_url = 'https://github.com/git-for-windows/git/releases/download/v2.47.1.windows.2/Git-2.47.1.2-64-bit.exe'; $j }
+  'url with a newline'         = { $j = New-Job; $j.download_url = "https://dl.google.com/dl/chrome/install/googlechromestandaloneenterprise64.msi`n"; $j }
+  'bad sha'                    = { $j = New-Job; $j.sha256 = 'abc'; $j }
+  'evil host'                  = { $j = New-Job; $j.download_url = 'https://evil.example/chrome.msi'; $j }
+  'http url'                   = { $j = New-Job; $j.download_url = 'http://dl.google.com/dl/chrome/install/googlechromestandaloneenterprise64.msi'; $j }
+  'bad id'                     = { $j = New-Job; $j.id = '..\..\Windows'; $j }
+  'id with a newline'          = { $j = New-Job; $j.id = "abc`n"; $j }
+  'bad version'                = { $j = New-Job; $j.target_version = '1.0;calc'; $j }
+  'huge download'              = { $j = New-Job; $j.max_bytes = 10TB; $j }
 }
 foreach ($name in $bad.Keys) {
   $job = & $bad[$name]
   Check ((Get-Code { Assert-PatchJob $job }) -eq 'bad_job') "rejects: $name"
 }
 
+# URL patterns: the version is part of the URL where the vendor puts it there.
+$ff = $PatchRules.'mozilla-firefox-win'
+Check (Test-PatchUrl 'https://download-installer.cdn.mozilla.net/pub/firefox/releases/133.0.3/win64/en-US/Firefox%20Setup%20133.0.3.msi' $ff '133.0.3') 'firefox URL of the target version'
+Check (-not (Test-PatchUrl 'https://download-installer.cdn.mozilla.net/pub/firefox/releases/133.0.3/win64/en-US/Firefox%20Setup%20133.0.3.msi' $ff '133.0')) 'version must match exactly (no 133.0 vs 133.0.3)'
+Check (-not (Test-PatchUrl 'https://download-installer.cdn.mozilla.net/pub/firefox/releases/133x0x3/win64/en-US/Firefox%20Setup%20133x0x3.msi' $ff '133.0.3')) 'dots in the version are literal'
+$tem = $PatchRules.'temurin-21-win'
+Check (Test-PatchUrl 'https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.5%2B11/OpenJDK21U-jdk_x64_windows_hotspot_21.0.5_11.msi' $tem '21.0.5.11') 'temurin URL'
+
 # Jobs as the server sends them (JSON; empty lists are left out).
 $fromServer = '{"id":"j-1","app_id":"git-win","name":"Git for Windows","mode":"now","target_version":"2.47.1","download_url":"https://github.com/git-for-windows/git/releases/download/v2.47.1.windows.2/Git-2.47.1.2-64-bit.exe","sha256":"c0ffee0000000000000000000000000000000000000000000000000000c0ffee","max_bytes":1073741824,"installer":{"type":"exe","args":["/VERYSILENT","/NORESTART","/NOCANCEL","/SP-","/SUPPRESSMSGBOXES"]},"signer_subjects":["Johannes Schindelin"],"display_name":"^Git( version [0-9.]+)?$","publisher":"^The Git Development Community$","arch":["x64"],"processes":["git-bash","git-gui"],"close":"never","can_defer":false,"deferrals_left":0,"prompt_title":"Update Git for Windows","prompt_body":"..."}' | ConvertFrom-Json
 Check ((Get-Code { Assert-PatchJob $fromServer }) -eq '') 'a server job (JSON) passes'
-$noArgs = '{"id":"j-2","name":"x","target_version":"1.0","download_url":"https://dl.google.com/x.exe","max_bytes":1000,"installer":{"type":"exe"},"signer_subjects":["Google LLC"],"display_name":"^x$","close":"never"}' | ConvertFrom-Json
-Check ((Get-Code { Assert-PatchJob $noArgs }) -eq 'bad_job') 'an exe job without args (field left out) is refused'
-$noArch = '{"id":"j-3","name":"x","target_version":"1.0","download_url":"https://dl.google.com/x.msi","max_bytes":1000,"installer":{"type":"msi"},"signer_subjects":["Google LLC"],"display_name":"^x$","close":"never"}' | ConvertFrom-Json
-Check ((Get-Code { Assert-PatchJob $noArch }) -eq '') 'an msi job without arch / properties (fields left out) passes'
+Check ((@($fromServer.installer.args) -join ' ') -eq '/VERYSILENT /NORESTART /NOCANCEL /SP- /SUPPRESSMSGBOXES') 'exe args from the rules'
+$noFields = '{"id":"j-3","app_id":"putty-win","name":"PuTTY","target_version":"0.82","download_url":"https://the.earth.li/~sgtatham/putty/0.82/w64/putty-64bit-0.82-installer.msi","max_bytes":1000}' | ConvertFrom-Json
+Check ((Get-Code { Assert-PatchJob $noFields }) -eq '') 'a job without installer / signer fields takes them from the rules'
+Check ($noFields.installer.type -eq 'msi' -and (@($noFields.signer_subjects) -join '') -eq 'Simon Tatham') 'putty rules applied'
 
 # A download from a host that is not allowed is refused before connecting.
 $j = New-Job; $j.download_url = 'https://evil.example/chrome.msi'

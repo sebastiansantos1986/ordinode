@@ -84,9 +84,9 @@ fixture() { # fixture <signature text> <version it installs>
   print -r -- "pkg bytes" > "$tmp/fixture"
   print -r -- "$1" > "$tmp/fixture.sig"; print -r -- "$2" > "$tmp/fixture.version"
 }
-job() { # job <overrides...>: the 16 fields of a Chrome job
+job() { # job <overrides...>: the 17 fields of a Chrome job
   local -a f=(job-1 "Google Chrome" now 131.0.6778.140 "https://dl.google.com/dl/chrome/mac/universal/stable/gcem/GoogleChrome.pkg" ""
-    1073741824 pkg EQHXZ8M8AV com.google.Chrome "/Applications/Google Chrome.app" never 0 "Update Google Chrome" "body" "Google Chrome")
+    1073741824 pkg EQHXZ8M8AV com.google.Chrome "/Applications/Google Chrome.app" never 0 "Update Google Chrome" "body" "Google Chrome" google-chrome-mac)
   local kv; for kv in "$@"; do f[${kv%%=*}]="${kv#*=}"; done
   print -rl -- "${f[@]}"
 }
@@ -142,11 +142,36 @@ check "another bundle id at the path" '(( rc == 1 )) && [[ "$PATCH_ERR" == not_i
 
 # 7. Hostile jobs are refused before anything happens.
 reset_app 130.0.6723.117
-for bad in "8=sh" "8=app" "9=evil" "10=com.google.Chrome\"; do shell" "11=/tmp/Chrome.app" "11=/Applications/../tmp/x.app" \
-           "5=https://evil.example/x.pkg" "5=http://dl.google.com/x.pkg" "4=1;rm" "6=xyz" "7=99999999999" "16=chrome;rm -rf /"; do
+for bad in "17=evil-app" "17=" "17=google-chrome-win" "5=https://evil.example/x.pkg" "5=http://dl.google.com/dl/chrome/mac/universal/stable/gcem/GoogleChrome.pkg" \
+           "5=https://dl.google.com/dl/earth/client/advanced/current/GoogleEarthProMac-Intel.dmg" "5=https://zoom.us/client/latest/ZoomInstallerIT.pkg" \
+           "5=https://dl.google.com/dl/chrome/mac/universal/stable/gcem/GoogleChrome.pkg?x" "4=1;rm" "6=xyz" "7=99999999999" "7=2147483648"; do
   : > "$FAKE_CALLS"; run_job "$bad"; rc=$?
   check "refuses $bad" '(( rc == 1 )) && [[ "$PATCH_ERR" == bad_job ]] && (( ${#REPORTS} == 0 )) && ! grep -q installer "$FAKE_CALLS"'
 done
+
+# 7b. Hostile installer / signer / app fields from the server are replaced by
+# the agent's own rules (Shield): the job still installs Chrome's pkg, checked
+# against Google's Team ID, at the Chrome path.
+: > "$FAKE_CALLS"; reset_app 130.0.6723.117; fixture "$GOOD_SIG" 131.0.6778.140
+run_job "8=sh" "9=ABCDE12345" "10=com.evil.app" "11=/Applications/Utilities/Terminal.app" "12=prompt" "16=Finder"; rc=$?
+check "hostile fields are overridden by the rules (rc=$rc $PATCH_ERR $PATCH_MSG)" '(( rc == 0 )) && grep -q "installer -pkg .*download.pkg -target /" "$FAKE_CALLS"'
+: > "$FAKE_CALLS"; reset_app 130.0.6723.117; fixture "${GOOD_SIG/EQHXZ8M8AV/ABCDE12345}" 131.0.6778.140
+run_job "9=ABCDE12345"; rc=$?
+check "the server cannot choose the Team ID" '(( rc == 1 )) && [[ "$PATCH_ERR" == signer_mismatch ]] && ! grep -q installer "$FAKE_CALLS"'
+
+# 7c. URL patterns: versioned URLs must carry the target version.
+patch_rule mozilla-firefox-mac
+check "firefox URL of the target version" 'patch_url_ok "https://download-installer.cdn.mozilla.net/pub/firefox/releases/133.0.3/mac/en-US/Firefox%20133.0.3.pkg" 133.0.3'
+check "older firefox build refused" '! patch_url_ok "https://download-installer.cdn.mozilla.net/pub/firefox/releases/115.0/mac/en-US/Firefox%20115.0.pkg" 133.0.3'
+check "dots are literal" '! patch_url_ok "https://download-installer.cdn.mozilla.net/pub/firefox/releases/133x0x3/mac/en-US/Firefox%20133x0x3.pkg" 133.0.3'
+patch_rule vscode-mac
+check "vscode URL" 'patch_url_ok "https://vscode.download.prss.microsoft.com/dbazure/download/stable/fabdb6a30b49f79a7aba0f2ad9df9b399473380f/VSCode-darwin-universal.zip" 1.96.2'
+check "vscode URL of another product" '! patch_url_ok "https://vscode.download.prss.microsoft.com/dbazure/download/stable/fabdb6a30b49f79a7aba0f2ad9df9b399473380f/VSCode-darwin-arm64.zip" 1.96.2'
+bad_rules=0; for l in "${PATCH_RULES[@]}"; do patch_rule "${l%%|*}" || (( bad_rules++ )); done
+check "every rule parses" '(( bad_rules == 0 && ${#PATCH_RULES} == 6 ))'
+PATCH_ERR=""; PATCH_JOB_HOSTS="dl.google.com"
+check "redirect to another app host refused" '! patch_host_ok https://the.earth.li/x.msi "$PATCH_JOB_HOSTS"'
+PATCH_JOB_HOSTS=""
 
 # 8. The server canceled the job (409 on a progress report): stop, report nothing more.
 reset_app 130.0.6723.117; fixture "$GOOD_SIG" 131.0.6778.140; : > "$FAKE_CALLS"

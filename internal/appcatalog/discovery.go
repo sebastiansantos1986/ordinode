@@ -285,10 +285,19 @@ func (d *Discoverer) discover(ctx context.Context, e *Entry) (*Latest, error) {
 	if err := d.checkRequestURL(u); err != nil {
 		return nil, fmt.Errorf("download url: %v", err)
 	}
+	// The agents accept only URLs of the entry's pattern (version included
+	// where the vendor puts it in the URL): refuse anything else here
+	// already, so a changed vendor answer fails discovery, not every job.
+	if !e.URLAllowed(u.String(), version) {
+		return nil, fmt.Errorf("download url %s does not match the catalog's url_pattern", u.Redacted())
+	}
 	if sum != "" {
 		if sum, err = normalizeSHA256(sum); err != nil {
 			return nil, err
 		}
+	}
+	if e.Download.RequireSHA256 && sum == "" {
+		return nil, errors.New("the vendor did not publish a SHA-256 for the download (required for this app)")
 	}
 	return &Latest{EntryID: e.ID, Version: version, DownloadURL: u.String(), SHA256: sum, CheckedAt: d.now()}, nil
 }
