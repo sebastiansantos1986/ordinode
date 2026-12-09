@@ -154,6 +154,11 @@ func newEnv(t *testing.T, mut func(c *Config)) *env {
 	if e.svc, err = New(cfg); err != nil {
 		t.Fatal(err)
 	}
+	// Opt-in defaults to none; most tests work on every device. The opt-in
+	// tests (TestOptIn*) clear this.
+	if err := e.store.PutSetting(e.ctx, SettingKey, []byte(`{"opt_in_all":true}`), t0); err != nil {
+		t.Fatal(err)
+	}
 	return e
 }
 
@@ -653,5 +658,126 @@ func TestRequestJSON(t *testing.T) {
 	}
 	if err := r.UnmarshalJSON([]byte(`{"device_ids":"everything"}`)); err == nil {
 		t.Fatal("bad string accepted")
+	}
+}
+
+// --- opt-in (Shield) ---
+
+type groupsFake map[string]*core.ComputerGroup
+
+func (g groupsFake) GetGroup(_ context.Context, id string) (*core.ComputerGroup, error) {
+	if x, ok := g[id]; ok {
+		return x, nil
+	}
+	return nil, core.ErrNotFound
+}
+
+func TestOptInDefaultNone(t *testing.T) {
+	e := newEnv(t, nil)
+	if err := e.store.PutSetting(e.ctx, SettingKey, []byte(`{}`), t0); err != nil {
+		t.Fatal(err)
+	}
+	res, err := e.svc.CreateJobs(e.ctx, core.CreatePatchJobsRequest{AppID: "google-chrome", AllVulnerable: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Created) != 0 || res.SkippedCounts["not_opted_in"] == 0 {
+		t.Fatalf("default opt-in must be none: created %v, skipped %s", ids(res.Created), skips(res))
+	}
+	// Jamf / Intune jobs are not agent installs: opt-in does not apply (they have their own gates).
+	set, _ := e.svc.Settings(e.ctx)
+	if set.OptInAll || len(set.OptInDevices) != 0 || len(set.OptInGroups) != 0 {
+		t.Fatalf("defaults: %+v", set)
+	}
+}
+
+func TestOptInByDeviceAndStaticGroup(t *testing.T) {
+	groups := groupsFake{
+		"g-static": {ID: "g-static", Name: "IT", Kind: core.GroupStatic, Members: []string{"sn:MAC1"}},
+		"g-smart":  {ID: "g-smart", Name: "Everyone", Kind: core.GroupSmart, Query: "platform:windows"},
+	}
+	e := newEnv(t, func(c *Config) { c.Groups = groups })
+	e.post.snap.Devices[1].Key = "sn:MAC1" // d-mac
+	if _, err := e.svc.SaveSettings(e.ctx, core.PatchSettings{OptInGroups: []string{"g-smart"}}); !errors.Is(err, core.ErrInvalid) {
+		t.Fatalf("a smart group must be refused (devices report their own inventory): %v", err)
+	}
+	if _, err := e.svc.SaveSettings(e.ctx, core.PatchSettings{OptInGroups: []string{"nope"}}); !errors.Is(err, core.ErrInvalid) {
+		t.Fatalf("unknown group: %v", err)
+	}
+	if _, err := e.svc.SaveSettings(e.ctx, core.PatchSettings{OptInDevices: []string{" d-win ", "d-win"}, OptInGroups: []string{"g-static"}}); err != nil {
+		t.Fatal(err)
+	}
+	set, _ := e.svc.Settings(e.ctx)
+	if strings.Join(set.OptInDevices, ",") != "d-win" {
+		t.Fatalf("opt_in_devices cleaned: %v", set.OptInDevices)
+	}
+	res, err := e.svc.CreateJobs(e.ctx, core.CreatePatchJobsRequest{AppID: "google-chrome", AllVulnerable: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(ids(res.Created), ","); got != "d-mac,d-win" {
+		t.Fatalf("created %s (skipped %s)", got, skips(res))
+	}
+	for _, j := range res.Created {
+		if j.FleetDeviceID == "d-mac" && j.DeviceKey != "sn:MAC1" {
+			t.Fatalf("jobs keep the device key: %q", j.DeviceKey)
+		}
+	}
+	// Taking the Mac out of the group stops its job at delivery time.
+	groups["g-static"].Members = nil
+	j, err := e.svc.NextJob(e.ctx, e.agent("a-mac"))
+	if err != nil || j != nil {
+		t.Fatalf("a device taken off the opt-in list gets nothing: %+v %v", j, err)
+	}
+	js, _ := e.store.ListPatchJobs(e.ctx, core.PatchJobFilter{AgentID: "a-mac"})
+	if len(js) != 1 || js[0].Status != core.PatchFailed || js[0].ErrorCode != "not_opted_in" {
+		t.Fatalf("its job fails not_opted_in: %+v", js)
+	}
+	// The Windows PC (listed directly) still gets its job.
+	if j, err := e.svc.NextJob(e.ctx, e.agent("a-win")); err != nil || j == nil {
+		t.Fatalf("d-win: %+v %v", j, err)
+	}
+	if acts := strings.Join(e.audit.actions(), " "); !strings.Contains(acts, "patch_settings.saved") {
+		t.Fatalf("audit: %s", acts)
+	}
+}
+
+func TestOptInAllIsAudited(t *testing.T) {
+	e := newEnv(t, nil)
+	if err := e.store.PutSetting(e.ctx, SettingKey, []byte(`{}`), t0); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.svc.SaveSettings(e.ctx, core.PatchSettings{OptInAll: true}); err != nil {
+		t.Fatal(err)
+	}
+	if acts := strings.Join(e.audit.actions(), " "); !strings.Contains(acts, "patch_settings.opt_in_all_on") {
+		t.Fatalf("audit: %s", acts)
+	}
+}
+
+// A report racing a cancel never brings the job back (both are serialized).
+func TestCancelWinsOverConcurrentReports(t *testing.T) {
+	e := newEnv(t, nil)
+	res, err := e.svc.CreateJobs(e.ctx, core.CreatePatchJobsRequest{AppID: "google-chrome-win", DeviceIDs: []string{"d-win"}})
+	if err != nil || len(res.Created) != 1 {
+		t.Fatalf("create: %+v %v", res, err)
+	}
+	id := res.Created[0].ID
+	a := e.agent("a-win")
+	var wg sync.WaitGroup
+	for i := 0; i < 20; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_, _ = e.svc.ReportJob(e.ctx, a, id, core.PatchJobReport{Status: core.PatchRunning, Phase: "downloading", Progress: 10})
+		}()
+	}
+	if _, err := e.svc.CancelJob(e.ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	wg.Wait()
+	j, _ := e.store.GetPatchJob(e.ctx, id)
+	if j.Status != core.PatchCanceled {
+		t.Fatalf("status %s after cancel", j.Status)
 	}
 }

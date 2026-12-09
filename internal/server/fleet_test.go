@@ -189,7 +189,8 @@ func TestAppPatchingFlag(t *testing.T) {
 		t.Fatal("app patching not built with MDM_APP_PATCHING=true")
 	}
 	set, err := on.Services.AppPatch.Settings(context.Background())
-	if err != nil || set.AllowJamfDeploy || set.AllowIntuneDeploy || set.JamfAvailable || set.IntuneAvailable {
+	if err != nil || set.AllowJamfDeploy || set.AllowIntuneDeploy || set.JamfAvailable || set.IntuneAvailable ||
+		set.OptInAll || len(set.OptInDevices) > 0 || len(set.OptInGroups) > 0 {
 		t.Fatalf("default settings %+v %v", set, err)
 	}
 	if w := do(on.Handler, http.MethodGet, core.PathAgentPatchNext); w.Code != http.StatusUnauthorized {

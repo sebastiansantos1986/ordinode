@@ -42,11 +42,14 @@ func (s *Service) NextJob(ctx context.Context, a *core.Agent) (*core.AgentPatchJ
 	if !agentOK(a) {
 		return nil, nil
 	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	js, err := s.cfg.Store.ListPatchJobs(ctx, core.PatchJobFilter{AgentID: a.ID, Statuses: []string{core.PatchQueued, core.PatchRunning, core.PatchDeferred}, Page: core.Page{Limit: 500}})
 	if err != nil {
 		return nil, err
 	}
 	now := s.now()
+	var opt *optIn
 	// Oldest first.
 	for i := len(js) - 1; i >= 0; i-- {
 		j := &js[i]
@@ -72,6 +75,23 @@ func (s *Service) NextJob(ctx context.Context, a *core.Agent) (*core.AgentPatchJ
 			}
 			continue
 		case j.Status == core.PatchDeferred && j.NotBefore != nil && now.Before(*j.NotBefore):
+			continue
+		}
+		// The device must still be opted in (Shield): taking it off the list
+		// stops its jobs, also those created before.
+		if opt == nil {
+			set, err := s.settings(ctx)
+			if err != nil {
+				return nil, err
+			}
+			if opt, err = s.loadOptIn(ctx, set); err != nil {
+				return nil, err
+			}
+		}
+		if !opt.has(j.FleetDeviceID, j.DeviceID, j.DeviceKey) {
+			if err := fail("not_opted_in", "the device is not on the app patching opt-in list (Settings › App patching)"); err != nil {
+				return nil, err
+			}
 			continue
 		}
 		e, ok := s.cfg.Catalog.Get(j.AppID)
@@ -131,6 +151,9 @@ func (s *Service) ReportJob(ctx context.Context, a *core.Agent, id string, r cor
 	if !agentOK(a) {
 		return nil, core.ErrNotFound
 	}
+	// One change at a time: a report never overwrites a concurrent cancel.
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	j, err := s.cfg.Store.GetPatchJob(ctx, id)
 	if errors.Is(err, core.ErrNotFound) || (err == nil && !mine(j, a)) {
 		return nil, fmt.Errorf("apppatch: no such job: %w", core.ErrNotFound) // never reveal other agents' jobs

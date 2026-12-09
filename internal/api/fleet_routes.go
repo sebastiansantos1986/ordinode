@@ -114,7 +114,8 @@ var FleetRoutes = []FleetRoute{
 
 	// Third-party app patching through the Ordinode Agent (internal/apppatch,
 	// docs/plans/app-patching.md). Creating / cancelling jobs and the settings
-	// are admin-only (API tokens included: bootstrap token or admin user).
+	// are admin-only: the bootstrap token or a signed-in admin user (API
+	// tokens and viewers get 403).
 	{"GET", "patching/apps", "AppPatch", "?latest=1", `{"items":[PatchCatalogApp]}` + " (catalog; latest_version when latest=1)", false},
 	{"GET", "patching/jobs", "AppPatch", "?app_id=&device_id=&status=open|queued,...&limit=&offset=", `{"items":[PatchJob]}` + " (app_id: entry ID or app family)", false},
 	{"POST", "patching/jobs", "AppPatch", `CreatePatchJobsRequest {app_id, device_ids:[...]|"all_vulnerable", mode:"now"|"policy", via?, confirm?} (admin)`, "201 PatchJobsResult", true},

@@ -55,13 +55,15 @@ type PatchJob struct {
 	AgentID  string `json:"agent_id,omitempty"`
 	// FleetDeviceID is the posture FleetDevice.ID the admin picked.
 	FleetDeviceID string `json:"fleet_device_id,omitempty"`
-	Hostname      string `json:"hostname,omitempty"`
-	Platform      string `json:"platform"`
-	AppID         string `json:"app_id"` // catalog entry ID (platform-specific)
-	AppName       string `json:"app_name"`
-	Mode          string `json:"mode"`
-	Via           string `json:"via"`
-	Status        string `json:"status"`
+	// DeviceKey is the FleetDevice.Key (static group membership, opt-in).
+	DeviceKey string `json:"device_key,omitempty"`
+	Hostname  string `json:"hostname,omitempty"`
+	Platform  string `json:"platform"`
+	AppID     string `json:"app_id"` // catalog entry ID (platform-specific)
+	AppName   string `json:"app_name"`
+	Mode      string `json:"mode"`
+	Via       string `json:"via"`
+	Status    string `json:"status"`
 	// Phase (running): downloading | verifying | waiting_for_user |
 	// closing_app | installing | checking.
 	Phase    string `json:"phase,omitempty"`
@@ -206,6 +208,16 @@ type AgentPatchInstaller struct {
 
 // PatchSettings are the app patching settings (admin only).
 type PatchSettings struct {
+	// Opt-in (Shield): agents get patch jobs only on devices listed here,
+	// directly (OptInDevices: FleetDevice.ID, Device.ID or FleetDevice.Key)
+	// or through a static computer group (OptInGroups), or on every device
+	// when OptInAll is on. Default: none. Checked when a job is created AND
+	// when the agent asks for it (a device taken off the list gets nothing:
+	// its open jobs fail not_opted_in). Agents can still refuse on their
+	// side (-DisablePatching / --no-patching).
+	OptInAll     bool     `json:"opt_in_all"`
+	OptInDevices []string `json:"opt_in_devices,omitempty"`
+	OptInGroups  []string `json:"opt_in_groups,omitempty"`
 	// Per-connector consent to deploy through the management tool. Both
 	// default to false and are also gated by the server flags
 	// MDM_JAMF_DEPLOY / MDM_INTUNE_WRITE. Turning one on is audited.

@@ -7784,7 +7784,7 @@
         "tags": [
           "App patching"
         ],
-        "description": "allow_jamf_deploy and allow_intune_deploy default to false; changing them is audited. They only take effect when the server flag (MDM_JAMF_DEPLOY / MDM_INTUNE_WRITE) is on too (admins).",
+        "description": "Opt-in: agents get patch jobs only on devices in opt_in_devices (fleet device ID, device ID or key) or in a static computer group of opt_in_groups, or everywhere with opt_in_all (default: none; opt_in_all changes are audited). allow_jamf_deploy and allow_intune_deploy default to false; changing them is audited. They only take effect when the server flags MDM_APP_PATCHING_TOOLS and MDM_JAMF_DEPLOY / MDM_INTUNE_WRITE are on too (admins).",
         "parameters": [],
         "responses": {
           "200": {

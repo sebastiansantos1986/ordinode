@@ -81,6 +81,11 @@ type JamfDeployer interface {
 	TriggerPatchPolicy(ctx context.Context, policyID, groupID int, computerIDs []string) (string, error)
 }
 
+// Groups reads computer groups (popups.Service) for the opt-in list.
+type Groups interface {
+	GetGroup(ctx context.Context, id string) (*core.ComputerGroup, error)
+}
+
 // IntuneDeployer adds PCs to the Entra group of the admin's Intune Win32
 // app (intune.Connector.AddPCsToPatchGroup).
 type IntuneDeployer interface {
@@ -99,6 +104,9 @@ type Config struct {
 	// the settings say.
 	Jamf   JamfDeployer
 	Intune IntuneDeployer
+	// Groups resolves PatchSettings.OptInGroups (static groups); nil = no
+	// group opt-in (settings that name groups are refused).
+	Groups Groups
 	Audit  core.AuditService
 	Clock  core.Clock
 	IDs    core.IDGenerator
@@ -108,7 +116,7 @@ type Config struct {
 // Service implements core.AppPatchService.
 type Service struct {
 	cfg Config
-	mu  sync.Mutex // serializes job creation and settings writes
+	mu  sync.Mutex // serializes job creation, job changes (reports, cancel) and settings writes
 }
 
 var _ core.AppPatchService = (*Service)(nil)
@@ -210,6 +218,26 @@ func (s *Service) SaveSettings(ctx context.Context, in core.PatchSettings) (*cor
 			return nil, invalidf("jamf_policies[%s]: policy_id and group_id are required", id)
 		}
 	}
+	if len(in.OptInDevices) > core.MaxGroupMembers || len(in.OptInGroups) > 100 {
+		return nil, invalidf("opt-in: at most %d devices and 100 groups", core.MaxGroupMembers)
+	}
+	in.OptInDevices = cleanIDs(in.OptInDevices)
+	in.OptInGroups = cleanIDs(in.OptInGroups)
+	for _, id := range in.OptInGroups {
+		if s.cfg.Groups == nil {
+			return nil, invalidf("opt_in_groups: computer groups are not available on this server")
+		}
+		g, err := s.cfg.Groups.GetGroup(ctx, id)
+		if errors.Is(err, core.ErrNotFound) {
+			return nil, invalidf("opt_in_groups: no group %q", id)
+		} else if err != nil {
+			return nil, err
+		}
+		if g.Kind != core.GroupStatic {
+			// A smart group follows inventory the devices report themselves.
+			return nil, invalidf("opt_in_groups: %q is a smart group; use a static group (hand-picked computers)", g.Name)
+		}
+	}
 	for id, g := range in.IntuneGroups {
 		e, ok := s.cfg.Catalog.Get(id)
 		if !ok || e.Platform != appcatalog.PlatformWindows {
@@ -247,11 +275,72 @@ func (s *Service) SaveSettings(ctx context.Context, in core.PatchSettings) (*cor
 	if old.AllowIntuneDeploy != in.AllowIntuneDeploy {
 		s.audit(ctx, "patch_settings.intune_deploy_"+onOff(in.AllowIntuneDeploy), "patch_settings", "intune", nil)
 	}
+	if old.OptInAll != in.OptInAll {
+		s.audit(ctx, "patch_settings.opt_in_all_"+onOff(in.OptInAll), "patch_settings", "apppatch", nil)
+	}
 	s.audit(ctx, "patch_settings.saved", "patch_settings", "apppatch", map[string]string{
 		"max_deferrals": strconv.Itoa(in.MaxDeferrals), "deadline_days": strconv.Itoa(in.DeadlineDays),
 		"jamf_deploy": onOff(in.AllowJamfDeploy), "intune_deploy": onOff(in.AllowIntuneDeploy),
-		"jamf_policies": strconv.Itoa(len(in.JamfPolicies)), "intune_groups": strconv.Itoa(len(in.IntuneGroups))})
+		"jamf_policies": strconv.Itoa(len(in.JamfPolicies)), "intune_groups": strconv.Itoa(len(in.IntuneGroups)),
+		"opt_in_all": onOff(in.OptInAll), "opt_in_devices": strconv.Itoa(len(in.OptInDevices)), "opt_in_groups": strings.Join(in.OptInGroups, ",")})
 	return s.settings(ctx)
+}
+
+func cleanIDs(ids []string) []string {
+	seen := map[string]bool{}
+	out := []string{}
+	for _, id := range ids {
+		id = strings.TrimSpace(id)
+		if id == "" || len(id) > 200 || seen[id] {
+			continue
+		}
+		seen[id] = true
+		out = append(out, id)
+	}
+	return out
+}
+
+// optIn is the resolved opt-in list.
+type optIn struct {
+	all bool
+	ids map[string]bool // FleetDevice.ID, Device.ID or FleetDevice.Key
+}
+
+func (s *Service) loadOptIn(ctx context.Context, set *core.PatchSettings) (*optIn, error) {
+	o := &optIn{all: set.OptInAll, ids: map[string]bool{}}
+	for _, id := range set.OptInDevices {
+		o.ids[id] = true
+	}
+	for _, gid := range set.OptInGroups {
+		if s.cfg.Groups == nil {
+			break
+		}
+		g, err := s.cfg.Groups.GetGroup(ctx, gid)
+		if errors.Is(err, core.ErrNotFound) {
+			continue // deleted group: its devices are no longer opted in
+		} else if err != nil {
+			return nil, err
+		}
+		if g.Kind != core.GroupStatic {
+			continue
+		}
+		for _, k := range g.Members {
+			o.ids[k] = true
+		}
+	}
+	return o, nil
+}
+
+func (o *optIn) has(fleetID, deviceID, key string) bool {
+	if o.all {
+		return true
+	}
+	for _, id := range []string{fleetID, deviceID, key} {
+		if id != "" && o.ids[id] {
+			return true
+		}
+	}
+	return false
 }
 
 // --- catalog ------------------------------------------------------------------------------------------------------
@@ -411,6 +500,12 @@ func (s *Service) plan(ctx context.Context, req core.CreatePatchJobsRequest) (*p
 	if err != nil {
 		return nil, nil, err
 	}
+	var opt *optIn
+	if req.Via == core.PatchViaAgent {
+		if opt, err = s.loadOptIn(ctx, set); err != nil {
+			return nil, nil, err
+		}
+	}
 	p := &plan{req: req, entries: map[string]*appcatalog.Entry{},
 		res: core.PatchJobsResult{App: req.AppID, TargetVersion: map[string]string{}, Created: []core.PatchJob{}, Skipped: []core.PatchJobSkip{}, SkippedCounts: map[string]int{}}}
 
@@ -499,7 +594,7 @@ func (s *Service) plan(ctx context.Context, req core.CreatePatchJobsRequest) (*p
 			continue
 		}
 		job := core.PatchJob{
-			FleetDeviceID: d.ID, DeviceID: d.DeviceID, Hostname: d.Hostname, Platform: e.Platform,
+			FleetDeviceID: d.ID, DeviceKey: d.Key, DeviceID: d.DeviceID, Hostname: d.Hostname, Platform: e.Platform,
 			AppID: e.ID, AppName: e.Name, Mode: req.Mode, Via: req.Via, Status: core.PatchQueued,
 			FromVersion: installed, TargetVersion: l.Version, DownloadURL: l.DownloadURL, SHA256: l.SHA256,
 			CreatedBy: core.ActorFromContext(ctx), CreatedAt: now, UpdatedAt: now,
@@ -513,6 +608,10 @@ func (s *Service) plan(ctx context.Context, req core.CreatePatchJobsRequest) (*p
 		toolID := ""
 		switch req.Via {
 		case core.PatchViaAgent:
+			if !opt.has(d.ID, d.DeviceID, d.Key) {
+				p.skip(d, "", "not_opted_in")
+				continue
+			}
 			reason, agent := s.agentFor(ctx, d)
 			if reason != "" {
 				p.skip(d, "", reason)
@@ -722,6 +821,8 @@ func terminal(st string) bool {
 // CancelJob implements core.AppPatchService. A job the agent is already
 // installing finishes on the device; its later report is refused.
 func (s *Service) CancelJob(ctx context.Context, id string) (*core.PatchJob, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	j, err := s.cfg.Store.GetPatchJob(ctx, id)
 	if err != nil {
 		return nil, err
@@ -741,6 +842,8 @@ func (s *Service) CancelJob(ctx context.Context, id string) (*core.PatchJob, err
 // Reconcile expires jobs that were not picked up in time and completes
 // Jamf / Intune jobs from inventory. The server runs it every few minutes.
 func (s *Service) Reconcile(ctx context.Context) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	js, err := s.cfg.Store.ListPatchJobs(ctx, core.PatchJobFilter{Statuses: core.PatchJobOpen, Page: core.Page{Limit: 100000}})
 	if err != nil {
 		return err

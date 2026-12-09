@@ -610,3 +610,27 @@ func TestPostureOSUpdates(t *testing.T) {
 	}
 	wantError(t, h.do("GET", "/api/v1/posture/os-updates.csv?format=xlsx", nil), 400, "bad_request")
 }
+
+// App patching changes computers: admin users and the bootstrap token only,
+// never an API token (Shield).
+func TestAppPatchAdminRoutesRefuseAPITokens(t *testing.T) {
+	h := newHarness(t)
+	withFleet(h)
+	tok := withAuth("Bearer " + apiSecret)
+	n := 0
+	for _, r := range FleetRoutes {
+		if !strings.HasPrefix(r.Pattern, "patching/") || !r.AdminOnly {
+			continue
+		}
+		n++
+		if w := h.do(r.Method, routeURL(r), routeBody(r), tok); w.Code != http.StatusForbidden {
+			t.Errorf("API token %s %s: %d (want 403)", r.Method, r.Pattern, w.Code)
+		}
+		if w := h.do(r.Method, routeURL(r), routeBody(r)); w.Code/100 != 2 {
+			t.Errorf("bootstrap %s %s: %d %s", r.Method, r.Pattern, w.Code, w.Body.String())
+		}
+	}
+	if n < 5 {
+		t.Fatalf("only %d admin app patching routes", n)
+	}
+}

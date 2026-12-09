@@ -425,11 +425,16 @@ func (f *fleet) buildAppPatch(cfg *config.Config, d *fleetDeps, fs core.FleetSto
 	pc := apppatch.Config{Store: ps, Posture: f.posture, Catalog: cat,
 		Discover: &appcatalog.Discoverer{Catalog: cat},
 		Audit:    d.svcs.Audit, Log: log.With("component", "apppatch")}
+	if f.popups != nil {
+		pc.Groups = f.popups // static computer groups for the opt-in list
+	}
+	// Jamf / Intune writes need MDM_APP_PATCHING_TOOLS as well as the
+	// connector's own write flag (shared with update plans / baselines).
 	for _, c := range f.connectors {
-		if jc, ok := c.(*jamf.Connector); ok && cfg.JamfDeploy {
+		if jc, ok := c.(*jamf.Connector); ok && cfg.JamfDeploy && cfg.AppPatchingTools {
 			pc.Jamf = jc
 		}
-		if ic, ok := c.(*intune.Connector); ok && cfg.IntuneWrite {
+		if ic, ok := c.(*intune.Connector); ok && cfg.IntuneWrite && cfg.AppPatchingTools {
 			pc.Intune = ic
 		}
 	}
