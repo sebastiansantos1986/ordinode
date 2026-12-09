@@ -31,10 +31,10 @@ func validPatchStatus(st string) bool {
 
 func scanPatchJob(r rowScanner) (*core.PatchJob, error) {
 	var (
-		j                       core.PatchJob
-		id, dev, agent, app, st string
-		created, updated        time.Time
-		data                    sql.NullString
+		j                  core.PatchJob
+		id, agent, app, st string
+		dev, data          sql.NullString
+		created, updated   time.Time
 	)
 	if err := r.Scan(&id, &dev, &agent, &app, &st, &created, &updated, &data); err != nil {
 		return nil, err
@@ -42,7 +42,7 @@ func scanPatchJob(r rowScanner) (*core.PatchJob, error) {
 	if err := decodeJSON(data, &j); err != nil {
 		return nil, err
 	}
-	j.ID, j.DeviceID, j.AgentID, j.AppID, j.Status = id, dev, agent, app, st
+	j.ID, j.DeviceID, j.AgentID, j.AppID, j.Status = id, dev.String, agent, app, st
 	j.CreatedAt, j.UpdatedAt = created.UTC(), updated.UTC()
 	return &j, nil
 }
@@ -56,7 +56,7 @@ func (s *Store) CreatePatchJob(ctx context.Context, j *core.PatchJob) error {
 		return err
 	}
 	_, err = s.db.ExecContext(ctx, sqlInsertPatchJob,
-		j.ID, j.DeviceID, j.AgentID, j.AppID, j.Status, ts(j.CreatedAt), ts(j.UpdatedAt), data)
+		j.ID, nullString(j.DeviceID), j.AgentID, j.AppID, j.Status, ts(j.CreatedAt), ts(j.UpdatedAt), data)
 	return mapErr(err, "create patch job")
 }
 
@@ -107,4 +107,12 @@ func (s *Store) ListPatchJobs(ctx context.Context, f core.PatchJobFilter) ([]cor
 		return nil, err
 	}
 	return scanAll(rows, "list patch jobs", scanPatchJob)
+}
+
+// nullString stores "" as NULL.
+func nullString(s string) any {
+	if s == "" {
+		return nil
+	}
+	return s
 }

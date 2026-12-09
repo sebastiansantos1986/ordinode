@@ -124,5 +124,12 @@ var patchJobTests = []func(t *testing.T, s core.FullStore, ps core.PatchJobStore
 		if _, err := ps.GetPatchJob(ctx, "j2"); err != nil {
 			t.Fatal(err)
 		}
+		// A job for a computer that is not an Ordinode device (Jamf / Intune).
+		ext := patchJob("j3", "", t0)
+		ext.Via, ext.Status, ext.FleetDeviceID = core.PatchViaJamf, core.PatchSubmitted, "ext:sn:C02X"
+		must(t, ps.CreatePatchJob(ctx, ext))
+		got, err := ps.GetPatchJob(ctx, "j3")
+		must(t, err)
+		wantEqual(t, got, utcJob(ext), "job without device")
 	},
 }

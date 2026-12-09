@@ -41,7 +41,7 @@ func (s *Store) CreatePatchJob(ctx context.Context, j *core.PatchJob) error {
 	if _, ok := s.fleet.patchJobs[j.ID]; ok {
 		return conflict("patch job id already exists")
 	}
-	if _, ok := s.devices[j.DeviceID]; !ok {
+	if _, ok := s.devices[j.DeviceID]; !ok && j.DeviceID != "" { // "" = a Jamf / Intune computer without an Ordinode device
 		return notFound("device", j.DeviceID)
 	}
 	s.fleet.patchJobs[j.ID] = clonePatchJob(j)
