@@ -158,6 +158,41 @@ Required by the changes above:
   connectors / feeds services have no audit dependency. `sources/sync`
   forces `wait=false` and rejects non-external sources (400); feed refresh
   goes through `Config.RefreshFeeds` (the server scheduler) when set.
+* **3rd-party apps view** (`handlers_apprisk.go`, posture `apprisk.go`):
+  * `GET posture/app-risk` (?platform=all|windows|macos&q=&status=&severity=
+    &auto_update=&manageable=&sort=risk|name|devices|cvss|cves&offset=&limit=)
+    -> `AppRiskResult` + `scan` (the last scan job). List filters accept
+    repeated and comma-separated values (any of); unknown values, a bad
+    page or a search over 200 bytes are 400. `limit` default 50, max 500.
+    `from` / `to` are accepted and ignored: the snapshot keeps no per-app
+    history (only the daily posture series), so trend widgets have nothing
+    to read yet.
+  * **Path collision.** `GET posture/apps` and `posture/apps.csv` already
+    serve the App inventory page and Power BI feed URLs. They switch to the
+    new view only when the request has `sort=risk` or one of `q`, `status`,
+    `severity`, `auto_update`, `manageable` (none of which the inventory
+    uses); otherwise they are unchanged. The console uses the unambiguous
+    `posture/app-risk` paths.
+  * `GET posture/app-risk.csv` (same filters, every match, formula cells
+    neutralized), `GET posture/app-risk/summary?platform=` (donuts and tiles
+    without items, for dashboard widgets), `GET posture/app-risk/{id}/devices`
+    = `GET posture/apps/{id}/devices` (404 for an unknown app id; the id
+    contains `:` and should be URL-encoded).
+  * `last_scan_at` = newest of the last finished scan and the configured
+    sources' `synced_at`, else the snapshot time (agent inventory is
+    evaluated with every snapshot).
+  * `POST posture/scan` (admin: viewers get 403 from the role check; write
+    API tokens may call it, as `POST posture/sync`) -> 202 job
+    `{id, status running|done|failed, started_at, finished_at, steps, error}`.
+    The job runs in the background: due source syncs (`Wait:true`), then a
+    feed + NVD/EPSS refresh request (`Config.RefreshFeeds`, else
+    `Feeds.Refresh(force=false)`), then `Posture.Snapshot(fresh)`. One scan
+    per 5 minutes: a request inside that window or while one runs starts
+    nothing and gets the current job with `throttled: true`,
+    `retry_after` and a `Retry-After` header (still 202). Audited
+    `posture.scan_requested`. Error text is generic (the step that failed);
+    details go to the server log. `GET posture/scan` returns the job
+    (`status: idle` before the first one). The job state is per process.
 * `PUT posture/dashboards/{id}` and `PUT update-plans/{id}` never create:
   unknown IDs are 404 (checked before saving); a body `id` that differs
   from the path is 400. POST ignores a body `id`.

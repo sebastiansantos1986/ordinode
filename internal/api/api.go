@@ -175,6 +175,7 @@ type API struct {
 	loginLimiter  *rateLimiter
 	kbLimiter     *rateLimiter // kb/unmatched-searches POSTs per console user
 	kbMu          sync.Mutex   // read-modify-write of the unmatched-searches list
+	scans         scanState    // POST posture/scan (handlers_apprisk.go)
 }
 
 // New validates cfg and returns the API.

@@ -234,7 +234,12 @@ func (s *Service) build(ctx context.Context) (err error) {
 			s.cfg.Log.Error("posture: snapshot build panicked", "panic", fmt.Sprint(r), "stack", string(debug.Stack()))
 		}
 	}()
-	_, err = s.snapshot(ctx, true)
+	snap, err := s.snapshot(ctx, true)
+	if err == nil && snap != nil {
+		// Warm the 3rd-party apps index (apprisk.go), so the first page
+		// load after a build does not pay for it.
+		appRiskFor(snap)
+	}
 	return err
 }
 

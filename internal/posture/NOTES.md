@@ -151,3 +151,44 @@ and `fleet-config.mjs`; `posturetest` ports `sample-fleet.mjs`.
      comes only from a serial-matching token.
    * The device page renders every conflict (os_version, hostname,
      serial_number, encrypted, apps, serial_claim with its reason).
+
+## 3rd-party apps vulnerability & patch view (apprisk.go)
+
+* One row per app per platform (`platform + ":" + AppKey(name)`), from the
+  cached snapshot only: `FleetDevice.Apps` (Mac system apps skipped, Safari
+  kept, as for app baselines), the app CVEs of `FleetDevice.Vulnerabilities`
+  (`recKey` kind `app`: Ordinode NVD findings and CrowdStrike products; OS
+  CVEs are not apps) and the snapshot's app targets (`snap.Apps`).
+* A CVE is attributed to the installed app named by `AppName`, else the one
+  whose AppKey or `intel.ProductName` matches the product; otherwise it gets
+  a row of its own named after the vendor product (version from the
+  product name, e.g. CrowdStrike "Example Viewer 3.2" -> "Example Viewer"
+  3.2).
+* `latest_version`: catalog approved version (`catalog`), else the newest
+  version in the fleet (`fleet`), raised to the highest fixed-in version of
+  the app's CVEs (`nvd` for NVD findings, `vendor` for CrowdStrike; the
+  catalog version is never raised). `vendor` is an additive enum value.
+* Status (exclusive, in this order): `vulnerable` (any open CVE on any
+  device), `unknown` (no install reports a version), `outdated` (an install
+  below latest), `compliant`. Summary `not_compliant` = `outdated` count;
+  the severity donut and the CVSS bars count vulnerable apps by their
+  highest severity / the CVSS of their top CVE (`cve_severity` /
+  `cve_cvss` count distinct CVEs). `devices_affected`: devices with a
+  vulnerable or outdated install. The summary depends on the platform only,
+  not on the other filters.
+* Top CVE: highest CVSS, then risk, KEV, reach. `risk`: vulnerable 30-100
+  (30 + 0.55 x worst `core.VulnRisk` + 5 x log10(1 + devices vulnerable),
+  +10 with KEV), outdated 5-25 (share of installs behind), others 0.
+  Hint: "Patch urgently" (KEV or critical), "Patch available", "Up to
+  date", "No version data".
+* `manageable`: the channel covering most installs: `agent`
+  (`AgentActionable`), `jamf` (Mac in Jamf, not unmanaged), `intune` (PC in
+  Intune), else `none`. `auto_update` is always `unknown` (no source
+  reports it yet); `patchable` is always false (phase 3 catalog).
+* The index is built once per snapshot (package-level single-entry cache,
+  concurrent callers wait for the one build) and warmed at the end of every
+  background build. Measured (2 vCPU): live-sized issue #12 fleet (1,600
+  devices) 0.16 s; synthetic 1,500 devices x 300 apps over 6,000 names
+  (450,000 installs, 12,000 rows) 0.49 s per index; a filtered page then
+  takes ~15 ms and the full CSV ~15 ms (1.5 MB).
+

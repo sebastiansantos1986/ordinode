@@ -84,6 +84,29 @@ Issue #15 (scanner accuracy):
   a separate "Windows 11" / "macOS Tahoe" row; Firefox ESR installs
   are no longer counted as Firefox.
 
+## Third-party apps view (API)
+
+The per-app roll-up of the same findings for the "3rd-party apps" page
+(definitions and numbers: `internal/posture/NOTES.md`, routes:
+`internal/api/NOTES.md`, schemas `AppRiskResult` / `AppRiskItem` /
+`AppRiskDevicesResult` / `PostureScanJob` in `openapi.json`):
+
+* `GET /api/v1/posture/app-risk` (also `GET /api/v1/posture/apps?sort=risk`):
+  compliance donut, tiles, severity donut, CVSS bars, coverage and a
+  risk-sorted page of apps with status, installed versions, latest version,
+  top CVE / CVSS, devices affected and the management channel. Filters:
+  `platform`, `q` (app, publisher or CVE), `status`, `severity`,
+  `auto_update`, `manageable`, `sort`, `offset`, `limit`. `from` / `to` are
+  ignored (no per-app history yet).
+* `GET /api/v1/posture/app-risk.csv` (also `posture/apps.csv?sort=risk`),
+  `GET /api/v1/posture/app-risk/summary` (dashboard widgets),
+  `GET /api/v1/posture/app-risk/{id}/devices` (also `posture/apps/{id}/devices`).
+* `POST /api/v1/posture/scan` (admin, 202, once per 5 minutes) syncs the
+  sources, asks for a feed / NVD / EPSS refresh and rebuilds the snapshot;
+  `GET /api/v1/posture/scan` reports the job.
+* Phase 1 limits: `patchable` is always false, `auto_update` always
+  `unknown`.
+
 ## Inventory normalization (internal/vulnscan)
 
 `vulnscan.Products` is a curated table (about 30 products: browsers,
