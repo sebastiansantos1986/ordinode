@@ -2,8 +2,10 @@ package appcatalog
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -242,5 +244,43 @@ func TestLookupPath(t *testing.T) {
 		if _, err := lookupString(doc, p); err == nil {
 			t.Errorf("%s: no error", p)
 		}
+	}
+}
+
+func TestBlockedIP(t *testing.T) {
+	for _, s := range []string{"127.0.0.1", "10.1.2.3", "172.16.0.1", "192.168.1.1", "169.254.169.254", "100.64.0.1", "0.0.0.0",
+		"::1", "fe80::1", "fd00::1", "::ffff:10.0.0.1", "::ffff:127.0.0.1", "224.0.0.1", "::"} {
+		if !blockedIP(net.ParseIP(s)) {
+			t.Errorf("%s not blocked", s)
+		}
+	}
+	for _, s := range []string{"142.250.74.110", "2a00:1450:4001:80b::200e", "100.128.0.1", "8.8.8.8"} {
+		if blockedIP(net.ParseIP(s)) {
+			t.Errorf("%s blocked", s)
+		}
+	}
+}
+
+// The default transport refuses a host that resolves to a local address
+// before connecting, and lets the configured proxy through.
+func TestSafeDialRefusesLocalAddresses(t *testing.T) {
+	dial := safeDial("10.0.0.5:3128")
+	for _, addr := range []string{"localhost:443", "127.0.0.1:443", "[::1]:443", "169.254.169.254:443"} {
+		if _, err := dial(context.Background(), "tcp", addr); err == nil || !strings.Contains(err.Error(), "private or local") {
+			t.Errorf("%s: %v", addr, err)
+		}
+	}
+	// The proxy address is not checked (connection refused or a timeout,
+	// but not "private or local").
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+	if _, err := dial(ctx, "tcp", "10.0.0.5:3128"); err != nil && strings.Contains(err.Error(), "private or local") {
+		t.Errorf("proxy refused: %v", err)
+	}
+	// A Discoverer without a client uses it.
+	d := &Discoverer{Catalog: mustDefault(t)}
+	tr, ok := d.client().Transport.(*http.Transport)
+	if !ok || tr.DialContext == nil || tr.TLSClientConfig.MinVersion != tls.VersionTLS12 {
+		t.Fatalf("default transport %#v", d.client().Transport)
 	}
 }

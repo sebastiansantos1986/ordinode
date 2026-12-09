@@ -61,6 +61,13 @@ const (
 	AgentCallsPerMinute = 60
 	InventoryPerMinute  = 1
 	InventoryBurst      = 3
+	// Patch job reports (POST /agent/v1/patch-jobs/{id}/report): a job sends
+	// about ten (phases, download progress every 15 s, the result); a
+	// bucket of PatchReportBurst refilled with PatchReportPerMinute keeps a
+	// looping agent from writing the job table (and the audit log) at the
+	// general per-agent limit.
+	PatchReportBurst     = 20
+	PatchReportPerMinute = 12
 )
 
 // Handler serves the agent API.
@@ -72,6 +79,7 @@ type Handler struct {
 	// callLimit / invLimit: per agent ID.
 	callLimit *limiter
 	invLimit  *bucket
+	repLimit  *bucket // patch job reports, per agent
 	now       func() time.Time
 }
 
@@ -95,7 +103,8 @@ func NewHandler(cfg HandlerConfig) (*Handler, error) {
 	}
 	return &Handler{cfg: cfg, verifier: tv, ipLimit: newLimiter(EnrollPerIPPerMinute, time.Minute),
 		tokLimit: newLimiter(EnrollPerTokenPerMinute, time.Minute), callLimit: newLimiter(AgentCallsPerMinute, time.Minute),
-		invLimit: newBucket(InventoryBurst, time.Minute/InventoryPerMinute), now: time.Now}, nil
+		invLimit: newBucket(InventoryBurst, time.Minute/InventoryPerMinute),
+		repLimit: newBucket(PatchReportBurst, time.Minute/PatchReportPerMinute), now: time.Now}, nil
 }
 
 // Register mounts the handler on core.PathAgentPrefix (method-less
@@ -130,8 +139,9 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	isReport := path != core.PathAgentPatchNext && strings.HasPrefix(path, core.PathAgentPatchJobs+"/")
 	if !h.callLimit.allow(agent.ID, h.now()) || (path == core.PathAgentInventory &&
-		!h.invLimit.allow(agent.ID, h.now())) {
+		!h.invLimit.allow(agent.ID, h.now())) || (isReport && !h.repLimit.allow(agent.ID, h.now())) {
 		w.Header().Set("Retry-After", "60")
 		writeError(w, http.StatusTooManyRequests, "rate_limited", "too many requests")
 		return

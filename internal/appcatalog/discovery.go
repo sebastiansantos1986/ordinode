@@ -2,12 +2,14 @@ package appcatalog
 
 import (
 	"context"
+	"crypto/tls"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -34,18 +36,20 @@ type Latest struct {
 // cached for CacheTTL.
 type Discoverer struct {
 	Catalog *Catalog
-	// Client is the HTTP client (nil = a client with a 30 s timeout). Its
-	// CheckRedirect is replaced: redirects are followed only to allowed
-	// hosts over https, at most 5.
+	// Client is the HTTP client (nil = a client with a 30 s timeout that
+	// refuses private addresses, see safeDial). Its CheckRedirect is
+	// replaced: redirects are followed only to allowed hosts over https, at
+	// most 5. A caller-provided Client keeps its own Transport (tests).
 	Client   *http.Client
 	CacheTTL time.Duration // 0 = 1 hour
 	Now      func() time.Time
 	// UserAgent sent to vendors (default "Ordinode-AppCatalog/1").
 	UserAgent string
 
-	mu     sync.Mutex
-	cache  map[string]Latest
-	failed map[string]failure // recent failures: not retried for FailureTTL
+	mu        sync.Mutex
+	defClient *http.Client
+	cache     map[string]Latest
+	failed    map[string]failure // recent failures: not retried for FailureTTL
 }
 
 type failure struct {
@@ -74,7 +78,12 @@ func (d *Discoverer) now() time.Time {
 func (d *Discoverer) client() *http.Client {
 	base := d.Client
 	if base == nil {
-		base = &http.Client{Timeout: 30 * time.Second}
+		d.mu.Lock()
+		if d.defClient == nil {
+			d.defClient = &http.Client{Timeout: 30 * time.Second, Transport: safeTransport()}
+		}
+		base = d.defClient
+		d.mu.Unlock()
 	}
 	c := *base
 	c.CheckRedirect = func(req *http.Request, via []*http.Request) error {
@@ -444,4 +453,91 @@ func lookupString(doc any, p string) (string, error) {
 		return strconv.FormatFloat(v, 'f', -1, 64), nil
 	}
 	return "", fmt.Errorf("%s: not a string", p)
+}
+
+// --- private addresses ------------------------------------------------------------------------------------------
+
+// blockedIP reports addresses discovery must never connect to, whatever
+// DNS says for an allow-listed host (Shield): loopback, private (RFC 1918,
+// fc00::/7), link-local (169.254/16 cloud metadata, fe80::/10),
+// unspecified, multicast, CGNAT 100.64/10 and IPv4-mapped forms of those.
+func blockedIP(ip net.IP) bool {
+	if v4 := ip.To4(); v4 != nil {
+		ip = v4
+		if v4[0] == 100 && v4[1]&0xc0 == 64 { // 100.64.0.0/10
+			return true
+		}
+		if v4[0] == 0 {
+			return true
+		}
+	}
+	return ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() ||
+		ip.IsInterfaceLocalMulticast() || ip.IsMulticast() || ip.IsUnspecified()
+}
+
+// safeDial resolves the host itself, refuses the connection when any
+// resolved address is blocked, and connects to the checked address (so a
+// second, different DNS answer cannot slip in: no rebinding). Connections
+// to the HTTPS proxy from the environment are not checked (the proxy
+// resolves the vendor; a company proxy usually has a private address).
+func safeDial(proxyAddr string) func(ctx context.Context, network, addr string) (net.Conn, error) {
+	var dialer = &net.Dialer{Timeout: 15 * time.Second, KeepAlive: 30 * time.Second}
+	return func(ctx context.Context, network, addr string) (net.Conn, error) {
+		if proxyAddr != "" && strings.EqualFold(addr, proxyAddr) {
+			return dialer.DialContext(ctx, network, addr)
+		}
+		host, port, err := net.SplitHostPort(addr)
+		if err != nil {
+			return nil, err
+		}
+		var ips []net.IP
+		if ip := net.ParseIP(host); ip != nil {
+			ips = []net.IP{ip}
+		} else {
+			addrs, err := net.DefaultResolver.LookupIPAddr(ctx, host)
+			if err != nil {
+				return nil, err
+			}
+			for _, a := range addrs {
+				ips = append(ips, a.IP)
+			}
+		}
+		if len(ips) == 0 {
+			return nil, fmt.Errorf("refusing %s: no address", host)
+		}
+		for _, ip := range ips {
+			if blockedIP(ip) {
+				return nil, fmt.Errorf("refusing %s: it resolves to a private or local address (%s)", host, ip)
+			}
+		}
+		var last error
+		for _, ip := range ips {
+			c, err := dialer.DialContext(ctx, network, net.JoinHostPort(ip.String(), port))
+			if err == nil {
+				return c, nil
+			}
+			last = err
+		}
+		return nil, last
+	}
+}
+
+// safeTransport is the default discovery transport: the environment's
+// proxy, TLS 1.2+, and safeDial.
+func safeTransport() *http.Transport {
+	t := http.DefaultTransport.(*http.Transport).Clone()
+	proxyAddr := ""
+	if p, err := http.ProxyFromEnvironment(&http.Request{URL: &url.URL{Scheme: "https", Host: "example.com"}}); err == nil && p != nil {
+		port := p.Port()
+		if port == "" {
+			port = map[string]string{"https": "443", "http": "80"}[p.Scheme]
+		}
+		proxyAddr = net.JoinHostPort(p.Hostname(), port)
+	}
+	t.DialContext = safeDial(proxyAddr)
+	if t.TLSClientConfig == nil {
+		t.TLSClientConfig = &tls.Config{}
+	}
+	t.TLSClientConfig.MinVersion = tls.VersionTLS12
+	return t
 }
