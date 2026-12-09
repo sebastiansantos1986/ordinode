@@ -48,6 +48,19 @@ from `/agent/download/icons/<sha256>`, checks its SHA-256 and keeps it in
 `/Library/Application Support/Ordinode Icons` (root-owned, readable by
 users so the popup can show it).
 
+## App patching (when the server has it on)
+
+With `MDM_APP_PATCHING=true` on the server, an admin can update catalog apps (Chrome, Edge, Firefox,
+Zoom, VS Code, Slack) that are already in /Applications. On each tick the agent asks for its next
+patch job and, for each one: checks it against its own rules; downloads the vendor's pkg / dmg / zip
+over HTTPS from a host built into the script (redirects checked); checks the SHA-256 when the vendor
+publishes one and always the signature (`pkgutil --check-signature` Developer ID Installer with the
+catalog's Team ID, or `codesign --verify --deep --strict` + Team ID + bundle ID, plus Gatekeeper
+`spctl --assess`); asks the signed-in user before closing a running app (the app is asked to quit the
+normal way); installs (`installer -pkg ... -target /`, or replaces the app bundle keeping the old one
+until the new one is in place); and reports the installed version. `install --no-patching` turns it
+off on a Mac. `test-patch.sh` checks this logic with fakes (any machine with zsh).
+
 ## Upgrading
 
 Run the console's macOS command again on an enrolled Mac and press Return

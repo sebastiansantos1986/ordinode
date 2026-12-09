@@ -1,9 +1,10 @@
 <#
 .SYNOPSIS
-  Ordinode Agent for Windows: reads device and app inventory and reports it to Ordinode.
+  Ordinode Agent for Windows: reports device and app inventory to Ordinode and installs catalog app
+  updates (patch jobs) that Ordinode asks for.
 
 .DESCRIPTION
-  Read-only. Runs as SYSTEM from the "Ordinode Agent" scheduled task (see Install-OrdinodeAgent.ps1).
+  Runs as SYSTEM from the "Ordinode Agent" scheduled task (see Install-OrdinodeAgent.ps1).
 
   Identity (no shared secrets): on first run the agent creates an RSA 2048 key inside the
   LocalMachine key store with CertEnroll (Software KSP, not exportable), sends the PKCS#10 CSR with
@@ -14,7 +15,11 @@
   its certificate when the server asks.
 
   Each run sends a heartbeat and the inventory (OS version and build, installed apps, installed
-  updates, BitLocker, signed-in user). It never installs, removes or changes anything on the device.
+  updates, BitLocker, signed-in user). Then it works through its app patch jobs, if the server has
+  app patching on (MDM_APP_PATCHING): it updates an already-installed catalog app (Chrome, Firefox,
+  Zoom...) with the vendor's signed installer, downloaded over HTTPS from a host built into this
+  script, after checking the Authenticode signer (and the SHA-256 when the vendor publishes one). See
+  "App patching" below. Apart from that it never installs, removes or changes anything.
 
   Settings:  C:\ProgramData\Ordinode\agent.json   (server URL, agent ID, certificate thumbprint; no secrets)
   Secrets:   C:\ProgramData\Ordinode\secrets.bin  (enrollment token until first enrollment, DPAPI-encrypted)
@@ -46,7 +51,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-$AgentVersion = '2.2.0'
+$AgentVersion = '2.3.0'
 $DataDirectory = Join-Path $env:ProgramData 'Ordinode'
 $SettingsPath = Join-Path $DataDirectory 'agent.json'
 $SecretsPath = Join-Path $DataDirectory 'secrets.bin'
@@ -539,7 +544,7 @@ function Invoke-OrdinodeCycle {
   [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
   Assert-AgentDataDirectory
   $script:Settings = Read-AgentSettings
-  foreach ($name in 'agent_id', 'device_id', 'cert_thumbprint', 'unauthorized_at', 'force_enroll', 'pin_server_ca', 'allow_http') {
+  foreach ($name in 'agent_id', 'device_id', 'cert_thumbprint', 'unauthorized_at', 'force_enroll', 'pin_server_ca', 'allow_http', 'patching_disabled') {
     if (-not ($script:Settings.PSObject.Properties.Name -contains $name)) { $script:Settings | Add-Member -NotePropertyName $name -NotePropertyValue $null }
   }
   if ($script:Settings.server_url -notmatch '^https://' -and $script:Settings.server_url -notmatch '^http://(localhost|127\.0\.0\.1)(:|/|$)' -and -not $script:Settings.allow_http) {
@@ -576,6 +581,16 @@ function Invoke-OrdinodeCycle {
       throw 'Ordinode no longer accepts this agent (401). Reinstall it with a new enrollment token.'
     }
   }
+  # App patch jobs (after the report, so the server has fresh inventory). A failure here never
+  # fails the run.
+  try {
+    $certificate = Get-AgentCertificate
+    if ($certificate -and (Invoke-OrdinodePatches $certificate)) {
+      $fresh = Get-OrdinodeInventory
+      [void](Invoke-Ordinode 'Post' '/inventory' ([ordered]@{ captured_at = $fresh.captured_at; os = $fresh.os; software = $fresh.software }) $certificate)
+      Write-AgentLog 'Sent the inventory after app updates'
+    }
+  } catch { Write-AgentLog ("Patch jobs: " + $_.Exception.Message) }
 }
 
 # --- Popups -------------------------------------------------------------------------------------
@@ -621,13 +636,14 @@ function Invoke-OrdinodePopups {
   [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
   Assert-AgentDataDirectory
   $script:Settings = Read-AgentSettings
-  foreach ($name in 'cert_thumbprint', 'pin_server_ca', 'allow_http') {
+  foreach ($name in 'cert_thumbprint', 'pin_server_ca', 'allow_http', 'patching_disabled') {
     if (-not ($script:Settings.PSObject.Properties.Name -contains $name)) { $script:Settings | Add-Member -NotePropertyName $name -NotePropertyValue $null }
   }
   Enable-ServerCAPinning
   $certificate = Get-AgentCertificate
   if (-not $certificate) { return }  # not enrolled yet
   Complete-OrdinodePopups $certificate
+  Start-PatchRunIfWaiting $certificate
   if (-not (Test-Path -LiteralPath $PopupScript)) { return }
   if (-not (Test-UserSignedIn)) { return }  # popups stay queued until someone signs in
   $list = Invoke-Ordinode 'Get' '/notifications' $null $certificate
@@ -655,6 +671,408 @@ function Invoke-OrdinodePopups {
     Start-ScheduledTask -TaskName ($PopupTaskPrefix + $id)
     Write-AgentLog ("Popup {0} shown: {1}" -f $id, $data.title)
   }
+}
+
+# --- App patching ----------------------------------------------------------------------------------
+# Ordinode patch jobs update one catalog app (Chrome, Firefox, Zoom...) to the vendor's latest version.
+# The server says which app and version; this agent decides how safely:
+#   - it downloads only over HTTPS from the hosts in $PatchAllowedHosts (built into this script, so a
+#     server cannot point it anywhere else; every redirect is checked too), at most max_bytes, into
+#     C:\ProgramData\Ordinode\patches\<job> (SYSTEM and Administrators only);
+#   - it checks the SHA-256 when the vendor publishes one, and ALWAYS the Authenticode signature: it
+#     must be Valid (trusted chain, WinVerifyTrust) and the signer's name must be one the catalog names;
+#   - it runs only msiexec /i <file> /qn /norestart (+ MSI properties like ALLUSERS=1) or the signed
+#     .exe with silent switches like /VERYSILENT: nothing else, no scripts, no paths, no shell;
+#   - it patches only a machine-wide copy that is already installed and older than the target, and
+#     checks the installed version afterwards.
+# When the app is running and the catalog says it must close, the signed-in user is asked first (the
+# popup runs as the user and closes the app politely when they agree); in policy mode they can postpone
+# a few times until the deadline. Turn app patching off on a PC: settings.patching_disabled = true
+# (Install-OrdinodeAgent.ps1 -DisablePatching).
+$PatchAllowedHosts = @(
+  'cdn.zoom.us', 'dl.google.com', 'download-installer.cdn.mozilla.net', 'downloads.slack-edge.com',
+  'github.com', 'msedge.sf.dl.delivery.mp.microsoft.com', 'objects.githubusercontent.com',
+  'release-assets.githubusercontent.com', 'the.earth.li', 'vscode.download.prss.microsoft.com', 'zoom.us'
+)
+$PatchDirectory = Join-Path $DataDirectory 'patches'
+$PatchPromptPrefix = 'Ordinode Patch Prompt '
+$PatchMaxJobsPerRun = 5
+$PatchInstallTimeoutMinutes = 30
+$PatchIdPattern = '^[A-Za-z0-9_-]{1,100}$'
+$PatchArgPattern = '^[/-][A-Za-z][A-Za-z0-9_-]{0,40}(=[A-Za-z0-9_.,-]{1,60})?$'
+$PatchMsiPropPattern = '^[A-Z][A-Z0-9_]{1,40}=[A-Za-z0-9_.-]{0,60}$'
+$PatchVersionPattern = '^[0-9][0-9A-Za-z.+_-]{0,63}$'
+$PatchProcessPattern = '^[A-Za-z0-9][A-Za-z0-9 ._+-]{0,60}$'
+
+# A patch failure with a code for the server (download_failed, signature_invalid, ...).
+function Stop-Patch([string]$Code, [string]$Message) {
+  $e = New-Object System.Exception($Message)
+  $e.Data['patch_code'] = $Code
+  throw $e
+}
+
+function Get-PatchErrorCode($ErrorRecord) {
+  $code = $ErrorRecord.Exception.Data['patch_code']
+  if ($code) { return [string]$code }
+  return 'agent_error'
+}
+
+# Compares dotted versions numerically ("131.0.6778.140" vs "131.0.6778.85"): -1, 0, 1.
+function Compare-PatchVersion([string]$A, [string]$B) {
+  $x = @($A -split '[^0-9]+' | Where-Object { $_ -ne '' })
+  $y = @($B -split '[^0-9]+' | Where-Object { $_ -ne '' })
+  $n = [Math]::Max($x.Count, $y.Count)
+  for ($i = 0; $i -lt $n; $i++) {
+    $p = [decimal]0; $q = [decimal]0
+    if ($i -lt $x.Count) { $p = [decimal]$x[$i] }
+    if ($i -lt $y.Count) { $q = [decimal]$y[$i] }
+    if ($p -lt $q) { return -1 }
+    if ($p -gt $q) { return 1 }
+  }
+  return 0
+}
+
+# Checks every field of a job against this agent's own rules. Throws bad_job.
+function Assert-PatchJob($Job) {
+  $problems = New-Object System.Collections.Generic.List[string]
+  if ([string]$Job.id -notmatch $PatchIdPattern) { $problems.Add('id') }
+  if ([string]$Job.target_version -notmatch $PatchVersionPattern) { $problems.Add('target_version') }
+  if ($Job.installer.type -notin @('msi', 'exe')) { $problems.Add('installer type') }
+  foreach ($a in @($Job.installer.args)) { if ($null -ne $a -and [string]$a -cnotmatch $PatchArgPattern) { $problems.Add("argument $a") } }
+  foreach ($p in @($Job.installer.msi_properties)) { if ($null -ne $p -and [string]$p -cnotmatch $PatchMsiPropPattern) { $problems.Add("msi property $p") } }
+  if ($Job.installer.type -eq 'exe' -and @($Job.installer.args).Count -eq 0) { $problems.Add('silent arguments') }
+  if (@($Job.signer_subjects | Where-Object { $_ }).Count -eq 0) { $problems.Add('signer') }
+  if (-not $Job.display_name) { $problems.Add('display_name') }
+  if ($Job.sha256 -and [string]$Job.sha256 -notmatch '^[0-9a-f]{64}$') { $problems.Add('sha256') }
+  if (-not ($Job.max_bytes -as [long]) -or [long]$Job.max_bytes -le 0 -or [long]$Job.max_bytes -gt 4GB) { $problems.Add('max_bytes') }
+  foreach ($p in @($Job.processes)) { if ($null -ne $p -and [string]$p -notmatch $PatchProcessPattern) { $problems.Add("process $p") } }
+  foreach ($c in @($Job.installer.success_codes)) { if ($null -ne $c -and -not ($c -as [long])) { $problems.Add('success code') } }
+  try {
+    $uri = [Uri][string]$Job.download_url
+    if (-not (Test-PatchHost $uri)) { $problems.Add("download host $($uri.Host)") }
+  } catch { $problems.Add('download_url') }
+  if ($problems.Count -gt 0) { Stop-Patch 'bad_job' ('The job breaks the agent rules: ' + ($problems -join ', ')) }
+}
+
+function Test-PatchHost([Uri]$Uri) {
+  return $Uri.IsAbsoluteUri -and $Uri.Scheme -eq 'https' -and $Uri.IsDefaultPort -and -not $Uri.UserInfo -and
+         ($PatchAllowedHosts -contains $Uri.Host.ToLowerInvariant())
+}
+
+# Installed copies of the app: @{ version; scope = machine | user }.
+function Get-PatchInstalled($Job) {
+  $timeout = [TimeSpan]::FromSeconds(1)
+  $nameRe = New-Object System.Text.RegularExpressions.Regex([string]$Job.display_name, 'IgnoreCase', $timeout)
+  $pubRe = $null
+  if ($Job.publisher) { $pubRe = New-Object System.Text.RegularExpressions.Regex([string]$Job.publisher, 'IgnoreCase', $timeout) }
+  $paths = @(
+    @{ path = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*'; scope = 'machine' },
+    @{ path = 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*'; scope = 'machine' }
+  )
+  foreach ($hive in (Get-ChildItem 'Registry::HKEY_USERS' -ErrorAction SilentlyContinue | Where-Object { $_.PSChildName -match '^S-1-5-21-[\d-]+$' })) {
+    $paths += @{ path = "Registry::HKEY_USERS\$($hive.PSChildName)\Software\Microsoft\Windows\CurrentVersion\Uninstall\*"; scope = 'user' }
+  }
+  $found = New-Object System.Collections.Generic.List[object]
+  foreach ($p in $paths) {
+    foreach ($entry in (Get-ItemProperty -Path $p.path -ErrorAction SilentlyContinue)) {
+      $name = ([string]$entry.DisplayName).Trim()
+      $version = ([string]$entry.DisplayVersion).Trim()
+      if (-not $name -or -not $version -or -not $nameRe.IsMatch($name)) { continue }
+      $publisher = ([string]$entry.Publisher).Trim()
+      if ($pubRe -and $publisher -and -not $pubRe.IsMatch($publisher)) { continue }
+      $found.Add([pscustomobject]@{ name = $name; version = $version; scope = $p.scope })
+    }
+  }
+  return ,$found.ToArray()
+}
+
+function Get-PatchHighest($Copies) {
+  $best = $null
+  foreach ($c in @($Copies)) { if (-not $best -or (Compare-PatchVersion $c.version $best) -gt 0) { $best = $c.version } }
+  return $best
+}
+
+# A fresh, private folder for the job's download (never a reparse point).
+function New-PatchFolder([string]$Id) {
+  if (Test-ReparsePoint $PatchDirectory) { Remove-ReparsePoint $PatchDirectory }
+  if (-not [IO.Directory]::Exists($PatchDirectory)) { [void][IO.Directory]::CreateDirectory($PatchDirectory) }
+  # Leftovers of earlier jobs (the agent deletes each folder when the job ends).
+  foreach ($old in @(Get-ChildItem -LiteralPath $PatchDirectory -Force -ErrorAction SilentlyContinue)) {
+    if (Test-ReparsePoint $old.FullName) { Remove-ReparsePoint $old.FullName } else { Remove-Item -LiteralPath $old.FullName -Recurse -Force -ErrorAction SilentlyContinue }
+  }
+  $folder = Join-Path $PatchDirectory $Id
+  [void][IO.Directory]::CreateDirectory($folder)
+  return $folder
+}
+
+# Downloads the installer: every hop (redirects included) must be an allowed HTTPS host; at most
+# max_bytes; returns the SHA-256 (lower-case hex) of what was written.
+function Get-PatchDownload($Job, [string]$Path, $Certificate) {
+  $uri = [Uri][string]$Job.download_url
+  $max = [long]$Job.max_bytes
+  for ($hop = 0; $hop -le 5; $hop++) {
+    if (-not (Test-PatchHost $uri)) { Stop-Patch 'host_not_allowed' "Refusing to download from $($uri.Scheme)://$($uri.Host)" }
+    $request = [Net.HttpWebRequest]::Create($uri)
+    $request.AllowAutoRedirect = $false
+    $request.UserAgent = "Ordinode-Agent/$AgentVersion"
+    $request.Timeout = 60000
+    $request.ReadWriteTimeout = 300000
+    $response = $null
+    try { $response = $request.GetResponse() }
+    catch {
+      # PowerShell wraps the WebException; an HTTP error status still has a response.
+      $ex = $_.Exception
+      while ($ex -and -not ($ex -is [Net.WebException])) { $ex = $ex.InnerException }
+      if ($ex -and $ex.Response) { $response = $ex.Response } else { Stop-Patch 'download_failed' $_.Exception.Message }
+    }
+    try {
+      $status = [int]$response.StatusCode
+      if ($status -in @(301, 302, 303, 307, 308)) {
+        $location = $response.Headers['Location']
+        if (-not $location) { Stop-Patch 'download_failed' "HTTP $status without a Location" }
+        $uri = New-Object Uri($uri, $location)
+        continue
+      }
+      if ($status -ne 200) { Stop-Patch 'download_failed' "HTTP $status from $($uri.Host)" }
+      if ($response.ContentLength -gt $max) { Stop-Patch 'too_large' "The download is $($response.ContentLength) bytes (limit $max)" }
+      $sha = [Security.Cryptography.SHA256]::Create()
+      $in = $response.GetResponseStream()
+      $out = New-Object IO.FileStream($Path, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
+      try {
+        $buffer = New-Object byte[] 1048576
+        $total = [long]0
+        $lastReport = Get-Date
+        while (($n = $in.Read($buffer, 0, $buffer.Length)) -gt 0) {
+          $total += $n
+          if ($total -gt $max) { Stop-Patch 'too_large' "The download is larger than $max bytes" }
+          $out.Write($buffer, 0, $n)
+          [void]$sha.TransformBlock($buffer, 0, $n, $null, 0)
+          if ($response.ContentLength -gt 0 -and ((Get-Date) - $lastReport).TotalSeconds -ge 15) {
+            $lastReport = Get-Date
+            Send-PatchProgress $Job 'downloading' ([int](80 * $total / $response.ContentLength)) $Certificate
+          }
+        }
+        [void]$sha.TransformFinalBlock($buffer, 0, 0)
+      } finally { $out.Dispose(); $in.Dispose() }
+      return ([BitConverter]::ToString($sha.Hash) -replace '-', '').ToLowerInvariant()
+    } finally { $response.Close() }
+  }
+  Stop-Patch 'download_failed' 'Too many redirects'
+}
+
+# Authenticode: Valid (trusted chain) and signed by one of the catalog's names.
+function Assert-PatchSignature($Job, [string]$Path) {
+  $sig = Get-AuthenticodeSignature -LiteralPath $Path
+  if ($sig.Status -ne 'Valid' -or -not $sig.SignerCertificate) { Stop-Patch 'signature_invalid' "Authenticode signature: $($sig.Status) $($sig.StatusMessage)" }
+  $name = $sig.SignerCertificate.GetNameInfo([Security.Cryptography.X509Certificates.X509NameType]::SimpleName, $false)
+  $ok = $false
+  foreach ($s in @($Job.signer_subjects)) { if ([string]$s -ieq $name) { $ok = $true } }
+  if (-not $ok) { Stop-Patch 'signer_mismatch' ("Signed by '{0}', expected {1}" -f $name, (@($Job.signer_subjects) -join ' / ')) }
+  return $name
+}
+
+function Send-PatchReport($Job, $Body, $Certificate) {
+  return Invoke-Ordinode 'Post' "/patch-jobs/$($Job.id)/report" $Body $Certificate
+}
+
+function Send-PatchProgress($Job, [string]$Phase, [int]$Progress, $Certificate) {
+  try { [void](Send-PatchReport $Job ([ordered]@{ status = 'running'; phase = $Phase; progress = $Progress }) $Certificate) }
+  catch {
+    if ((Get-StatusCode $_) -in @(404, 409)) { Stop-Patch 'canceled' 'The job was canceled or finished on the server' }
+    Write-AgentLog ("Patch {0}: progress report failed: {1}" -f $Job.id, $_.Exception.Message)
+  }
+}
+
+function Get-PatchRunning($Job) {
+  $names = @($Job.processes | Where-Object { $_ })
+  if ($names.Count -eq 0) { return @() }
+  return @(Get-Process -Name $names -ErrorAction SilentlyContinue)
+}
+
+# Asks the signed-in user (popup as the user, like console popups). The popup closes the app
+# politely (CloseMainWindow, in the user's session) when the user agrees or the time is up and
+# the job cannot wait. Returns 'install' or 'defer'.
+function Request-PatchConsent($Job) {
+  $canDefer = [bool]$Job.can_defer
+  $wait = 900
+  if (-not $canDefer) { $wait = 300 }
+  $later = 'Later'
+  if (-not $canDefer) { $later = 'In 5 minutes' }
+  $data = [ordered]@{
+    title = [string]$Job.prompt_title; body = [string]$Job.prompt_body; action = 'ok'; url = ''
+    button = 'Update now'; later = $later; app = 'Ordinode'; accent = ''; wait = $wait; position = 'center'
+    close_processes = @($Job.processes | Where-Object { $_ }); close_on_timeout = (-not $canDefer); close_on_later = (-not $canDefer)
+  }
+  if (-not (Test-Path -LiteralPath $PopupScript) -or -not (Test-UserSignedIn)) { return 'install' }
+  $name = $PatchPromptPrefix + [string]$Job.id
+  $b64 = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes(($data | ConvertTo-Json -Compress)))
+  $taskAction = New-ScheduledTaskAction -Execute "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -Argument "-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$PopupScript`" -Data $b64"
+  $users = New-ScheduledTaskPrincipal -GroupId 'S-1-5-32-545' -RunLevel Limited
+  $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Minutes 30) -MultipleInstances IgnoreNew
+  Register-ScheduledTask -TaskName $name -Action $taskAction -Principal $users -Settings $settings -Description 'Ordinode app update prompt' -Force | Out-Null
+  try {
+    Start-ScheduledTask -TaskName $name
+    $deadline = (Get-Date).AddSeconds($wait + 120)
+    $result = 12
+    do {
+      Start-Sleep -Seconds 5
+      $task = Get-ScheduledTask -TaskName $name -ErrorAction SilentlyContinue
+      $info = Get-ScheduledTaskInfo -TaskName $name -ErrorAction SilentlyContinue
+      if ($task -and $task.State -ne 'Running' -and $info -and $info.LastRunTime -and $info.LastRunTime.Year -ge 2000) { $result = [int]$info.LastTaskResult; break }
+    } while ((Get-Date) -lt $deadline)
+  } finally { Unregister-ScheduledTask -TaskName $name -Confirm:$false -ErrorAction SilentlyContinue }
+  Write-AgentLog ("Patch {0}: prompt answered {1}" -f $Job.id, $result)
+  if ($result -eq 10) { return 'install' }
+  if ($canDefer) { return 'defer' }
+  return 'install'
+}
+
+# Waits up to $Seconds for the app to exit; with -Force, ends what is left (only for jobs that
+# cannot wait: "Patch now" or past the deadline, after the user was told).
+function Wait-PatchAppsClosed($Job, [int]$Seconds, [switch]$Force) {
+  $until = (Get-Date).AddSeconds($Seconds)
+  while ((Get-Date) -lt $until) {
+    if (@(Get-PatchRunning $Job).Count -eq 0) { return $true }
+    Start-Sleep -Seconds 3
+  }
+  if (-not $Force) { return (@(Get-PatchRunning $Job).Count -eq 0) }
+  foreach ($p in @(Get-PatchRunning $Job)) { try { Stop-Process -Id $p.Id -Force -ErrorAction Stop } catch { } }
+  Start-Sleep -Seconds 2
+  return (@(Get-PatchRunning $Job).Count -eq 0)
+}
+
+# Runs the verified installer. Returns @{ code; reboot }.
+function Invoke-PatchInstaller($Job, [string]$Path, [string]$Folder) {
+  $ok = @(0) + @($Job.installer.success_codes | Where-Object { $null -ne $_ } | ForEach-Object { [long]$_ })
+  if ($Job.installer.type -eq 'msi') {
+    $log = Join-Path $Folder 'msi.log'
+    $arguments = @('/i', "`"$Path`"", '/qn', '/norestart', '/l*v', "`"$log`"") + @($Job.installer.msi_properties | Where-Object { $_ })
+    $exe = Join-Path $env:SystemRoot 'System32\msiexec.exe'
+    $ok += @(3010, 1641)
+  } else {
+    $arguments = @($Job.installer.args | Where-Object { $_ })
+    $exe = $Path
+  }
+  $process = Start-Process -FilePath $exe -ArgumentList $arguments -PassThru -WindowStyle Hidden
+  if (-not $process.WaitForExit($PatchInstallTimeoutMinutes * 60 * 1000)) {
+    try { $process.Kill() } catch { }
+    Stop-Patch 'installer_timeout' "The installer did not finish in $PatchInstallTimeoutMinutes minutes"
+  }
+  $code = [long]$process.ExitCode
+  if ($ok -notcontains $code) { Stop-Patch 'installer_failed' ("The installer exited with {0} (0x{1:X8})" -f $code, ([int64]$code -band 0xFFFFFFFF)) }
+  return @{ code = $code; reboot = ($code -eq 3010 -or $code -eq 1641) }
+}
+
+# Runs one job end to end. Returns $true when the app was updated.
+function Invoke-PatchJob($Job, $Certificate) {
+  $folder = $null
+  try {
+    Assert-PatchJob $Job
+    Send-PatchProgress $Job 'checking' 0 $Certificate
+    $arch = switch ($env:PROCESSOR_ARCHITECTURE) { 'AMD64' { 'x64' } 'ARM64' { 'arm64' } default { 'x86' } }
+    if (@($Job.arch).Count -gt 0 -and ($arch -notin @($Job.arch))) { Stop-Patch 'unsupported_architecture' "This PC is $arch; the installer is for $(@($Job.arch) -join ', ')" }
+    $copies = Get-PatchInstalled $Job
+    $machine = @($copies | Where-Object { $_.scope -eq 'machine' })
+    if ($machine.Count -eq 0) {
+      if (@($copies).Count -gt 0) { Stop-Patch 'per_user_install' 'Only a per-user copy is installed (in a user profile); it is not patched by the machine installer' }
+      Stop-Patch 'not_installed' 'The app is not installed on this PC'
+    }
+    $before = Get-PatchHighest $machine
+    if ((Compare-PatchVersion $before $Job.target_version) -ge 0) {
+      [void](Send-PatchReport $Job ([ordered]@{ status = 'succeeded'; installed_version = $before; message = 'already up to date' }) $Certificate)
+      return $false
+    }
+    $folder = New-PatchFolder ([string]$Job.id)
+    $file = Join-Path $folder ("installer." + $Job.installer.type)
+    Send-PatchProgress $Job 'downloading' 0 $Certificate
+    $hash = Get-PatchDownload $Job $file $Certificate
+    Send-PatchProgress $Job 'verifying' 85 $Certificate
+    if ($Job.sha256 -and $hash -ne [string]$Job.sha256) { Stop-Patch 'hash_mismatch' "SHA-256 $hash does not match the vendor's $($Job.sha256)" }
+    $signer = Assert-PatchSignature $Job $file
+    Write-AgentLog ("Patch {0}: {1} {2} downloaded, SHA-256 {3}, signed by {4}" -f $Job.id, $Job.name, $Job.target_version, $hash, $signer)
+
+    if ($Job.close -eq 'prompt' -and @(Get-PatchRunning $Job).Count -gt 0) {
+      Send-PatchProgress $Job 'waiting_for_user' 88 $Certificate
+      $answer = 'install'
+      if (Test-UserSignedIn) { $answer = Request-PatchConsent $Job }
+      if ($answer -eq 'defer') {
+        try {
+          [void](Send-PatchReport $Job ([ordered]@{ status = 'deferred' }) $Certificate)
+          Write-AgentLog ("Patch {0}: postponed by the user" -f $Job.id)
+          return $false
+        } catch {
+          if ((Get-StatusCode $_) -ne 409) { throw }
+          # No postponement left: install now.
+        }
+      }
+      Send-PatchProgress $Job 'closing_app' 90 $Certificate
+      $mustGo = -not [bool]$Job.can_defer
+      if (-not (Wait-PatchAppsClosed $Job 120 -Force:$mustGo)) {
+        if ([bool]$Job.can_defer) {
+          try { [void](Send-PatchReport $Job ([ordered]@{ status = 'deferred'; message = 'the app is still open' }) $Certificate); return $false }
+          catch { if ((Get-StatusCode $_) -ne 409) { throw } }
+          [void](Wait-PatchAppsClosed $Job 5 -Force)
+        } else {
+          Stop-Patch 'app_running' 'The app could not be closed'
+        }
+      }
+    }
+    Send-PatchProgress $Job 'installing' 92 $Certificate
+    $run = Invoke-PatchInstaller $Job $file $folder
+    Send-PatchProgress $Job 'checking' 98 $Certificate
+    $after = Get-PatchHighest @(Get-PatchInstalled $Job | Where-Object { $_.scope -eq 'machine' })
+    if (-not $after) { Stop-Patch 'version_check_failed' 'The app is no longer listed after the install' }
+    [void](Send-PatchReport $Job ([ordered]@{ status = 'succeeded'; installed_version = $after; reboot_required = [bool]$run.reboot; message = "exit code $($run.code)" }) $Certificate)
+    Write-AgentLog ("Patch {0}: {1} {2} -> {3} (exit {4})" -f $Job.id, $Job.name, $before, $after, $run.code)
+    return $true
+  } catch {
+    $code = Get-PatchErrorCode $_
+    $message = $_.Exception.Message
+    Write-AgentLog ("Patch {0}: {1}: {2}" -f $Job.id, $code, $message)
+    if ($code -ne 'canceled' -and [string]$Job.id -match $PatchIdPattern) {
+      try { [void](Send-PatchReport $Job ([ordered]@{ status = 'failed'; error_code = $code; message = $message }) $Certificate) }
+      catch { Write-AgentLog ("Patch {0}: reporting the failure failed: {1}" -f $Job.id, $_.Exception.Message) }
+    }
+    return $false
+  } finally {
+    if ($folder -and [IO.Directory]::Exists($folder) -and -not (Test-ReparsePoint $folder)) { Remove-Item -LiteralPath $folder -Recurse -Force -ErrorAction SilentlyContinue }
+  }
+}
+
+# Works through the agent's patch jobs (one at a time, at most $PatchMaxJobsPerRun per run). Returns
+# $true when an app was updated (the caller sends a fresh inventory).
+function Invoke-OrdinodePatches($Certificate) {
+  if ($script:Settings.patching_disabled) { return $false }
+  $changed = $false
+  $seen = @{}
+  for ($i = 0; $i -lt $PatchMaxJobsPerRun; $i++) {
+    $job = $null
+    try { $job = Invoke-Ordinode 'Get' '/patch-jobs/next' $null $Certificate }
+    catch {
+      $status = Get-StatusCode $_
+      if ($status -ne 501) { Write-AgentLog ("Patch jobs: {0}" -f $_.Exception.Message) }
+      break
+    }
+    if (-not $job -or -not $job.id) { break }
+    if ($seen.ContainsKey([string]$job.id)) { break }  # deferred or unchanged: try again next run
+    $seen[[string]$job.id] = $true
+    Write-AgentLog ("Patch {0}: {1} to {2} ({3})" -f $job.id, $job.name, $job.target_version, $job.mode)
+    if (Invoke-PatchJob $job $Certificate) { $changed = $true }
+  }
+  return $changed
+}
+
+# Popups mode helper: start the agent task when a patch job waits, so "Patch now" does not wait for
+# the hourly run.
+function Start-PatchRunIfWaiting($Certificate) {
+  if ($script:Settings.patching_disabled) { return }
+  try {
+    $job = Invoke-Ordinode 'Get' '/patch-jobs/next' $null $Certificate
+    if ($job -and $job.id) {
+      $task = Get-ScheduledTask -TaskName 'Ordinode Agent' -ErrorAction SilentlyContinue
+      if ($task -and $task.State -ne 'Running') { Start-ScheduledTask -TaskName 'Ordinode Agent'; Write-AgentLog "Patch job $($job.id) waiting: started the agent run" }
+    }
+  } catch { }
 }
 
 if ($NoRun) { return }

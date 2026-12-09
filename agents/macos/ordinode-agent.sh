@@ -15,12 +15,16 @@
 # Every 2 minutes it also checks for popups from the console (popup rules:
 # "please restart", "CrowdStrike is missing", announcements) and shows them
 # to the signed-in user, then reports which button they clicked.
-# It never installs, removes or changes settings. The only thing it does on
-# the user's behalf is what the user clicks in a popup: open a link, or a
-# normal restart (apps can still ask to save documents).
+# App patching (when the server has it on, MDM_APP_PATCHING): it updates an
+# app already in /Applications to the version an admin asked for, with the
+# vendor's installer, only from hosts built into this script and only after
+# checking the Developer ID Team ID and Gatekeeper ("app patching" below).
+# Apart from that it never installs, removes or changes settings; on the
+# user's behalf it only does what the user clicks in a popup: open a link,
+# or a normal restart (apps can still ask to save documents).
 #
 # Usage (as root):
-#   ordinode-agent.sh install --server https://ordinode.example [--token <token>] [--ca-sha256 <hex>] [--interval 3600] [--poll 120]
+#   ordinode-agent.sh install --server https://ordinode.example [--token <token>] [--ca-sha256 <hex>] [--interval 3600] [--poll 120] [--no-patching]
 #     (without --token or $ORDINODE_TOKEN it asks for the token, hidden;
 #     on a Mac already enrolled, installing again without a token upgrades
 #     the agent and keeps its identity)
@@ -41,7 +45,7 @@ umask 077
 LOCKED=0
 SCRIPT_PATH="${0:A}"   # $0 is the function name inside functions
 
-AGENT_VERSION="2.2.1"
+AGENT_VERSION="2.3.0"
 ROOT="${ORDINODE_ROOT:-}"                       # tests only: install under a prefix
 DIR="$ROOT/Library/Application Support/Ordinode"
 LOGDIR="$ROOT/Library/Logs/Ordinode"
@@ -583,7 +587,310 @@ popups() {
   done
 }
 
-# cmd_run [tick]: check in (always for run; when due for tick), then popups.
+# --- app patching ----------------------------------------------------------------
+# Ordinode patch jobs update one catalog app (Chrome, Firefox, Zoom...) that is
+# already in /Applications to the vendor's latest version. The server says
+# which app and version; this script decides how safely:
+#   - downloads only over HTTPS from PATCH_ALLOWED_HOSTS (built in here, so a
+#     server cannot point it anywhere else; every redirect is checked), at most
+#     max_bytes, into a root-only folder;
+#   - checks the SHA-256 when the vendor publishes one, and ALWAYS the
+#     signature: a pkg must be signed with a Developer ID Installer
+#     certificate of the catalog's Team ID (pkgutil --check-signature) and be
+#     accepted by Gatekeeper (spctl, notarized); an app (from a dmg or zip)
+#     must pass codesign --verify --deep --strict, carry the Team ID and
+#     bundle ID, and be accepted by Gatekeeper;
+#   - installs with installer -pkg ... -target / or by replacing the app
+#     bundle (the old one is kept until the new one is in place); nothing
+#     else runs: no scripts or commands from the server;
+#   - checks the installed version afterwards and reports it.
+# When the app is running and must close, the signed-in user is asked first
+# and the app is asked to quit the normal way (it can ask to save). Turn app
+# patching off on a Mac: install --no-patching (agent.conf patching=off).
+PATCH_ALLOWED_HOSTS=(
+  cdn.zoom.us dl.google.com download-installer.cdn.mozilla.net downloads.slack-edge.com
+  msedge.sf.dl.delivery.mp.microsoft.com vscode.download.prss.microsoft.com zoom.us
+)
+PATCHDIR="$DIR/patches"
+PATCH_MAX_JOBS=5
+PATCH_PROMPT_WAIT="${ORDINODE_PATCH_PROMPT_WAIT:-900}"
+PKGUTIL="${ORDINODE_PKGUTIL:-/usr/sbin/pkgutil}"
+SPCTL="${ORDINODE_SPCTL:-/usr/sbin/spctl}"
+CODESIGN="${ORDINODE_CODESIGN:-/usr/bin/codesign}"
+HDIUTIL="${ORDINODE_HDIUTIL:-/usr/bin/hdiutil}"
+INSTALLER="${ORDINODE_INSTALLER:-/usr/sbin/installer}"
+# Prints the job's fields separated by \x1f (see patch_job for the order).
+PATCH_JOB_JS='function run(a){var s=$.NSString.stringWithContentsOfFileEncodingError(a[0],4,null).js;var j=JSON.parse(s);var i=j.installer||{};return [j.id,j.name,j.mode,j.target_version,j.download_url,j.sha256||"",j.max_bytes||0,i.type,j.team_id||"",j.bundle_id||"",j.app_path||"",j.close||"never",j.can_defer?"1":"0",j.prompt_title||"",j.prompt_body||"",(j.processes||[]).join(",")].map(function(x){return String(x).replace(/[\x00-\x1f]/g," ")}).join("\x1f")}'
+
+# ver_cmp a b: prints -1, 0 or 1 (numeric parts: 131.0.6778.140 > 131.0.6778.85).
+ver_cmp() {
+  local -a x y
+  x=(${(s: :)${1//[^0-9]/ }}) y=(${(s: :)${2//[^0-9]/ }})
+  local i n=$(( ${#x} > ${#y} ? ${#x} : ${#y} )) p q
+  for (( i = 1; i <= n; i++ )); do
+    p=$(( 10#${x[i]:-0} )) q=$(( 10#${y[i]:-0} ))
+    (( p < q )) && { print -- -1; return; }
+    (( p > q )) && { print -- 1; return; }
+  done
+  print -- 0
+}
+
+# patch_host_ok <url>: https, default port, no user info, host in the list.
+patch_host_ok() {
+  local u="$1" rest host
+  [[ "$u" == https://* ]] || return 1
+  rest="${u#https://}"
+  host="${rest%%[/?#]*}"
+  [[ "$host" == *[@:]* || -z "$host" ]] && return 1
+  host="${(L)host}"
+  (( ${PATCH_ALLOWED_HOSTS[(Ie)$host]} ))
+}
+
+# patch_report <id> <status> [key value]...: values are JSON strings except
+# progress / reboot_required. Prints the HTTP status.
+patch_report() {
+  local id="$1" st="$2" body tmp code; shift 2
+  body="{\"status\":$(jstr "$st")"
+  while (( $# >= 2 )); do
+    case "$1" in
+      progress) body+=",\"progress\":$(( ${2:-0} + 0 ))" ;;
+      reboot_required) body+=",\"reboot_required\":${2:-false}" ;;
+      *) body+=",\"$1\":$(jstr "$2")" ;;
+    esac
+    shift 2
+  done
+  body+="}"
+  tmp="$(mktemp -d "$DIR/.report.XXXXXX")"
+  print -rn -- "$body" > "$tmp/b.json"
+  code="$(api POST "/patch-jobs/$id/report" "$tmp/b.json" "$tmp/o.json" mtls)"
+  rm -rf "$tmp"
+  print -rn -- "$code"
+}
+
+# patch_progress <id> <phase> <percent>: returns 1 when the server canceled the job.
+patch_progress() {
+  local code; code="$(patch_report "$1" running phase "$2" progress "$3")"
+  [[ "$code" == 404 || "$code" == 409 ]] && { PATCH_ERR=canceled; PATCH_MSG="the job was canceled on the server"; return 1; }
+  return 0
+}
+
+patch_running() { # patch_running <comma-separated process names>
+  local p
+  for p in ${(s:,:)1}; do pgrep -x -- "$p" >/dev/null 2>&1 && return 0; done
+  return 1
+}
+
+# patch_download <url> <max bytes> <file>: manual redirects, each hop checked.
+patch_download() {
+  local u="$1" max="$2" out="$3" hop res code next
+  local -a opts=(-sS --proto '=https' --tlsv1.2 --connect-timeout 20 --max-time 3600 --max-filesize "$max"
+                 -A "Ordinode-Agent/$AGENT_VERSION" -w '%{http_code} %{redirect_url}')
+  for (( hop = 0; hop <= 5; hop++ )); do
+    patch_host_ok "$u" || { PATCH_ERR=host_not_allowed; PATCH_MSG="refusing to download from ${u%%\?*}"; return 1; }
+    rm -f "$out"
+    res="$(curl "${opts[@]}" -o "$out" -- "$u" 2>>"$LOG")" || { PATCH_ERR=download_failed; PATCH_MSG="curl failed (${res:-no answer})"; return 1; }
+    code="${res%% *}" next="${res#* }"
+    case "$code" in
+      301|302|303|307|308) [[ -n "$next" ]] || { PATCH_ERR=download_failed; PATCH_MSG="HTTP $code without a location"; return 1; }; u="$next" ;;
+      200)
+        local size; size="$(stat -f %z "$out" 2>/dev/null || stat -c %s "$out")"
+        (( size > 0 && size <= max )) || { PATCH_ERR=too_large; PATCH_MSG="download is $size bytes (limit $max)"; return 1; }
+        return 0 ;;
+      *) PATCH_ERR=download_failed; PATCH_MSG="HTTP $code from ${${u#https://}%%/*}"; return 1 ;;
+    esac
+  done
+  PATCH_ERR=download_failed; PATCH_MSG="too many redirects"; return 1
+}
+
+# patch_verify_pkg <pkg> <team id>
+patch_verify_pkg() {
+  local out team
+  out="$("$PKGUTIL" --check-signature "$1" 2>&1)" || { PATCH_ERR=signature_invalid; PATCH_MSG="pkgutil: package is not signed or the signature is invalid"; return 1; }
+  print -r -- "$out" | grep -q "Status: signed by a developer certificate issued by Apple for distribution" ||
+    { PATCH_ERR=signature_invalid; PATCH_MSG="pkgutil: not signed with a Developer ID certificate"; return 1; }
+  team="$(print -r -- "$out" | sed -n 's/^ *1\. Developer ID Installer: .*(\([A-Z0-9]\{10\}\))$/\1/p' | head -n 1)"
+  [[ "$team" == "$2" ]] || { PATCH_ERR=signer_mismatch; PATCH_MSG="signed by Team ID '${team:-none}', expected $2"; return 1; }
+  "$SPCTL" --assess --type install -vv "$1" >>"$LOG" 2>&1 || { PATCH_ERR=signature_invalid; PATCH_MSG="Gatekeeper rejected the package (not notarized?)"; return 1; }
+  return 0
+}
+
+# patch_verify_app <app bundle> <team id> <bundle id>
+patch_verify_app() {
+  local team bid
+  "$CODESIGN" --verify --deep --strict "$1" >>"$LOG" 2>&1 || { PATCH_ERR=signature_invalid; PATCH_MSG="codesign: the app's signature is invalid"; return 1; }
+  team="$("$CODESIGN" -dv --verbose=2 "$1" 2>&1 | sed -n 's/^TeamIdentifier=//p' | head -n 1)"
+  [[ "$team" == "$2" ]] || { PATCH_ERR=signer_mismatch; PATCH_MSG="signed by Team ID '${team:-none}', expected $2"; return 1; }
+  bid="$(plist_value "$1/Contents/Info.plist" CFBundleIdentifier)"
+  [[ "$bid" == "$3" ]] || { PATCH_ERR=bad_package; PATCH_MSG="the download holds $bid, not $3"; return 1; }
+  "$SPCTL" --assess --type execute -vv "$1" >>"$LOG" 2>&1 || { PATCH_ERR=signature_invalid; PATCH_MSG="Gatekeeper rejected the app"; return 1; }
+  return 0
+}
+
+# patch_consent <title> <body> <can defer 1|0>: asks the signed-in user;
+# prints install or defer.
+patch_consent() {
+  local rc later="Later" wait="$PATCH_PROMPT_WAIT"
+  [[ "$3" == 1 ]] || { later="In 5 minutes"; wait=300; }
+  [[ -n "$(console_user)" ]] || { print install; return; }
+  as_user "$OSASCRIPT" -l JavaScript -e "$POPUP_SHOW_JS" "$1" "$2" "Update now" "$later" "$wait" "" >/dev/null 2>>"$LOG"
+  rc=$?
+  log "patch prompt answered $rc"
+  if (( rc == POPUP_EXIT_PRIMARY )); then print install; return; fi
+  if [[ "$3" == 1 ]]; then print defer; return; fi
+  (( rc == POPUP_EXIT_LATER )) && sleep 300   # "In 5 minutes"
+  print install
+}
+
+# patch_close <bundle id> <processes> <force 1|0>: asks the app to quit (it
+# may ask to save), waits up to 2 minutes; force ends what is left.
+patch_close() {
+  local i
+  as_user "$OSASCRIPT" -e "tell application id \"$1\" to quit" >>"$LOG" 2>&1
+  for (( i = 0; i < 40; i++ )); do patch_running "$2" || return 0; sleep 3; done
+  [[ "$3" == 1 ]] || return 1
+  local p; for p in ${(s:,:)2}; do pkill -x -- "$p" 2>/dev/null; done
+  sleep 3
+  ! patch_running "$2"
+}
+
+# patch_job <fields...> (PATCH_JOB_JS order). Returns 0 when the app changed.
+patch_job() {
+  local id="$1" name="$2" mode="$3" target="$4" url="$5" sha="$6" max="$7" itype="$8" team="$9"
+  local bid="${10}" app="${11}" close="${12}" defer="${13}" ptitle="${14}" pbody="${15}" procs="${16}"
+  local work before after src code mnt="" stage
+  PATCH_ERR="" PATCH_MSG=""
+  _fail() { PATCH_ERR="${PATCH_ERR:-$1}"; PATCH_MSG="${PATCH_MSG:-$2}"; return 1; }
+  {
+    [[ "$id" =~ '^[A-Za-z0-9_-]{1,100}$' ]] || { log "patch: bad job id"; return 1; }
+    [[ "$target" =~ '^[0-9][0-9A-Za-z.+_-]{0,63}$' ]] || { _fail bad_job "target version"; return 1; }
+    [[ "$itype" == (pkg|dmg|zip) ]] || { _fail bad_job "installer type $itype"; return 1; }
+    [[ "$team" =~ '^[A-Z0-9]{10}$' ]] || { _fail bad_job "team id"; return 1; }
+    [[ "$bid" =~ '^[A-Za-z0-9][A-Za-z0-9.-]{1,155}$' ]] || { _fail bad_job "bundle id"; return 1; }
+    [[ "$app" =~ '^/Applications/[A-Za-z0-9][A-Za-z0-9 ._+-]{0,80}\.app$' && "$app" != *..* ]] || { _fail bad_job "app path"; return 1; }
+    [[ -z "$sha" || "$sha" =~ '^[0-9a-f]{64}$' ]] || { _fail bad_job "sha256"; return 1; }
+    [[ "$max" =~ '^[0-9]{1,10}$' ]] && (( max > 0 && max <= 4294967296 )) || { _fail bad_job "max_bytes"; return 1; }
+    [[ -z "$procs" || "$procs" =~ '^[A-Za-z0-9][A-Za-z0-9 ._+,-]{0,300}$' ]] || { _fail bad_job "processes"; return 1; }
+    patch_host_ok "$url" || { _fail bad_job "download host"; return 1; }
+    patch_progress "$id" checking 0 || return 1
+    [[ -d "$ROOT$app" ]] || { _fail not_installed "$app is not installed"; return 1; }
+    [[ "$(plist_value "$ROOT$app/Contents/Info.plist" CFBundleIdentifier)" == "$bid" ]] || { _fail not_installed "$app is not $bid"; return 1; }
+    before="$(plist_value "$ROOT$app/Contents/Info.plist" CFBundleShortVersionString)"
+    if [[ -n "$before" && "$(ver_cmp "$before" "$target")" -ge 0 ]]; then
+      patch_report "$id" succeeded installed_version "$before" message "already up to date" >/dev/null
+      return 2
+    fi
+    rm -rf "$PATCHDIR"; mkdir -p "$PATCHDIR" && chmod 700 "$PATCHDIR"
+    work="$PATCHDIR/$id"; mkdir -m 700 "$work" || { _fail agent_error "cannot create the work folder"; return 1; }
+    patch_progress "$id" downloading 5 || return 1
+    patch_download "$url" "$max" "$work/download.$itype" || return 1
+    patch_progress "$id" verifying 80 || return 1
+    if [[ -n "$sha" && "$(sha256_of "$work/download.$itype")" != "$sha" ]]; then _fail hash_mismatch "SHA-256 does not match the vendor's"; return 1; fi
+    src=""
+    case "$itype" in
+      pkg) src="$work/download.pkg"; patch_verify_pkg "$src" "$team" || return 1 ;;
+      dmg)
+        mnt="$work/mnt"; mkdir -m 700 "$mnt"
+        "$HDIUTIL" attach -nobrowse -readonly -noautoopen -mountpoint "$mnt" "$work/download.dmg" >>"$LOG" 2>&1 || { _fail bad_package "hdiutil could not open the disk image"; return 1; }
+        local -a found; found=("$mnt"/*.app(N/) "$mnt"/*.pkg(N))
+        (( ${#found} == 1 )) || { _fail bad_package "the disk image holds ${#found} apps/packages, expected one"; return 1; }
+        if [[ "${found[1]}" == *.pkg ]]; then
+          src="$work/inner.pkg"; cp "${found[1]}" "$src"; itype=pkg
+          patch_verify_pkg "$src" "$team" || return 1
+        else
+          stage="$work/stage/${app:t}"; mkdir -m 700 "$work/stage"
+          ditto "${found[1]}" "$stage" || { _fail bad_package "could not copy the app"; return 1; }
+          patch_verify_app "$stage" "$team" "$bid" || return 1
+          src="$stage"
+        fi ;;
+      zip)
+        mkdir -m 700 "$work/unzip"
+        ditto -x -k "$work/download.zip" "$work/unzip" >>"$LOG" 2>&1 || { _fail bad_package "could not unzip"; return 1; }
+        local -a apps; apps=("$work/unzip"/*.app(N/))
+        (( ${#apps} == 1 )) || { _fail bad_package "the zip holds ${#apps} apps, expected one"; return 1; }
+        patch_verify_app "${apps[1]}" "$team" "$bid" || return 1
+        src="${apps[1]}" ;;
+    esac
+    log "patch $id: $name $target downloaded and verified (Team ID $team)"
+    if [[ "$close" == prompt ]] && patch_running "$procs"; then
+      patch_progress "$id" waiting_for_user 85 || return 1
+      if [[ "$(patch_consent "$ptitle" "$pbody" "$defer")" == defer ]]; then
+        code="$(patch_report "$id" deferred)"
+        if [[ "$code" == 200 ]]; then log "patch $id: postponed by the user"; return 2; fi
+        defer=0   # no postponement left: install now
+      fi
+      patch_progress "$id" closing_app 88 || return 1
+      if ! patch_close "$bid" "$procs" "$([[ "$defer" == 1 ]] && print 0 || print 1)"; then
+        if [[ "$defer" == 1 && "$(patch_report "$id" deferred message "the app is still open")" == 200 ]]; then return 2; fi
+        patch_close "$bid" "$procs" 1 || { _fail app_running "the app could not be closed"; return 1; }
+      fi
+    fi
+    patch_progress "$id" installing 90 || return 1
+    if [[ "$itype" == pkg ]]; then
+      "$INSTALLER" -pkg "$src" -target / >>"$LOG" 2>&1 || { _fail installer_failed "installer -pkg failed (see the agent log)"; return 1; }
+    else
+      # Replace the bundle; keep the old one until the new one is in place.
+      # The new bundle gets the old one's owner (so the app's own updater
+      # keeps working as before) and no group / other write access.
+      local owner; owner="$(stat -f %Su:%Sg "$ROOT$app" 2>/dev/null || stat -c %U:%G "$ROOT$app")"
+      mv "$ROOT$app" "$work/old.app" || { _fail installer_failed "could not move the old app aside"; return 1; }
+      if ! ditto "$src" "$ROOT$app"; then
+        rm -rf "$ROOT$app"; mv "$work/old.app" "$ROOT$app"
+        _fail installer_failed "could not copy the new app (the old one was put back)"; return 1
+      fi
+      [[ -n "$owner" ]] && chown -R "$owner" "$ROOT$app" 2>/dev/null; chmod -R go-w "$ROOT$app" 2>/dev/null
+    fi
+    patch_progress "$id" checking 98 || return 1
+    after="$(plist_value "$ROOT$app/Contents/Info.plist" CFBundleShortVersionString)"
+    [[ -n "$after" ]] || { _fail version_check_failed "no version after the install"; return 1; }
+    patch_report "$id" succeeded installed_version "$after" message "updated from $before" >/dev/null
+    log "patch $id: $name $before -> $after"
+    return 0
+  } always {
+    [[ -n "$mnt" && -d "$mnt" ]] && "$HDIUTIL" detach "$mnt" -force >/dev/null 2>&1
+    [[ -n "$work" ]] && rm -rf "$work"
+  }
+}
+
+# patches: works through this Mac's patch jobs (one at a time). Sends a fresh
+# inventory when an app changed.
+patches() {
+  [[ -f "$DIR/agent.p12" ]] || return 0
+  [[ "$(conf_get patching)" == off || -n "${NO_PATCHES:-}" ]] && return 0
+  if ! mkdir "$DIR/.patchlock" 2>/dev/null; then
+    if [[ -n "$(find "$DIR/.patchlock" -maxdepth 0 -mmin +180 2>/dev/null)" ]]; then rm -rf "$DIR/.patchlock"; mkdir "$DIR/.patchlock" || return 0
+    else return 0; fi
+  fi
+  local i tmp code out rc changed=0 last=""
+  local -a fields
+  for (( i = 0; i < PATCH_MAX_JOBS; i++ )); do
+    tmp="$(mktemp -d "$DIR/.patch.XXXXXX")"
+    code="$(api GET /patch-jobs/next - "$tmp/j.json" mtls)"
+    if [[ "$code" != 200 ]]; then
+      [[ "$code" == 204 || "$code" == 501 ]] || log "patch jobs: HTTP $code"
+      rm -rf "$tmp"; break
+    fi
+    out="$("$OSASCRIPT" -l JavaScript -e "$PATCH_JOB_JS" "$tmp/j.json" 2>>"$LOG")"
+    rm -rf "$tmp"
+    fields=("${(@ps:\x1f:)out}")
+    (( ${#fields} == 16 )) || { log "patch jobs: could not read the job"; break; }
+    [[ "${fields[1]}" == "$last" ]] && break   # postponed or unchanged: next run
+    last="${fields[1]}"
+    log "patch ${fields[1]}: ${fields[2]} to ${fields[4]} (${fields[3]})"
+    patch_job "${fields[@]}"
+    rc=$?
+    if (( rc == 0 )); then changed=1
+    elif (( rc == 1 )); then
+      log "patch ${fields[1]}: ${PATCH_ERR:-agent_error}: $PATCH_MSG"
+      [[ "$PATCH_ERR" == canceled || -z "$PATCH_ERR" ]] || patch_report "${fields[1]}" failed error_code "$PATCH_ERR" message "$PATCH_MSG" >/dev/null
+    fi
+  done
+  rm -rf "$DIR/.patchlock"
+  (( changed )) && { state_set checkin_at 0; log "app updated: inventory at the next check-in"; }
+  return 0
+}
+
+# cmd_run [tick]: check in (always for run; when due for tick), then popups,
+# then app patch jobs.
 cmd_run() {
   local mode="${1:-run}"
   [[ $EUID -eq 0 || -n "$ROOT" ]] || die "run as root"
@@ -605,13 +912,14 @@ cmd_run() {
   rm -rf "$DIR/.lock"
   LOCKED=0
   popups
+  patches
   return $rc
 }
 
 # --- install / uninstall ---------------------------------------------------------
 
 cmd_install() {
-  local server="" token="" ca_sha="" interval=3600 poll=120 enrolled=""
+  local server="" token="" ca_sha="" interval=3600 poll=120 enrolled="" patching=on
   while (( $# )); do
     case "$1" in
       --server) server="${2%/}"; shift 2 ;;
@@ -619,6 +927,7 @@ cmd_install() {
       --ca-sha256) ca_sha="${(L)2}"; shift 2 ;;
       --interval) interval="$2"; shift 2 ;;
       --poll) poll="$2"; shift 2 ;;
+      --no-patching) patching=off; shift ;;
       *) die "unknown option $1" ;;
     esac
   done
@@ -665,6 +974,7 @@ cmd_install() {
   print -r -- "server=$server" > "$DIR/agent.conf"
   print -r -- "interval=$interval" >> "$DIR/agent.conf"
   print -r -- "poll=$poll" >> "$DIR/agent.conf"
+  print -r -- "patching=$patching" >> "$DIR/agent.conf"
   chmod 600 "$DIR/agent.conf"
   if [[ -n "$token" ]]; then
     # A new token enrolls again (the server replaces this Mac's previous agent).
@@ -694,8 +1004,9 @@ cmd_install() {
 EOF
   chmod 644 "$PLIST"
   log "installed agent $AGENT_VERSION for $server (reports every $interval s, popups every $poll s)"
-  # First check-in now (prints the result), then let launchd take over.
-  cmd_run || true
+  # First check-in now (prints the result), then let launchd take over
+  # (patch jobs wait for the first tick, so the install returns quickly).
+  NO_PATCHES=1 cmd_run || true
   if [[ -z "$ROOT" ]]; then
     launchctl bootout system "$PLIST" >/dev/null 2>&1 || true
     launchctl bootstrap system "$PLIST" || die "launchctl could not load $PLIST"
@@ -730,6 +1041,9 @@ cmd_status() {
 # documented before. Jamf calls only install (or upgrade); the token is
 # passed on, never logged, and ignored when the Mac is already enrolled
 # with the same server (see cmd_install).
+# Tests source the script for its functions only (agents/macos/test-patch.sh).
+[[ -n "${ORDINODE_LIB_ONLY:-}" ]] && return 0
+
 JAMF_MODE=""
 if [[ "${1:-}" == /* ]] && (( $# >= 3 )); then
   JAMF_MODE=1
@@ -751,5 +1065,5 @@ case "${1:-}" in
   tick) cmd_run tick ;;
   status) cmd_status ;;
   uninstall) cmd_uninstall ;;
-  *) print -r -- "usage: ordinode-agent.sh install --server URL (or \$ORDINODE_SERVER) [--token TOKEN] [--ca-sha256 HEX] [--interval SECONDS] [--poll SECONDS] | run | tick | status | uninstall"; exit 2 ;;
+  *) print -r -- "usage: ordinode-agent.sh install --server URL (or \$ORDINODE_SERVER) [--token TOKEN] [--ca-sha256 HEX] [--interval SECONDS] [--poll SECONDS] [--no-patching] | run | tick | status | uninstall"; exit 2 ;;
 esac

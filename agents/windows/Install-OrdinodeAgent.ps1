@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-  Installs the Ordinode Windows agent (read-only inventory) on this computer.
+  Installs the Ordinode Windows agent (inventory, popups and catalog app updates) on this computer.
 
 .EXAMPLE
   # From an elevated PowerShell, in the folder that contains OrdinodeAgent.ps1:
@@ -21,7 +21,11 @@
     The agent's client certificate lives in Cert:\LocalMachine\My.
   - -ServerCACertificate pins Ordinode's CA for the server's TLS certificate. The pin is set only here;
     the agent never changes it. Reinstalling without -ServerCACertificate removes the pin.
-  - Registers the "Ordinode Agent" scheduled task: runs as SYSTEM at startup and every IntervalMinutes.
+  - Registers the "Ordinode Agent" scheduled task: runs as SYSTEM at startup and every IntervalMinutes
+    (up to 2 hours per run: app updates download and install inside the run).
+  - App updates: when the server has app patching on (MDM_APP_PATCHING), the agent installs the
+    catalog app updates an admin asks for (signed vendor installers only, see OrdinodeAgent.ps1).
+    -DisablePatching turns that off on this PC.
   - Registers "Ordinode Agent Popups" (SYSTEM, every 2 minutes): shows popups from the console to
     the signed-in user through Show-OrdinodePopup.ps1 and reports which button they clicked.
   - Runs the agent once so the device shows up in Ordinode right away.
@@ -37,7 +41,9 @@ param(
   # chains to this CA, has the serverAuth EKU and matches the ServerUrl host. Get the file from the
   # server administrator over a trusted channel, never from the server's own TLS connection.
   [string]$ServerCACertificate,
-  [switch]$AllowHttp
+  [switch]$AllowHttp,
+  # Never install app updates (patch jobs) on this PC, even when the server asks.
+  [switch]$DisablePatching
 )
 
 $ErrorActionPreference = 'Stop'
@@ -139,7 +145,7 @@ if ($ServerCACertificate) {
 } elseif (Test-Path -LiteralPath $CaPath) {
   Remove-Item -LiteralPath $CaPath -Force
 }
-Save-AgentSettings ([pscustomobject]@{ server_url = $ServerUrl; agent_id = $null; device_id = $null; cert_thumbprint = $oldThumbprint; unauthorized_at = $null; interval_minutes = $IntervalMinutes; installed_at = (Get-Date).ToUniversalTime().ToString('o'); force_enroll = $true; pin_server_ca = $pin; allow_http = [bool]$AllowHttp })
+Save-AgentSettings ([pscustomobject]@{ server_url = $ServerUrl; agent_id = $null; device_id = $null; cert_thumbprint = $oldThumbprint; unauthorized_at = $null; interval_minutes = $IntervalMinutes; installed_at = (Get-Date).ToUniversalTime().ToString('o'); force_enroll = $true; pin_server_ca = $pin; allow_http = [bool]$AllowHttp; patching_disabled = [bool]$DisablePatching })
 Save-AgentSecrets ([pscustomobject]@{ enrollment_token = $EnrollmentToken })
 
 $taskName = 'Ordinode Agent'
@@ -148,8 +154,8 @@ $atStartup = New-ScheduledTaskTrigger -AtStartup
 $atStartup.Delay = 'PT5M'
 $repeat = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(2) -RepetitionInterval (New-TimeSpan -Minutes $IntervalMinutes)
 $runAs = New-ScheduledTaskPrincipal -UserId 'S-1-5-18' -LogonType ServiceAccount -RunLevel Highest
-$settings = New-ScheduledTaskSettingsSet -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Minutes 30) -MultipleInstances IgnoreNew
-Register-ScheduledTask -TaskName $taskName -Action $action -Trigger @($atStartup, $repeat) -Principal $runAs -Settings $settings -Description 'Ordinode Agent (read-only inventory)' -Force | Out-Null
+$settings = New-ScheduledTaskSettingsSet -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Hours 2) -MultipleInstances IgnoreNew
+Register-ScheduledTask -TaskName $taskName -Action $action -Trigger @($atStartup, $repeat) -Principal $runAs -Settings $settings -Description 'Ordinode Agent (inventory and app updates)' -Force | Out-Null
 
 # Popups from the console: checked every 2 minutes, shown to the signed-in user.
 $popupAction = New-ScheduledTaskAction -Execute "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -Argument "-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$agentPath`" -Popups"
