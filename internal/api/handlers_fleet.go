@@ -42,6 +42,7 @@ func (a *API) fleetRoutes() {
 
 	// Compliance (macOS Security Compliance Project baselines)
 	a.registerPopupRoutes()
+	a.registerAppPatchRoutes() // handlers_apppatch.go
 	a.handle(p+"compliance/baselines", route{get: a.complianceBaselines})
 	a.handle(p+"compliance/report", route{get: a.complianceReport})
 	a.handle(p+"compliance/profiles.zip", route{get: a.complianceProfiles})

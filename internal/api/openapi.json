@@ -7510,6 +7510,308 @@
           }
         }
       }
+    },
+    "/patching/apps": {
+      "get": {
+        "operationId": "listPatchApps",
+        "summary": "List the app patching catalog",
+        "tags": [
+          "App patching"
+        ],
+        "description": "Catalog apps the Ordinode Agent can patch. latest=1 also runs vendor version discovery (cached for an hour).",
+        "parameters": [
+          {
+            "name": "latest",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "List the app patching catalog",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          }
+        }
+      }
+    },
+    "/patching/jobs": {
+      "get": {
+        "operationId": "listPatchJobs",
+        "summary": "List patch jobs",
+        "tags": [
+          "App patching"
+        ],
+        "description": "Newest first. app_id is a catalog entry ID (google-chrome-win) or an app family (google-chrome). status: open, or a comma-separated list of queued, running, deferred, submitted, succeeded, failed, canceled, expired.",
+        "parameters": [
+          {
+            "name": "app_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "device_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "status",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "List patch jobs",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          }
+        }
+      },
+      "post": {
+        "operationId": "createPatchJobs",
+        "summary": "Patch now / bulk patch",
+        "tags": [
+          "App patching"
+        ],
+        "description": "Creates one job per device that has the app below the vendor's latest version (admins). Body: {app_id, device_ids: [FleetDevice or Device IDs] | \"all_vulnerable\", mode: now|policy, via: agent (default) | jamf | intune, confirm?}. Only devices whose Ordinode Agent is confirmed (not a serial claim), active and linked get agent jobs; the others are listed in skipped with a reason.",
+        "parameters": [],
+        "responses": {
+          "201": {
+            "description": "Patch now / bulk patch",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/patching/jobs/preview": {
+      "post": {
+        "operationId": "previewPatchJobs",
+        "summary": "Preview patch jobs",
+        "tags": [
+          "App patching"
+        ],
+        "description": "Same body as POST /patching/jobs; creates nothing and returns would_create and skipped (admins).",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "Preview patch jobs",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/patching/jobs/{id}": {
+      "get": {
+        "operationId": "getPatchJob",
+        "summary": "Get a patch job",
+        "tags": [
+          "App patching"
+        ],
+        "description": "",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Get a patch job",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          }
+        }
+      }
+    },
+    "/patching/jobs/{id}/cancel": {
+      "post": {
+        "operationId": "cancelPatchJob",
+        "summary": "Cancel a patch job",
+        "tags": [
+          "App patching"
+        ],
+        "description": "An install already running on the computer finishes; its report is then refused (admins).",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Cancel a patch job",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          }
+        }
+      }
+    },
+    "/patching/settings": {
+      "get": {
+        "operationId": "getPatchSettings",
+        "summary": "Get app patching settings",
+        "tags": [
+          "App patching"
+        ],
+        "description": "Deferral defaults and the per-connector consent to deploy through Jamf / Intune (admins).",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "Get app patching settings",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          }
+        }
+      },
+      "put": {
+        "operationId": "savePatchSettings",
+        "summary": "Save app patching settings",
+        "tags": [
+          "App patching"
+        ],
+        "description": "allow_jamf_deploy and allow_intune_deploy default to false; changing them is audited. They only take effect when the server flag (MDM_JAMF_DEPLOY / MDM_INTUNE_WRITE) is on too (admins).",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "Save app patching settings",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {

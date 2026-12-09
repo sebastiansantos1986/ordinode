@@ -132,12 +132,13 @@ func New(cfg Config) (*Service, error) {
 
 func (s *Service) now() time.Time { return s.cfg.Clock.Now().UTC() }
 
+// invalidf / conflictf: the message reaches the admin (or the agent) as is.
 func invalidf(format string, args ...any) error {
-	return fmt.Errorf("apppatch: "+format+": %w", append(args, core.ErrInvalid)...)
+	return fmt.Errorf(format+": %w", append(args, core.ErrInvalid)...)
 }
 
 func conflictf(format string, args ...any) error {
-	return fmt.Errorf("apppatch: "+format+": %w", append(args, core.ErrConflict)...)
+	return fmt.Errorf(format+": %w", append(args, core.ErrConflict)...)
 }
 
 func (s *Service) audit(ctx context.Context, action, typ, id string, details map[string]string) {
@@ -365,7 +366,7 @@ func (s *Service) toolReady(set *core.PatchSettings, via string, e *appcatalog.E
 	switch via {
 	case core.PatchViaJamf:
 		if s.cfg.Jamf == nil {
-			return fmt.Errorf("apppatch: deploying through Jamf is not available on this server (MDM_JAMF_DEPLOY is off or Jamf is not configured): %w", core.ErrNotImplemented)
+			return fmt.Errorf("deploying through Jamf is not available on this server (MDM_JAMF_DEPLOY is off or Jamf is not configured): %w", core.ErrNotImplemented)
 		}
 		if !set.AllowJamfDeploy {
 			return conflictf(`deploying through Jamf is turned off: an admin must turn on "Allow Ordinode to deploy through Jamf" in Settings › App patching`)
@@ -377,7 +378,7 @@ func (s *Service) toolReady(set *core.PatchSettings, via string, e *appcatalog.E
 		}
 	case core.PatchViaIntune:
 		if s.cfg.Intune == nil {
-			return fmt.Errorf("apppatch: deploying through Intune is not available on this server (MDM_INTUNE_WRITE is off or Intune is not configured): %w", core.ErrNotImplemented)
+			return fmt.Errorf("deploying through Intune is not available on this server (MDM_INTUNE_WRITE is off or Intune is not configured): %w", core.ErrNotImplemented)
 		}
 		if !set.AllowIntuneDeploy {
 			return conflictf(`deploying through Intune is turned off: an admin must turn on "Allow Ordinode to deploy through Intune" in Settings › App patching`)
@@ -397,7 +398,7 @@ func (s *Service) plan(ctx context.Context, req core.CreatePatchJobsRequest) (*p
 	}
 	cat := s.cfg.Catalog
 	if !cat.Known(req.AppID) {
-		return nil, nil, fmt.Errorf("apppatch: %q is not in the app catalog: %w", req.AppID, core.ErrNotFound)
+		return nil, nil, fmt.Errorf("%q is not in the app catalog: %w", req.AppID, core.ErrNotFound)
 	}
 	set, err := s.settings(ctx)
 	if err != nil {

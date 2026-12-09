@@ -112,6 +112,18 @@ var FleetRoutes = []FleetRoute{
 	{"GET", "update-plans/{id}/windows-package", "Patching", "(admin)", "WindowsPackage (suggested winget ID)", true},
 	{"GET", "update-plans/deploy/entra-groups", "Patching", "?q= (admin)", "{items: DirectoryGroup[]}", true},
 
+	// Third-party app patching through the Ordinode Agent (internal/apppatch,
+	// docs/plans/app-patching.md). Creating / cancelling jobs and the settings
+	// are admin-only (API tokens included: bootstrap token or admin user).
+	{"GET", "patching/apps", "AppPatch", "?latest=1", `{"items":[PatchCatalogApp]}` + " (catalog; latest_version when latest=1)", false},
+	{"GET", "patching/jobs", "AppPatch", "?app_id=&device_id=&status=open|queued,...&limit=&offset=", `{"items":[PatchJob]}` + " (app_id: entry ID or app family)", false},
+	{"POST", "patching/jobs", "AppPatch", `CreatePatchJobsRequest {app_id, device_ids:[...]|"all_vulnerable", mode:"now"|"policy", via?, confirm?} (admin)`, "201 PatchJobsResult", true},
+	{"POST", "patching/jobs/preview", "AppPatch", "CreatePatchJobsRequest (admin)", "PatchJobsResult (would_create; nothing created)", true},
+	{"GET", "patching/jobs/{id}", "AppPatch", "", "PatchJob", false},
+	{"POST", "patching/jobs/{id}/cancel", "AppPatch", "(admin)", "PatchJob (409 when finished)", true},
+	{"GET", "patching/settings", "AppPatch", "(admin)", "PatchSettings", true},
+	{"PUT", "patching/settings", "AppPatch", "PatchSettings (admin; allow_jamf_deploy / allow_intune_deploy default false, audited)", "PatchSettings", true},
+
 	// Evidence reports
 	{"GET", "reports/evidence", "Patching", "?kind=posture|update_plan&plan_id=&format=json|csv", "EvidenceReport or text/csv", false},
 

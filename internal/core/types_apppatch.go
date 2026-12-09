@@ -283,8 +283,10 @@ func (r *CreatePatchJobsRequest) UnmarshalJSON(b []byte) error {
 		DeviceIDs     json.RawMessage `json:"device_ids"`
 		AllVulnerable bool            `json:"all_vulnerable"`
 	}
-	if err := json.Unmarshal(b, &aux); err != nil {
-		return err
+	dec := json.NewDecoder(bytes.NewReader(b))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&aux); err != nil {
+		return fmt.Errorf("%v: %w", err, ErrInvalid)
 	}
 	*r = CreatePatchJobsRequest(aux.plain)
 	r.AllVulnerable = aux.AllVulnerable

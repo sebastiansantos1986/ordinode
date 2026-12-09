@@ -11,6 +11,8 @@ import (
 
 	"github.com/sebastiansantos1986/ordinode/internal/agentapi"
 	"github.com/sebastiansantos1986/ordinode/internal/api"
+	"github.com/sebastiansantos1986/ordinode/internal/appcatalog"
+	"github.com/sebastiansantos1986/ordinode/internal/apppatch"
 	"github.com/sebastiansantos1986/ordinode/internal/compliance"
 	"github.com/sebastiansantos1986/ordinode/internal/config"
 	"github.com/sebastiansantos1986/ordinode/internal/connectors"
@@ -52,6 +54,7 @@ type fleet struct {
 	planDeploy *patching.Deployer
 	agents     *agentapi.Service
 	popups     *popups.Service
+	appPatch   *apppatch.Service // nil unless MDM_APP_PATCHING
 	connectors []core.SourceConnector
 
 	log           *slog.Logger
@@ -368,6 +371,13 @@ func newFleet(ctx context.Context, d fleetDeps) (*fleet, error) {
 		}
 	}
 
+	// Third-party app patching through the agent (MDM_APP_PATCHING).
+	if cfg.AppPatching {
+		if err := f.buildAppPatch(cfg, &d, fs, log); err != nil {
+			return nil, err
+		}
+	}
+
 	// Never store typed nil pointers in the service interfaces.
 	if f.feeds != nil {
 		d.svcs.Feeds = f.feeds
@@ -393,7 +403,44 @@ func newFleet(ctx context.Context, d fleetDeps) (*fleet, error) {
 	if f.popups != nil {
 		d.svcs.Popups = f.popups
 	}
+	if f.appPatch != nil {
+		d.svcs.AppPatch = f.appPatch
+	}
 	return f, nil
+}
+
+// buildAppPatch builds the app patching service. Jamf / Intune delivery is
+// wired only when their server flags allow writes (MDM_JAMF_DEPLOY /
+// MDM_INTUNE_WRITE); the admin must still turn it on per connector.
+func (f *fleet) buildAppPatch(cfg *config.Config, d *fleetDeps, fs core.FleetStore, log *slog.Logger) error {
+	ps, ok := fs.(apppatch.Store)
+	if !ok || f.posture == nil || f.agents == nil {
+		log.Warn("MDM_APP_PATCHING is set but the store, posture or the agent API is unavailable; app patching stays off")
+		return nil
+	}
+	cat, err := appcatalog.Default()
+	if err != nil {
+		return fmt.Errorf("app catalog: %w", err)
+	}
+	pc := apppatch.Config{Store: ps, Posture: f.posture, Catalog: cat,
+		Discover: &appcatalog.Discoverer{Catalog: cat},
+		Audit:    d.svcs.Audit, Log: log.With("component", "apppatch")}
+	for _, c := range f.connectors {
+		if jc, ok := c.(*jamf.Connector); ok && cfg.JamfDeploy {
+			pc.Jamf = jc
+		}
+		if ic, ok := c.(*intune.Connector); ok && cfg.IntuneWrite {
+			pc.Intune = ic
+		}
+	}
+	svc, err := apppatch.New(pc)
+	if err != nil {
+		return fmt.Errorf("app patching: %w", err)
+	}
+	f.appPatch = svc
+	log.Info("app patching through the Ordinode Agent is on", "catalog_apps", len(cat.Apps), "catalog_sha256", cat.SHA256(),
+		"jamf_available", pc.Jamf != nil, "intune_available", pc.Intune != nil)
+	return nil
 }
 
 func (f *fleet) invalidatePosture() {
@@ -448,6 +495,11 @@ func (f *fleet) start() {
 				case <-t.C:
 					if err := f.popups.Evaluate(ctx); err != nil && ctx.Err() == nil {
 						f.log.Warn("popup rules failed", "err", err)
+					}
+					if f.appPatch != nil {
+						if err := f.appPatch.Reconcile(ctx); err != nil && ctx.Err() == nil {
+							f.log.Warn("patch job reconcile failed", "err", err)
+						}
 					}
 				}
 			}
@@ -544,7 +596,7 @@ func agentHandler(cfg *config.Config, svcs *core.Services, ca pki.CA, certs iden
 	}
 	if svcs.Agents != nil {
 		h, err := agentapi.NewHandler(agentapi.HandlerConfig{
-			Agents: svcs.Agents, Notifications: svcs.Notifications, CA: ca,
+			Agents: svcs.Agents, Notifications: svcs.Notifications, Patches: svcs.AppPatch, CA: ca,
 			ClientCerts: certs, ClientIP: clientIPFunc(certs), Log: log.With("component", "agent-api"),
 			ComplianceScript: func(baseline, macos string) (string, error) {
 				if svcs.Compliance == nil {

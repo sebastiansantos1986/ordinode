@@ -39,6 +39,7 @@ func withFleet(h *harness) *fleetFakes {
 	}
 	s.PlanDeploy = fakePlanDeploy{}
 	s.Popups = fakePopups{}
+	s.AppPatch = fakeAppPatch{}
 	if c, err := compliance.New(compliance.Config{Deployer: fakeComplianceDeployer{}, Intune: fakeIntuneBaselines{}, IntuneWrite: true}); err == nil {
 		s.Compliance = c
 	}
@@ -80,6 +81,10 @@ func routeBody(r FleetRoute) any {
 		return `{"device_id":"d1"}`
 	case "compliance/windows/baselines":
 		return `{"template_id":"66df8dce-0166-4b82-92f7-1f74e3ca17a3_4"}`
+	case "patching/jobs", "patching/jobs/preview":
+		return `{"app_id":"google-chrome","device_ids":"all_vulnerable","mode":"now"}`
+	case "patching/settings":
+		return `{"allow_jamf_deploy":false}`
 	case "compliance/jamf/setup":
 		return `{"baseline":"cis_lvl1","macos":"26","group_id":"7","check":true}`
 	}

@@ -173,3 +173,26 @@ func TestConnectorsFromConfigNotLogged(t *testing.T) {
 		t.Fatalf("secret logged: %s", logs.String())
 	}
 }
+
+// App patching is off unless MDM_APP_PATCHING=true; on, the agent API
+// serves /agent/v1/patch-jobs/* and the admin API /api/v1/patching/*.
+func TestAppPatchingFlag(t *testing.T) {
+	off := newTestServer(t, nil, Options{NoBackground: true})
+	if off.Services.AppPatch != nil {
+		t.Fatal("app patching built without MDM_APP_PATCHING")
+	}
+	on := newTestServer(t, map[string]string{"MDM_APP_PATCHING": "true"}, Options{NoBackground: true})
+	if on.Services.Posture == nil || on.Services.Agents == nil {
+		t.Skip("posture / agents not wired in this configuration")
+	}
+	if on.Services.AppPatch == nil {
+		t.Fatal("app patching not built with MDM_APP_PATCHING=true")
+	}
+	set, err := on.Services.AppPatch.Settings(context.Background())
+	if err != nil || set.AllowJamfDeploy || set.AllowIntuneDeploy || set.JamfAvailable || set.IntuneAvailable {
+		t.Fatalf("default settings %+v %v", set, err)
+	}
+	if w := do(on.Handler, http.MethodGet, core.PathAgentPatchNext); w.Code != http.StatusUnauthorized {
+		t.Fatalf("patch-jobs/next without certificate: %d", w.Code)
+	}
+}
