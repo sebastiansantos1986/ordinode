@@ -1143,3 +1143,8 @@ body { background: var(--bg); }
 .stat.has-icon > .stat-value { margin-top: 6px; }
 .ar-tiles .stat.has-icon { display: grid; grid-template-columns: 32px minmax(0, 1fr); }
 .ar-tiles .stat.has-icon > .tile-icon { width: 32px; height: 32px; margin: 0; }
+.ar-filters .filter-box { flex: 1 1 180px; max-width: 280px; }
+.ar-filters select { max-width: 170px; }
+.ar-line { max-width: 200px; }
+.ar-app .ar-line { max-width: 210px; }
+.table-card .tbl td.ar-act { padding-right: 18px; }

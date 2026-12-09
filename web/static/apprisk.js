@@ -27,7 +27,10 @@
   var SEV_TONE = { critical: 'critical', high: 'high', medium: 'medium', low: 'low' };
   var RANGES = [['', 'All time'], ['7d', 'Last 7 days'], ['30d', 'Last 30 days'], ['90d', 'Last 90 days']];
   var PAGE_SIZES = [['25', '25 per page'], ['50', '50 per page'], ['100', '100 per page']];
-  var FILTER_KEYS = ['platform', 'q', 'status', 'severity', 'auto_update', 'manageable', 'range'];
+  var FILTER_KEYS = ['platform', 'q', 'status', 'severity', 'auto_update', 'manageable', 'range', 'sort'];
+  var SORTS = [['risk', 'Sort: risk'], ['name', 'Sort: name'], ['devices', 'Sort: devices'], ['cvss', 'Sort: CVSS'], ['cves', 'Sort: CVEs']];
+  var MANAGE = { agent: 'Ordinode Agent', jamf: 'Jamf', intune: 'Intune', none: 'Not manageable' };
+  var LATEST_SOURCE = { catalog: 'Patch catalog', fleet: 'Newest on devices', nvd: 'Fix in NIST NVD', vendor: 'Vendor fix' };
   var OVERVIEW_KEY = 'ordinode.appRisk.overview';
 
   var ICON_WINDOWS = [['rect', { x: '4', y: '5', width: '16', height: '14', rx: '1.5' }], ['path', { d: 'M4 9h16M12 9v10' }]];
@@ -75,7 +78,8 @@
     return b;
   }
 
-  // rangeSince turns "30d" into the ISO date the API filters on.
+  // rangeSince turns "30d" into the first day of the range (sent as from=;
+  // the API accepts it but keeps no per-app history yet).
   function rangeSince(r) {
     var m = /^(\d+)d$/.exec(r || '');
     if (!m) return '';
@@ -94,10 +98,10 @@
     var offset = Math.max(0, parseInt(q.get('offset'), 10) || 0);
 
     function params(extra) {
-      var p = { platform: filt.platform || 'all', sort: 'risk' };
+      var p = { platform: filt.platform || 'all', sort: filt.sort || 'risk' };
       ['q', 'status', 'severity', 'auto_update', 'manageable'].forEach(function (k) { if (filt[k]) p[k] = filt[k]; });
       var since = rangeSince(filt.range);
-      if (since) p.since = since;
+      if (since) { p.from = since; p.to = new Date().toISOString().slice(0, 10); }
       return Object.assign(p, extra || {});
     }
 
@@ -113,13 +117,20 @@
       });
       var rangeSel = select(RANGES, filt.range, { 'aria-label': 'Date range' });
       rangeSel.addEventListener('change', function () { setFilter({ range: rangeSel.value }); });
-      var rangeBox = h('label', { class: 'ar-range', title: 'Apps and CVEs seen in this period' }, O.svg(ICON_CAL, 15), rangeSel);
+      var rangeBox = h('label', { class: 'ar-range', title: 'Trends coming: per-app history is not kept yet, so every range shows today’s numbers' }, O.svg(ICON_CAL, 15), rangeSel);
+      var scanState = h('span', { class: 'ar-scan', role: 'status' });
       var scanBtn = O.actionButton('Scan now', 'btn-primary', function () {
-        return api('POST', '/posture/scan').then(function () {
-          toast('Scan started. The numbers update when it finishes.');
-          setTimeout(function () { if (ctx.alive()) ctx.reload(); }, 4000);
+        return api('POST', '/posture/scan').then(function (job) {
+          job = job || {};
+          if (job.throttled) {
+            var mins = Math.max(1, Math.ceil((job.retry_after || 0) / 60));
+            toast(job.status === 'running' ? 'A scan is already running. The numbers update when it finishes.' : 'A scan ran a moment ago. Try again in ' + plural(mins, 'minute') + '.');
+          } else {
+            toast('Scan started. The numbers update when it finishes.');
+          }
+          if (job.status === 'running') watchScan();
         });
-      }, { title: 'Re-check installed apps against the latest versions and CVEs (admins)' });
+      }, { title: 'Sync the sources and check installed apps against the latest versions and CVEs again (admins; once every 5 minutes)' });
       scanBtn.prepend(O.svg(ICON_SCAN, 15));
       var policiesBtn = softButton('Patch policies', '', SOON, true);
       var exportBtn = button([O.svg(ICON_DOWNLOAD, 15), 'Export'], null, '', { title: 'Download the filtered list as CSV' });
@@ -135,7 +146,29 @@
       var meta = h('div', { class: 'ar-meta' }, chip,
         h('span', { title: data.generated_at ? 'Updated ' + O.fmtTime(data.generated_at) + (data.last_scan_at ? ' · last scan ' + O.fmtTime(data.last_scan_at) : '') : null },
           'Updated ' + fmtAgo(data.generated_at).replace(/^Just now$/, 'just now') + (cov != null ? ' · ' + Math.round(cov) + '% coverage' : '')));
-      var bar = h('section', { class: 'card ar-bar', 'aria-label': 'View and actions' }, platBtns, rangeBox, scanBtn, policiesBtn, exportBtn, meta);
+      var bar = h('section', { class: 'card ar-bar', 'aria-label': 'View and actions' }, platBtns, rangeBox, scanBtn, policiesBtn, exportBtn, scanState, meta);
+      // watchScan: while a scan runs, say so and reload when it is done.
+      var watching = false;
+      function watchScan() {
+        if (watching) return;
+        watching = true;
+        scanState.textContent = 'Scanning…';
+        (function poll() {
+          setTimeout(function () {
+            if (!ctx.alive()) return;
+            get('/posture/scan').then(function (job) {
+              if (!ctx.alive()) return;
+              if (job && job.status === 'running') { poll(); return; }
+              watching = false;
+              scanState.textContent = '';
+              if (job && job.status === 'failed') toast('The scan did not finish: ' + (job.error || 'see the server log'), true);
+              else { ctx.focus = false; ctx.reload(); }
+            }, function () { watching = false; scanState.textContent = ''; });
+          }, 5000);
+        })();
+      }
+      if (data.scan && data.scan.status === 'running') watchScan();
+      var rangeNote = filt.range ? h('p', { class: 'notice small ar-note', role: 'note', text: 'History per app is coming: for now every range shows today’s numbers.' }) : null;
 
       // ---- Application compliance (overview) -------------------------
       var sum = data.summary || {};
@@ -164,23 +197,28 @@
         h('div', { class: 'ar-tiles' },
           tile('Total applications', sum.total_apps, 'Windows and macOS', 'apps', 'blue', null),
           tile('Outdated', sum.outdated, 'Newer version available', 'outdated', sum.outdated ? 'amber' : 'gray', 'outdated'),
-          tile('Vulnerable', sum.vulnerable, 'With open CVEs', 'shield', sum.vulnerable ? 'red' : 'gray', 'vulnerable'),
-          tile('Devices affected', sum.devices_affected, 'Run a vulnerable app', 'computer', 'gray', null)));
+          tile('Vulnerable', sum.vulnerable, sum.kev_apps ? nf(sum.kev_apps) + ' actively exploited' : 'With open CVEs', 'shield', sum.vulnerable ? 'red' : 'gray', 'vulnerable'),
+          tile('Devices affected', sum.devices_affected, 'Run an outdated or vulnerable app', 'computer', 'gray', null)));
 
       var sevData = sum.severity || {};
       var sevSeries = SEV_ORDER.map(function (k) { return { key: k, label: SEV[k][0], count: sevData[k] || 0, tone: SEV_TONE[k] }; });
       var sevTotal = sevSeries.reduce(function (a, x) { return a + x.count; }, 0);
+      var cveSev = sum.cve_severity || {};
+      var cveCount = SEV_ORDER.reduce(function (a, k) { return a + (cveSev[k] || 0); }, 0);
       var sevPanel = h('div', { class: 'ar-panel' }, h('h3', { text: 'Vulnerability severity' }),
+        h('p', { class: 'card-note', text: 'Vulnerable apps by their most severe CVE' + (cveCount ? ' · ' + nf(cveCount) + ' distinct CVEs' : '') }),
         sevTotal ? h('div', { class: 'chart-row' }, donut(sevSeries, 'Vulnerable applications by severity', { center: nf(sevTotal), word: 'Apps', wordTone: '' }),
           legend(sevSeries, function (x) { return '#/posture/third-party-apps?' + linkQuery({ severity: x.key }); }))
           : h('p', { class: 'muted', text: 'No open CVEs in third-party apps.' }));
 
-      var cvss = (sum.cvss || []).map(function (b) {
+      var cvssByCve = !!(sum.cve_cvss && sum.cve_cvss.length);
+      var cvss = (cvssByCve ? sum.cve_cvss : sum.cvss || []).map(function (b) {
         var lo = parseFloat(String(b.range));
         var tone = lo >= 9 ? 'red' : lo >= 7 ? 'orange' : lo >= 4 ? 'amber' : 'blue';
         return { label: String(b.range), count: b.count || 0, tone: tone };
       });
       var cvssPanel = h('div', { class: 'ar-panel' }, h('h3', { text: 'CVSS score distribution' }),
+        h('p', { class: 'card-note', text: cvssByCve ? 'Distinct open CVEs by score' : 'Vulnerable apps by the score of their top CVE' }),
         cvss.length ? [barList(cvss), O.srOnly('CVSS score distribution: ' + cvss.map(function (b) { return b.label + ': ' + b.count; }).join(', '))]
           : h('p', { class: 'muted', text: 'No scored CVEs.' }));
 
@@ -200,11 +238,13 @@
       var platSel = select([['', 'All platforms'], ['windows', 'Windows'], ['macos', 'macOS']], filt.platform, { 'aria-label': 'Platform filter' });
       var statusSel = select([['', 'All statuses']].concat(STATUS_ORDER.map(function (k) { return [k, STATUS[k][0]]; })), filt.status, { 'aria-label': 'Status' });
       var sevSel = select([['', 'All severities']].concat(SEV_ORDER.map(function (k) { return [k, SEV[k][0]]; })).concat([['none', 'No CVEs']]), filt.severity, { 'aria-label': 'Severity' });
-      var autoSel = select([['', 'Auto update: any'], ['true', 'Auto update on'], ['false', 'Auto update off']], filt.auto_update, { 'aria-label': 'Auto update' });
-      var manSel = select([['', 'Manageability: any'], ['true', 'Manageable'], ['false', 'Not manageable']], filt.manageable, { 'aria-label': 'Manageability' });
+      var autoSel = select([['', 'Auto update: any'], ['on', 'Auto update on'], ['off', 'Auto update off'], ['unknown', 'Auto update not reported']], filt.auto_update, { 'aria-label': 'Auto update' });
+      var manSel = select([['', 'Manageability: any'], ['agent', 'By the Ordinode Agent'], ['jamf', 'By Jamf'], ['intune', 'By Intune'], ['none', 'Not manageable']], filt.manageable, { 'aria-label': 'Manageability' });
+      var sortSel = select(SORTS, filt.sort || 'risk', { 'aria-label': 'Sort' });
+      sortSel.addEventListener('change', function () { setFilter({ sort: sortSel.value === 'risk' ? '' : sortSel.value }); });
       var resetBtn = button('Reset filters', function () {
         search.value = '';
-        setFilter({ platform: '', q: '', status: '', severity: '', auto_update: '', manageable: '', range: '' });
+        setFilter({ platform: '', q: '', status: '', severity: '', auto_update: '', manageable: '', range: '', sort: '' });
       }, 'btn-small');
       platSel.addEventListener('change', function () { setFilter({ platform: platSel.value }); });
       statusSel.addEventListener('change', function () { setFilter({ status: statusSel.value }); });
@@ -250,12 +290,12 @@
           var box = h('input', { type: 'checkbox', 'aria-label': 'Select ' + a.name, checked: !!selected[a.id] });
           var vers = a.installed_versions || [];
           var verCell = vers.length ? [h('span', { class: 'mono', text: vers[0] }),
-            vers.length > 1 ? h('div', { class: 'cell-sub', title: vers.join(', '), text: '+' + (vers.length - 1) + ' more version' + (vers.length > 2 ? 's' : '') }) : null] : O.dash();
+            (a.version_count || vers.length) > 1 ? h('div', { class: 'cell-sub', title: vers.join(', ') + ((a.version_count || 0) > vers.length ? ', …' : ''), text: '+' + ((a.version_count || vers.length) - 1) + ' more version' + ((a.version_count || vers.length) > 2 ? 's' : '') }) : null] : O.dash();
           var latest = a.latest_version ? [h('div', { class: 'ar-exp' }, h('span', { class: 'muted small', text: 'Latest' }), h('span', { class: 'ar-latest mono', text: a.latest_version })),
-            a.latest_source ? h('div', { class: 'cell-sub ar-line', title: a.latest_source, text: a.latest_source }) : null] : h('span', { class: 'muted', text: 'No version source' });
+            LATEST_SOURCE[a.latest_source] ? h('div', { class: 'cell-sub ar-line', title: LATEST_SOURCE[a.latest_source], text: LATEST_SOURCE[a.latest_source] }) : null] : h('span', { class: 'muted', text: 'No version source' });
           var sevCell = a.cves ? [h('div', null, sevPill(a.severity), a.kev ? h('span', { class: 'pill pill-red pill-plain ar-kev', title: 'On the CISA Known Exploited Vulnerabilities list', text: 'Exploited' }) : null),
             a.top_cve ? h('div', { class: 'ar-cve', text: a.top_cve }) : null,
-            h('div', { class: 'cell-sub', text: 'CVSS ' + cvssText(a.top_cvss) + ' · ' + nf(a.cves) + ' applicable' })] : [sevPill('none'), h('div', { class: 'cell-sub', text: 'No open CVEs' })];
+            h('div', { class: 'cell-sub', text: (a.top_cvss != null ? 'CVSS ' + cvssText(a.top_cvss) + ' · ' : '') + nf(a.cves) + ' applicable' })] : [sevPill('none'), h('div', { class: 'cell-sub', text: 'No open CVEs' })];
           var info = h('button', { type: 'button', class: 'icon-sq', title: 'Details', 'aria-label': 'Details for ' + a.name, 'aria-haspopup': 'dialog', onClick: function () { infoReturn = info; openPanel(a); } }, O.svg(ICON_INFO, 16));
           var patch = softButton('Patch now', 'btn-small', SOON, false);
           patch.setAttribute('aria-label', 'Patch ' + a.name + ' now (' + SOON.toLowerCase() + ')');
@@ -315,7 +355,7 @@
           sq.delete('offset');
         });
         if (whole) { ctx.focus = false; ctx.reload(); return; }
-        statusSel.value = filt.status; sevSel.value = filt.severity; autoSel.value = filt.auto_update; manSel.value = filt.manageable;
+        statusSel.value = filt.status; sevSel.value = filt.severity; autoSel.value = filt.auto_update; manSel.value = filt.manageable; sortSel.value = filt.sort || 'risk';
         Array.prototype.forEach.call(tilesPanel.querySelectorAll('[aria-pressed]'), function (b) { b.setAttribute('aria-pressed', 'false'); });
         load(0);
       }
@@ -360,16 +400,17 @@
 
         var facts = h('dl', { class: 'drawer-facts' },
           h('div', null, h('dt', { text: 'Devices' }), h('dd', { text: nf(a.devices) })),
-          h('div', null, h('dt', { text: 'Vulnerable devices' }), h('dd', { text: nf(a.devices_vulnerable) })),
+          h('div', null, h('dt', { text: 'Vulnerable / outdated' }), h('dd', { text: nf(a.devices_vulnerable) + ' / ' + nf(a.devices_outdated) })),
           h('div', null, h('dt', { text: 'Open CVEs' }), h('dd', { text: nf(a.cves) })));
         var status = h('div', { class: 'chips' }, statusPill(a.status), a.cves ? sevPill(a.severity) : null,
           a.kev ? h('span', { class: 'pill pill-red pill-plain', text: 'Actively exploited' }) : null,
-          h('span', { class: 'pill pill-gray pill-plain', text: 'Auto update ' + (a.auto_update === true ? 'on' : a.auto_update === false ? 'off' : 'unknown') }),
-          h('span', { class: 'pill pill-gray pill-plain', text: a.manageable ? 'Manageable' : 'Not manageable' }));
+          h('span', { class: 'pill pill-gray pill-plain', text: a.auto_update === 'on' ? 'Auto update on' : a.auto_update === 'off' ? 'Auto update off' : 'Auto update not reported' }),
+          h('span', { class: 'pill pill-gray pill-plain', text: !a.manageable || a.manageable === 'none' ? 'Not manageable' : 'Manageable by ' + (MANAGE[a.manageable] || a.manageable) }));
         var versions = h('p', { class: 'small' }, 'Installed: ', h('span', { class: 'mono', text: (a.installed_versions || []).join(', ') || '—' }),
-          a.latest_version ? [' · latest ', h('span', { class: 'ar-latest mono', text: a.latest_version }), a.latest_source ? ' (' + a.latest_source + ')' : ''] : null);
+          (a.version_count || 0) > (a.installed_versions || []).length ? ' and ' + ((a.version_count || 0) - a.installed_versions.length) + ' more' : '',
+          a.latest_version ? [' · latest ', h('span', { class: 'ar-latest mono', text: a.latest_version }), LATEST_SOURCE[a.latest_source] ? ' · ' + LATEST_SOURCE[a.latest_source] : ''] : null);
 
-        get('/posture/apps/' + enc(a.id) + '/devices').then(function (r) {
+        get('/posture/app-risk/' + enc(a.id) + '/devices').then(function (r) {
           if (!drawerEls || drawerEls.panel !== panel) return;
           clear(body);
           var devs = (r && (r.items || r.devices)) || [];
@@ -384,20 +425,21 @@
                 h('td', null, sevPill(String(c.severity || '').toLowerCase())), h('td', { text: cvssText(c.cvss != null ? c.cvss : c.score) }), h('td', { class: 'mono', text: c.fixed_in || '—' }));
             }))));
           } else if (a.top_cve) {
-            body.append(h('p', { class: 'small' }, 'Most severe: ', h('a', { class: 'mono', href: '#/posture/vulnerabilities?q=' + enc(a.top_cve), text: a.top_cve }), ' · CVSS ' + cvssText(a.top_cvss) + '. ',
+            body.append(h('p', { class: 'small' }, 'Most severe: ', h('a', { class: 'mono', href: '#/posture/vulnerabilities?q=' + enc(a.top_cve), text: a.top_cve }),
+              (a.top_cvss != null ? ' · CVSS ' + cvssText(a.top_cvss) : '') + (a.top_cve_devices ? ' · on ' + plural(a.top_cve_devices, 'device') : '') + '. ',
               h('a', { href: '#/posture/vulnerabilities?q=' + enc(a.name), text: 'See all its CVEs in Vulnerabilities' })));
           } else {
             body.append(h('p', { class: 'muted small', text: 'No open CVEs for the installed versions.' }));
           }
           body.append(h('h3', { text: 'Devices (' + nf(r && r.total != null ? r.total : devs.length) + ')' }));
-          body.append(h('div', { class: 'inner-table' }, O.table('', a.name + ' devices', ['Device', 'Version', 'Status', 'Last seen'], devs.slice(0, 500).map(function (d) {
+          body.append(h('div', { class: 'inner-table' }, O.table('', a.name + ' devices', ['Device', 'Version', 'Status', 'Last check-in'], devs.slice(0, 500).map(function (d) {
             var user = d.user && typeof d.user === 'object' ? d.user.name || d.user.email : d.user;
-            var name = d.hostname || d.name || d.serial_number || d.id;
+            var name = d.name || d.hostname || d.serial || d.serial_number || d.id;
             var href = d.device_id || d.fleet_id || d.id ? F.fleetDeviceHref({ device_id: d.device_id, id: d.fleet_id || d.id }) : null;
             return h('tr', null,
               h('td', { class: 'cell-trunc' }, href ? h('a', { class: 'name', href: href, text: name }) : name, user ? O.trunc(user) : null),
               h('td', { class: 'mono', text: d.version || d.installed_version || '—' }),
-              h('td', null, statusPill(d.status || (d.vulnerable ? 'vulnerable' : d.outdated ? 'outdated' : d.vulnerable === false ? 'compliant' : 'unknown'))),
+              h('td', null, statusPill(d.status || 'unknown'), d.cves ? h('div', { class: 'cell-sub', title: d.top_cve || null, text: plural(d.cves, 'CVE') }) : null),
               h('td', null, O.timeEl(d.last_seen || d.last_check_in || d.last_seen_at, true)));
           }), 'No devices reported this app.')));
           var note = h('p', { class: 'card-note' }, 'Patching from Ordinode is not available yet. Until then, update the app with Jamf, Intune or an ', h('a', { href: '#/update-plans', text: 'update plan' }), '.');
@@ -410,9 +452,9 @@
       }
 
       var invCard = h('section', { class: 'table-card', 'aria-labelledby': 'ar-inv' },
-        h('div', { class: 'ar-head' }, h('div', null, h('h2', { id: 'ar-inv', text: 'Applications inventory' }), countEl), h('span', { class: 'actions' }, selEl, bulkBtn)),
+        h('div', { class: 'ar-head' }, h('div', null, h('h2', { id: 'ar-inv', text: 'Applications inventory' }), countEl), h('span', { class: 'actions' }, selEl, resetBtn, bulkBtn)),
         h('div', { class: 'ar-filters', role: 'search', 'aria-label': 'Filter applications' },
-          h('label', { class: 'filter-box' }, O.svg(ICON_SEARCH, 14), search), platSel, statusSel, sevSel, autoSel, manSel, resetBtn),
+          h('label', { class: 'filter-box' }, O.svg(ICON_SEARCH, 14), search), platSel, statusSel, sevSel, autoSel, manSel, sortSel),
         h('div', { class: 'scroll-x' }, h('table', { class: 'tbl tbl-min-960' }, h('caption', { class: 'sr-only', text: 'Patch & vulnerability table' }),
           h('thead', null, h('tr', null, h('th', { class: 'check', scope: 'col' }, allBox),
             ['Application', 'Status', 'Installed version', 'OS', 'Exposure', 'Severity', 'Action'].map(function (t) { return h('th', { scope: 'col', text: t }); }))), tbody)),
@@ -421,9 +463,31 @@
 
       ctx.mount(O.crumbs([['Security posture'], ['Vulnerabilities', '#/posture/vulnerabilities'], ['3rd-party apps']]),
         O.pageHead('3rd-party apps', 'Third-party applications on your Windows PCs and Macs: which are outdated or vulnerable, and how badly.', []),
-        bar, overview, invCard);
+        bar, rangeNote, overview, invCard);
     });
   }
+
+  // summaryCard: the compliance donut and the vulnerable / outdated counts
+  // of GET /posture/app-risk/summary, for overview pages (Posture).
+  function summaryCard(data) {
+    var sum = (data && data.summary) || {};
+    var comp = sum.compliance || {};
+    var series = [
+      { key: 'compliant', label: 'Compliant', count: comp.compliant || 0, tone: 'good' },
+      { key: 'outdated', label: 'Outdated', count: comp.not_compliant || 0, tone: 'medium' },
+      { key: 'vulnerable', label: 'Vulnerable', count: comp.vulnerable || 0, tone: 'critical' },
+      { key: 'unknown', label: 'Unknown', count: comp.unknown || 0, tone: 'gray' }];
+    var total = series.reduce(function (a, x) { return a + x.count; }, 0);
+    return h('section', { class: 'card', 'aria-labelledby': 'pst-apprisk' },
+      h('div', { class: 'card-head' }, h('h2', { id: 'pst-apprisk', text: '3rd-party apps' }), h('a', { href: '#/posture/third-party-apps', text: 'Open 3rd-party apps' })),
+      total ? h('div', { class: 'chart-row' },
+        donut(series, '3rd-party app compliance', { center: pctText(comp.compliant || 0, total), word: 'Compliant', wordTone: 'good' }),
+        legend(series, function (x) { return '#/posture/third-party-apps?status=' + x.key; }))
+        : h('p', { class: 'muted', text: 'No third-party apps inventoried yet.' }),
+      total ? h('p', { class: 'card-note', text: nf(sum.total_apps) + ' apps · ' + nf(sum.devices_affected) + ' devices run an outdated or vulnerable app' + (sum.kev_apps ? ' · ' + nf(sum.kev_apps) + ' apps with actively exploited CVEs' : '') + '.' }) : null);
+  }
+  // window.Ordinode is frozen; fleet.js reads this when it is there.
+  window.OrdinodeAppRisk = Object.freeze({ summaryCard: summaryCard });
 
   O.route(/^\/posture\/third-party-apps$/, viewAppRisk, 'third-party-apps', '3rd-party apps');
 })();

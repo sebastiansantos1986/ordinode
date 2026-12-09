@@ -360,3 +360,36 @@ func TestMacOSUpdatesReadOnly(t *testing.T) {
 		t.Error("Fix first macOS cards must link to macOS updates")
 	}
 }
+
+// 3rd-party apps: a tab next to Vulnerabilities; it reads posture/app-risk,
+// downloads its CSV, opens an app's devices, and its only write is Scan now
+// (admins: data-write). Patching is not built: Patch now, Bulk patch and
+// Patch policies are placeholders that never call the API.
+func TestThirdPartyAppsPage(t *testing.T) {
+	b, _ := fs.ReadFile(FS(), "apprisk.js")
+	js := string(b)
+	for _, want := range []string{
+		"var LIST = '/posture/app-risk';", "var CSV = '/posture/app-risk.csv';", "get(LIST, params(",
+		"O.download(CSV + '?'", "get('/posture/app-risk/' + enc(a.id) + '/devices')", "api('POST', '/posture/scan')", "get('/posture/scan')",
+		"O.actionButton('Scan now'", "var SOON = 'Coming with patching';", "softButton('Patch now'", "softButton('Bulk patch'",
+		"softButton('Patch policies'", "'aria-disabled': 'true'", "role: 'dialog', 'aria-modal': 'true'",
+		"O.route(/^\\/posture\\/third-party-apps$/, viewAppRisk, 'third-party-apps', '3rd-party apps');",
+	} {
+		if !strings.Contains(js, want) {
+			t.Errorf("apprisk.js lacks %s", want)
+		}
+	}
+	if n := strings.Count(js, "api("); n != 1 {
+		t.Errorf("apprisk.js makes %d api() calls; only Scan now may write", n)
+	}
+	i := strings.Index(js, "function softButton(")
+	j := strings.Index(js[i:], "\n  }\n")
+	if i < 0 || j < 0 || strings.Contains(js[i:i+j], "api(") || strings.Contains(js[i:i+j], "data-write") {
+		t.Error("the patching placeholders must not call the API")
+	}
+	for _, bad := range []string{"'/posture/apps?", "'/posture/apps.csv"} {
+		if strings.Contains(js, bad) {
+			t.Errorf("apprisk.js uses the App inventory path %s", bad)
+		}
+	}
+}

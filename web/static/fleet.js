@@ -275,7 +275,10 @@
     }
     // A bad deep-link filter (400) must not break the rest of the page.
     var firstPage = get('/posture/devices', deviceParams(0)).catch(function (e) { return { items: [], count: 0, total: 0, error: errMsg(e) }; });
-    return Promise.all([get('/posture/summary'), firstPage]).then(function (res) {
+    // 3rd-party apps card (apprisk.js): optional, left out when the server
+    // does not have the view yet.
+    var appRisk = window.OrdinodeAppRisk ? get('/posture/app-risk/summary').catch(function () { return null; }) : Promise.resolve(null);
+    return Promise.all([get('/posture/summary'), firstPage, appRisk]).then(function (res) {
       var data = res[0];
       var sum = data.summary || {};
       var settings = data.settings || {};
@@ -503,7 +506,7 @@
       ctx.mount(crumbs([['Security posture'], ['Posture']]),
         pageHead('Posture', null, [updated, exportBtn, syncBtn]),
         statusBanner(data),
-        h('div', { class: 'dash-grid' }, scoreCard, healthCard),
+        h('div', { class: 'dash-grid' }, scoreCard, healthCard, res[2] ? window.OrdinodeAppRisk.summaryCard(res[2]) : null),
         kpiRow,
         h('div', { class: 'dash-grid' }, risksCard, covCard),
         h('div', { class: 'dash-grid' }, osCard, appsCard),

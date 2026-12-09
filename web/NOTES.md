@@ -202,8 +202,10 @@ deferred feature scripts can register their routes first.
   updates (`SUBNAV.vulnerabilities`, `#/posture/third-party-apps`; no new
   sidebar entry). Header bar: platform (Windows · Mac · All, a segmented
   control, `aria-pressed`), date range (All time / 7 / 30 / 90 days, sent as
-  `since=YYYY-MM-DD`), **Scan now** (`data-write`: admins only; `POST
-  /posture/scan`), **Patch policies** (placeholder), **Export** (CSV of the
+  `from`/`to`; the API ignores them until it keeps per-app history, so a
+  chosen range shows a "History per app is coming" note), **Scan now**
+  (`data-write`: admins only; `POST /posture/scan`; "already running" /
+  "try again in N min" when throttled; "Scanning…" and a reload when done), **Patch policies** (placeholder), **Export** (CSV of the
   filtered list), "Updated N min ago · NN% coverage" and the "N devices ·
   synced with …" chip from `sources`. **Application compliance** (a
   `<details>`, "Hide overview" remembered in localStorage): compliance donut
@@ -223,12 +225,16 @@ deferred feature scripts can register their routes first.
   * **Placeholders until patching ships:** *Patch now*, *Bulk patch* and
     *Patch policies* are `aria-disabled` (still focusable so the tooltip and
     the screen-reader text "Coming with patching" reach everyone; a click
-    only shows that text). They never call the API.
+    only shows that text). They never call the API. `patchable` is always
+    false and `auto_update` always `unknown` in phase 1.
+  * Posture › Overview shows a **3rd-party apps** card (compliance donut,
+    counts, link) from `GET /posture/app-risk/summary`
+    (`window.OrdinodeAppRisk.summaryCard`).
   * **Side panel** (info button): `role=dialog`, `aria-modal`, focus moves to
     Close and comes back to the info button, Tab stays inside, Esc and the
-    backdrop close it. It shows the facts of the row, the CVEs (`cves` of the
-    devices answer when the API sends them, else the top CVE with a link to
-    Vulnerabilities, which now reads `?q=`), and the devices.
+    backdrop close it. It shows the facts of the row, the top CVE (link to
+    Vulnerabilities, which now reads `?q=`; a full `cves` list is shown if the
+    devices answer ever carries one), and the devices.
 * **Visual system (one look for every dashboard).** `style.css` starts with
   design tokens (custom properties) for both themes: page `--bg`, panels
   `--surface` (dark `#151B26` on `#0E131B`), `--border`, 14px `--radius`,
@@ -261,6 +267,7 @@ New calls in **app.js**:
 
 **fleet.js**:
 
+* `GET /posture/app-risk/summary` (Posture page: the 3rd-party apps card; failures leave it out)
 * `GET /posture/summary` (Posture page: score, trend, KPIs, top 8 risks, coverage, OS
   currency, outdated apps, app names; a few KB instead of the whole fleet)
 * `GET /posture/devices` (Posture page device table, 50 per page, filtered server-side:
@@ -297,10 +304,11 @@ New calls in **app.js**:
 
 **apprisk.js** (3rd-party apps; Atlas, dev/apps-api):
 
-* `GET /posture/app-risk` `?platform=all|windows|macos&q=&status=&severity=&auto_update=&manageable=&since=&sort=risk&offset=&limit=` (`/posture/apps` stays the App inventory)
+* `GET /posture/app-risk` `?platform=all|windows|macos&q=&status=&severity=&auto_update=on|off|unknown&manageable=agent|jamf|intune|none&from=&to=&sort=risk|name|devices|cvss|cves&offset=&limit=` (`/posture/apps` stays the App inventory; `from`/`to` are accepted and ignored until per-app history exists)
 * `GET /posture/app-risk.csv?` (download, same filters plus `tz`)
-* `GET /posture/apps/{id}/devices` (side panel: `items` or `devices`, optional `cves`, `total`)
-* `POST /posture/scan` (admins; Scan now)
+* `GET /posture/app-risk/{id}/devices` (side panel; the id contains `:` and is URL-encoded)
+* `POST /posture/scan` (admins; Scan now: always 202, `throttled` + `retry_after` inside the 5-minute window or while a scan runs)
+* `GET /posture/scan` (the scan job, polled every 5 s while `running`; the page reloads when it ends)
 
 **patching.js**:
 
