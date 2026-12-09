@@ -1,0 +1,19 @@
+{
+  "releases": [
+    {
+      "name": "chrome/platforms/win64/channels/stable/versions/131.0.6778.140/releases/1733875200",
+      "serving": { "startTime": "2024-12-10T23:58:48.383745Z" },
+      "fraction": 0.01,
+      "version": "131.0.6778.140",
+      "fractionGroup": "1"
+    },
+    {
+      "name": "chrome/platforms/win64/channels/stable/versions/131.0.6778.109/releases/1733270400",
+      "serving": { "startTime": "2024-12-04T00:00:00Z" },
+      "fraction": 1,
+      "version": "131.0.6778.109",
+      "fractionGroup": "2"
+    }
+  ],
+  "nextPageToken": ""
+}

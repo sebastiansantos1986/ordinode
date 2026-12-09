@@ -89,7 +89,7 @@ func runSuite(t *testing.T, s *Store) {
 		if _, err := s.db.ExecContext(ctx, `TRUNCATE devices, enrollment_tokens, enrollments, certificates,
 commands, profiles, assignments, inventory_snapshots, audit_events, api_tokens, users, sessions,
 agent_tokens, agents, source_records, source_states, feed_states, catalog_entries, remediations,
-update_plans, agent_notifications, notification_actions, settings, metric_points CASCADE`); err != nil {
+update_plans, agent_notifications, notification_actions, settings, metric_points, patch_jobs CASCADE`); err != nil {
 			t.Fatalf("truncate: %v", err)
 		}
 		return s
@@ -243,7 +243,8 @@ func TestColumnsMatchSchema(t *testing.T) {
 	check("notification_actions", notificationActionCols)
 	check("settings", settingCols)
 	check("metric_points", metricPointCols)
-	const fleetTables = 12
+	check("patch_jobs", patchJobCols) // migrations/0010
+	const fleetTables = 13
 	if len(schema) != 13+fleetTables { // the 12 above + schema_migrations + fleet tables
 		t.Errorf("schema has %d tables: %v", len(schema), schema)
 	}

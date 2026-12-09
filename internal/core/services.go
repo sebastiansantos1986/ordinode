@@ -37,6 +37,7 @@ type Services struct {
 	PlanDeploy    PlanDeployService // nil unless a management tool can deploy (Jamf)
 	Compliance    ComplianceService // macOS compliance baselines (mSCP)
 	Popups        PopupService      // computer groups and end-user popup rules
+	AppPatch      AppPatchService   // third-party app patching through the Ordinode Agent
 }
 
 // Deps are the dependencies of NewServices.
