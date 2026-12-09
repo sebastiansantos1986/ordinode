@@ -130,7 +130,7 @@
           }
           if (job.status === 'running') watchScan();
         });
-      }, { title: 'Sync the sources and check installed apps against the latest versions and CVEs again (admins; once every 5 minutes)' });
+      }, { title: 'Sync the sources and check installed apps against the latest versions and CVEs again (not for read-only users; once every 5 minutes)' });
       scanBtn.prepend(O.svg(ICON_SCAN, 15));
       var policiesBtn = softButton('Patch policies', '', SOON, true);
       var exportBtn = button([O.svg(ICON_DOWNLOAD, 15), 'Export'], null, '', { title: 'Download the filtered list as CSV' });
@@ -187,9 +187,9 @@
           : h('p', { class: 'muted', text: 'No applications inventoried yet.' }));
 
       function tile(label, value, sub, icon, tone, status) {
-        var on = status && filt.status === status;
-        var el = h(status ? 'button' : 'div', { type: status ? 'button' : null, class: 'stat has-icon' + (status ? ' stat-link' : ''), 'aria-pressed': status ? (on ? 'true' : 'false') : null,
-          onClick: status ? function () { setFilter({ status: on ? '' : status }); } : null },
+        var el = h(status ? 'button' : 'div', { type: status ? 'button' : null, class: 'stat has-icon' + (status ? ' stat-link' : ''),
+          'aria-pressed': status ? (filt.status === status ? 'true' : 'false') : null, 'data-status': status || null,
+          onClick: status ? function () { setFilter({ status: filt.status === status ? '' : status }); } : null },
         O.tileIcon(icon, tone), h('div', { class: 'stat-label', text: label }), h('div', { class: 'stat-value', text: nf(value) }), sub ? h('div', { class: 'stat-sub', text: sub }) : null);
         return el;
       }
@@ -356,7 +356,7 @@
         });
         if (whole) { ctx.focus = false; ctx.reload(); return; }
         statusSel.value = filt.status; sevSel.value = filt.severity; autoSel.value = filt.auto_update; manSel.value = filt.manageable; sortSel.value = filt.sort || 'risk';
-        Array.prototype.forEach.call(tilesPanel.querySelectorAll('[aria-pressed]'), function (b) { b.setAttribute('aria-pressed', 'false'); });
+        Array.prototype.forEach.call(tilesPanel.querySelectorAll('[data-status]'), function (b) { b.setAttribute('aria-pressed', b.getAttribute('data-status') === filt.status ? 'true' : 'false'); });
         load(0);
       }
       function linkQuery(ch) {
@@ -371,6 +371,7 @@
         if (!drawerEls) return;
         drawerEls.scrim.remove(); drawerEls.panel.remove();
         document.removeEventListener('keydown', drawerEls.onKey, true);
+        window.removeEventListener('hashchange', closePanel);
         drawerEls = null;
         if (infoReturn && document.body.contains(infoReturn)) infoReturn.focus();
       }
@@ -394,6 +395,9 @@
           else if (!panel.contains(document.activeElement)) { e.preventDefault(); f[0].focus(); }
         };
         document.addEventListener('keydown', onKey, true);
+        // The panel lives on <body>, outside the page: a link in it (a
+        // device, a CVE) or Back must not leave it over the next page.
+        window.addEventListener('hashchange', closePanel);
         document.body.append(scrim, panel);
         drawerEls = { scrim: scrim, panel: panel, onKey: onKey };
         closeBtn.focus();
