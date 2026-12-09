@@ -104,7 +104,7 @@ func TestHandler(t *testing.T) {
 
 // scripts are the console's JavaScript files, in load order (plain script
 // tags, no build step).
-var scripts = []string{"app.js", "criteria.js", "dashlayout.js", "fleet.js", "patching.js", "agents.js", "popups.js", "kbsynonyms.js", "kbsearch.js", "help.js"}
+var scripts = []string{"app.js", "criteria.js", "dashlayout.js", "fleet.js", "apprisk.js", "patching.js", "agents.js", "popups.js", "kbsynonyms.js", "kbsearch.js", "help.js"}
 
 // Every script is loaded by index.html, deferred, after app.js (the feature
 // scripts register on window.Ordinode, which app.js defines).
@@ -137,7 +137,7 @@ func TestSidebarRoutes(t *testing.T) {
 	sidebar := []string{"#/dashboard", "#/fix-first", "#/posture/dashboards", "#/devices", "#/apps", "#/groups", "#/posture",
 		"#/posture/vulnerabilities", "#/encryption", "#/compliance", "#/patch-tuesday", "#/update-plans",
 		"#/popups", "#/reports/evidence", "#/settings/sources", "#/help"}
-	tabs := []string{"#/posture/explore", "#/posture/rules", "#/posture/macos-updates", "#/findings", "#/catalog",
+	tabs := []string{"#/posture/explore", "#/posture/rules", "#/posture/macos-updates", "#/posture/third-party-apps", "#/findings", "#/catalog",
 		"#/remediations", "#/notifications", "#/audit", "#/agents", "#/settings/agent", "#/enrollment",
 		"#/settings/users", "#/settings"}
 	visible := 0
@@ -353,7 +353,7 @@ func TestMacOSUpdatesReadOnly(t *testing.T) {
 		}
 	}
 	app, _ := fs.ReadFile(FS(), "app.js")
-	if !strings.Contains(string(app), "vulnerabilities: [['vulnerabilities', '#/posture/vulnerabilities', 'Vulnerabilities'], ['macos-updates', '#/posture/macos-updates', 'macOS updates']]") {
+	if !strings.Contains(string(app), "vulnerabilities: [['vulnerabilities', '#/posture/vulnerabilities', 'Vulnerabilities'], ['macos-updates', '#/posture/macos-updates', 'macOS updates'], ['third-party-apps', '#/posture/third-party-apps', '3rd-party apps']]") {
 		t.Error("macOS updates must be a tab next to Vulnerabilities")
 	}
 	if !strings.Contains(js, "href: '#/posture/macos-updates?' + mq.toString()") {

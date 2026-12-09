@@ -11,6 +11,7 @@ with `defer`:
 | `criteria.js` | The criteria builder (`window.OrdinodeCriteria`, frozen; `window.Ordinode` is frozen too, so it cannot be added there): Jamf-style rows that write the query, read saved queries back, a live count, the app picker, plain-words descriptions. See "Criteria builder" below. |
 | `dashlayout.js` | Dashboard layout, pure functions (`window.OrdinodeDashLayout`, frozen): widget sizes (`effectiveSize`, `isLegacy`), `move`, `toDashboard` (GET `DashboardData` → PUT `Dashboard`), `applyLayout`, `dropIndex` (where a dragged widget lands), `autoScrollStep`, the screen-reader sentences. Tested under node by `web/dashlayout_test.go` (the PUT body is decoded strictly into the Go types). Loaded before `fleet.js`. |
 | `fleet.js` | Security posture: Posture, Explore, Dashboards, Vulnerabilities, Device rules, the posture-only device page, Settings › Integrations & sources, and the record's **Posture** tab. Exposes `window.OrdinodeFleet` (charts and formatters) to `patching.js`. |
+| `apprisk.js` | Vulnerabilities › **3rd-party apps** (`#/posture/third-party-apps`): the app risk view (header bar, Application compliance overview, Applications inventory filters, Patch & vulnerability table, side panel). Uses `window.OrdinodeFleet` charts; loaded after `fleet.js`. |
 | `patching.js` | Findings (+ detail), Patch catalog, Remediation drafts, Update plans (list/new/edit/detail), End-user notifications, Reports › Evidence reports, and the record's **Patching** tab. |
 | `kbsynonyms.js` | Knowledge Base search synonyms (`window.OrdinodeKBSynonyms`, frozen groups of words and phrases, Jamf and Intune names included). |
 | `kbsearch.js` | Knowledge Base search, pure functions (`window.OrdinodeKBSearch`): splits articles into sections at their headings, `anchor()` (GitHub-style heading ids, shared with `help.js`), `buildIndex`, `search` (title > heading > text; prefix, one typo for 5+ letters, two for 9+, synonyms), `suggest`. Tested under node by `web/kbsearch_test.go`. |
@@ -197,6 +198,52 @@ deferred feature scripts can register their routes first.
   update" = `in (security_update, major_upgrade, unsupported)`), "macOS
   CVEs closed by update" and "Exploited macOS CVEs closed by update"
   (numbers). Starter dashboard "macOS updates" uses them.
+* **3rd-party apps (apprisk.js).** A tab next to Vulnerabilities and macOS
+  updates (`SUBNAV.vulnerabilities`, `#/posture/third-party-apps`; no new
+  sidebar entry). Header bar: platform (Windows · Mac · All, a segmented
+  control, `aria-pressed`), date range (All time / 7 / 30 / 90 days, sent as
+  `since=YYYY-MM-DD`), **Scan now** (`data-write`: admins only; `POST
+  /posture/scan`), **Patch policies** (placeholder), **Export** (CSV of the
+  filtered list), "Updated N min ago · NN% coverage" and the "N devices ·
+  synced with …" chip from `sources`. **Application compliance** (a
+  `<details>`, "Hide overview" remembered in localStorage): compliance donut
+  (Compliant / Outdated = `compliance.not_compliant` / Vulnerable / Unknown,
+  legend with counts and %, each a link that filters), 2×2 stat tiles (Total
+  applications, Outdated, Vulnerable, Devices affected; Outdated and
+  Vulnerable filter the table, `aria-pressed`), severity donut, CVSS
+  distribution bars. **Applications inventory**: search (app or CVE),
+  platform, status, severity, auto update, manageability, Reset filters; all
+  in the URL. Platform, range and search reload the whole page (the summary
+  follows them); the other filters reload the table only. Table: checkbox
+  (select all on the page), app (initials tile, publisher, devices), status
+  pill + hint, installed version (+N more), OS (generic icon + word, no vendor
+  logos), exposure (latest version in green + where it comes from), severity
+  pill + top CVE + "CVSS x · N applicable" + "Exploited" (KEV), Action. Pages
+  of 25/50/100 (`offset`, `limit`).
+  * **Placeholders until patching ships:** *Patch now*, *Bulk patch* and
+    *Patch policies* are `aria-disabled` (still focusable so the tooltip and
+    the screen-reader text "Coming with patching" reach everyone; a click
+    only shows that text). They never call the API.
+  * **Side panel** (info button): `role=dialog`, `aria-modal`, focus moves to
+    Close and comes back to the info button, Tab stays inside, Esc and the
+    backdrop close it. It shows the facts of the row, the CVEs (`cves` of the
+    devices answer when the API sends them, else the top CVE with a link to
+    Vulnerabilities, which now reads `?q=`), and the devices.
+* **Visual system (one look for every dashboard).** `style.css` starts with
+  design tokens (custom properties) for both themes: page `--bg`, panels
+  `--surface` (dark `#151B26` on `#0E131B`), `--border`, 14px `--radius`,
+  `--accent` (indigo primary buttons, white text ≥ 5:1), pill colours, and the
+  chart marks `--c-critical/high/medium/low/good/neutral/gray/track` (checked
+  for colour-vision separation; every mark also has a text label). Component
+  rules use only tokens, so the light theme matches. Shared components:
+  donut with gaps between slices + legend (counts and %), stat tiles with a
+  coloured icon square (`O.tileIcon(name, tone)`, `O.statTile(…, icon)`),
+  horizontal distribution bars (`.bars`), pills with a dot and a word
+  (`.pill-amber` added), small-caps table headers, segmented control. Every
+  dashboard widget type picks it up without a change to saved dashboards:
+  Pie/donut, Bars, Meters, Breakdown and Trend only through CSS; Number gets
+  an icon square coloured by its series colour (`TONE_ICON`). Tone `warn` is
+  orange (its menu label), `medium` is amber.
 * `update-plans/{id}` progress is turned back into an `UpdatePlan` the same way
   (`planBody`) for status changes (activate, pause, done).
 
@@ -247,6 +294,13 @@ New calls in **app.js**:
 * `GET /sources/{source}`
 * `POST /sources/sync` body `{"source":"intune","full":false}` or `{"full":false}`
 * `POST /feeds/refresh` (no body)
+
+**apprisk.js** (3rd-party apps; Atlas, dev/apps-api):
+
+* `GET /posture/app-risk` `?platform=all|windows|macos&q=&status=&severity=&auto_update=&manageable=&since=&sort=risk&offset=&limit=` (`/posture/apps` stays the App inventory)
+* `GET /posture/app-risk.csv?` (download, same filters plus `tz`)
+* `GET /posture/apps/{id}/devices` (side panel: `items` or `devices`, optional `cves`, `total`)
+* `POST /posture/scan` (admins; Scan now)
 
 **patching.js**:
 
