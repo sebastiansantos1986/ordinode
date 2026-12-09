@@ -419,3 +419,40 @@ func (fakePlanDeploy) PreviewWindowsRing(context.Context, string, int) (*core.Ri
 func (fakePlanDeploy) DeployWindowsRing(context.Context, string, int, core.WindowsRingDeploy) (*core.RingDeployment, error) {
 	return &core.RingDeployment{}, nil
 }
+
+// fakeAppPatch answers every AppPatchService call with something valid.
+type fakeAppPatch struct{}
+
+func (fakeAppPatch) Catalog(context.Context, bool) ([]core.PatchCatalogApp, error) {
+	return []core.PatchCatalogApp{{ID: "google-chrome-win", App: "google-chrome", Name: "Google Chrome", Platform: "windows"}}, nil
+}
+func (fakeAppPatch) PreviewJobs(_ context.Context, r core.CreatePatchJobsRequest) (*core.PatchJobsResult, error) {
+	return &core.PatchJobsResult{App: r.AppID, WouldCreate: 1}, nil
+}
+func (fakeAppPatch) CreateJobs(_ context.Context, r core.CreatePatchJobsRequest) (*core.PatchJobsResult, error) {
+	if r.AppID == "" || (!r.AllVulnerable && len(r.DeviceIDs) == 0) {
+		return nil, fmt.Errorf("app_id and device_ids: %w", core.ErrInvalid)
+	}
+	return &core.PatchJobsResult{App: r.AppID, Created: []core.PatchJob{{ID: "j1", AppID: r.AppID}}}, nil
+}
+func (fakeAppPatch) ListJobs(_ context.Context, f core.PatchJobFilter) ([]core.PatchJob, error) {
+	return []core.PatchJob{{ID: "j1", AppID: f.AppID}}, nil
+}
+func (fakeAppPatch) GetJob(_ context.Context, id string) (*core.PatchJob, error) {
+	return &core.PatchJob{ID: id}, nil
+}
+func (fakeAppPatch) CancelJob(_ context.Context, id string) (*core.PatchJob, error) {
+	return &core.PatchJob{ID: id, Status: core.PatchCanceled}, nil
+}
+func (fakeAppPatch) Settings(context.Context) (*core.PatchSettings, error) {
+	return &core.PatchSettings{}, nil
+}
+func (fakeAppPatch) SaveSettings(_ context.Context, in core.PatchSettings) (*core.PatchSettings, error) {
+	return &in, nil
+}
+func (fakeAppPatch) NextJob(context.Context, *core.Agent) (*core.AgentPatchJob, error) {
+	return nil, nil
+}
+func (fakeAppPatch) ReportJob(context.Context, *core.Agent, string, core.PatchJobReport) (*core.PatchJob, error) {
+	return nil, core.ErrNotFound
+}

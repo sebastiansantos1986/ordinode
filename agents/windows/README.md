@@ -9,7 +9,9 @@ A read-only PowerShell agent. Every hour (and at startup) it reports to Ordinode
 - installed apps (machine-wide and per-user) with versions and publishers
 - installed updates (KB numbers), BitLocker status, signed-in user, last reboot, pending reboot
 
-It never installs, removes or changes anything. It runs as the "Ordinode Agent" scheduled task under SYSTEM.
+It runs as the "Ordinode Agent" scheduled task under SYSTEM. Apart from **app updates an admin asks
+for** (see "App patching" below, only when the server runs with `MDM_APP_PATCHING=true`) it never
+installs, removes or changes anything.
 
 ## Install on a test PC
 
@@ -150,3 +152,27 @@ task's exit code (10 primary, 11 later, 12 no answer), so the agent never
 shares a writable file with the user. The primary button can open a link or
 start a normal restart in 60 seconds (`shutdown /r /t 60`, as the user).
 Reinstall with the new kit to get popups on PCs that already run the agent.
+
+## App patching
+
+When the server has app patching on (`MDM_APP_PATCHING=true`) and an admin clicks **Patch now** /
+**Bulk patch** for a catalog app (Chrome, Edge, Firefox, Zoom, VS Code, Git, PuTTY, Temurin...), the
+agent picks the job up at its next run (the 2-minute popup task starts the run early when a job is
+waiting) and:
+
+1. checks the job against its own rules (installer type msi/exe only, silent switches from a fixed
+   vocabulary, a signer name, a download URL on one of the hosts built into `OrdinodeAgent.ps1`);
+2. checks that a **machine-wide** copy of the app is installed and older than the target (per-user
+   copies in AppData are reported as `per_user_install` and left alone);
+3. downloads the vendor's installer over HTTPS (each redirect must stay on the built-in host list) to
+   `C:\ProgramData\Ordinode\patches\<job>` (SYSTEM and Administrators only);
+4. checks the SHA-256 when the vendor publishes one, and always the **Authenticode** signature: it must
+   be `Valid` and signed by the name the catalog gives (e.g. "Google LLC");
+5. if the app must close and is running, asks the signed-in user ("Update now" / "Later"; a "Patch
+   now" job only waits 5 minutes) and closes it the normal way in the user's session;
+6. runs `msiexec /i <file> /qn /norestart` or the signed .exe with its silent switches, checks the
+   installed version and reports it (plus "restart needed" for exit code 3010).
+
+Each step is reported to Ordinode (Patching › Jobs). `Install-OrdinodeAgent.ps1 -DisablePatching`
+turns app patching off on a PC. `Test-PatchLogic.ps1` checks the rules with PowerShell 7 (no Windows
+needed); `check-syntax.sh` parses every script.

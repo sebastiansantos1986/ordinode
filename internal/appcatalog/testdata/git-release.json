@@ -1,0 +1,12 @@
+{
+  "url": "https://api.github.com/repos/git-for-windows/git/releases/190000001",
+  "tag_name": "v2.47.1.windows.2",
+  "name": "Git for Windows 2.47.1(2)",
+  "draft": false,
+  "prerelease": false,
+  "assets": [
+    { "name": "Git-2.47.1.2-32-bit.exe", "browser_download_url": "https://github.com/git-for-windows/git/releases/download/v2.47.1.windows.2/Git-2.47.1.2-32-bit.exe", "digest": "sha256:1111111111111111111111111111111111111111111111111111111111111111" },
+    { "name": "Git-2.47.1.2-64-bit.exe", "browser_download_url": "https://github.com/git-for-windows/git/releases/download/v2.47.1.windows.2/Git-2.47.1.2-64-bit.exe", "digest": "sha256:c0ffee0000000000000000000000000000000000000000000000000000c0ffee" },
+    { "name": "PortableGit-2.47.1.2-64-bit.7z.exe", "browser_download_url": "https://github.com/git-for-windows/git/releases/download/v2.47.1.windows.2/PortableGit-2.47.1.2-64-bit.7z.exe" }
+  ]
+}

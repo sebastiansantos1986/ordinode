@@ -40,6 +40,7 @@ func withFleet(h *harness) *fleetFakes {
 	}
 	s.PlanDeploy = fakePlanDeploy{}
 	s.Popups = fakePopups{}
+	s.AppPatch = fakeAppPatch{}
 	if c, err := compliance.New(compliance.Config{Deployer: fakeComplianceDeployer{}, Intune: fakeIntuneBaselines{}, IntuneWrite: true}); err == nil {
 		s.Compliance = c
 	}
@@ -88,6 +89,10 @@ func routeBody(r FleetRoute) any {
 		return `{"device_id":"d1"}`
 	case "compliance/windows/baselines":
 		return `{"template_id":"66df8dce-0166-4b82-92f7-1f74e3ca17a3_4"}`
+	case "patching/jobs", "patching/jobs/preview":
+		return `{"app_id":"google-chrome","device_ids":"all_vulnerable","mode":"now"}`
+	case "patching/settings":
+		return `{"allow_jamf_deploy":false}`
 	case "compliance/jamf/setup":
 		return `{"baseline":"cis_lvl1","macos":"26","group_id":"7","check":true}`
 	}
@@ -612,4 +617,28 @@ func TestPostureOSUpdates(t *testing.T) {
 		wantError(t, h.do("GET", "/api/v1/posture/os-updates?"+bad, nil), 400, "bad_request")
 	}
 	wantError(t, h.do("GET", "/api/v1/posture/os-updates.csv?format=xlsx", nil), 400, "bad_request")
+}
+
+// App patching changes computers: admin users and the bootstrap token only,
+// never an API token (Shield).
+func TestAppPatchAdminRoutesRefuseAPITokens(t *testing.T) {
+	h := newHarness(t)
+	withFleet(h)
+	tok := withAuth("Bearer " + apiSecret)
+	n := 0
+	for _, r := range FleetRoutes {
+		if !strings.HasPrefix(r.Pattern, "patching/") || !r.AdminOnly {
+			continue
+		}
+		n++
+		if w := h.do(r.Method, routeURL(r), routeBody(r), tok); w.Code != http.StatusForbidden {
+			t.Errorf("API token %s %s: %d (want 403)", r.Method, r.Pattern, w.Code)
+		}
+		if w := h.do(r.Method, routeURL(r), routeBody(r)); w.Code/100 != 2 {
+			t.Errorf("bootstrap %s %s: %d %s", r.Method, r.Pattern, w.Code, w.Body.String())
+		}
+	}
+	if n < 5 {
+		t.Fatalf("only %d admin app patching routes", n)
+	}
 }

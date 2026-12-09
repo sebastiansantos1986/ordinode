@@ -1,0 +1,19 @@
+[
+  {
+    "binary": {
+      "architecture": "x64",
+      "image_type": "jdk",
+      "installer": {
+        "checksum": "8e7b6c5d4a3f2e1d0c9b8a7f6e5d4c3b2a1f0e9d8c7b6a5f4e3d2c1b0a9f8e7d",
+        "link": "https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.5%2B11/OpenJDK21U-jdk_x64_windows_hotspot_21.0.5_11.msi",
+        "name": "OpenJDK21U-jdk_x64_windows_hotspot_21.0.5_11.msi",
+        "size": 180000000
+      },
+      "os": "windows"
+    },
+    "release_link": "https://github.com/adoptium/temurin21-binaries/releases/tag/jdk-21.0.5%2B11",
+    "release_name": "jdk-21.0.5+11",
+    "vendor": "eclipse",
+    "version": { "build": 11, "major": 21, "minor": 0, "openjdk_version": "21.0.5+11-LTS", "security": 5, "semver": "21.0.5+11.0.LTS" }
+  }
+]

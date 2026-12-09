@@ -46,6 +46,10 @@ const (
 	PathAgentNotifications      = "/agent/v1/notifications"              // GET -> 200 {"items":[AgentNotification]}
 	PathAgentNotificationAck    = "/agent/v1/notifications/{id}/ack"     // POST -> 204
 	PathAgentNotificationAction = "/agent/v1/notifications/{id}/actions" // POST NotificationActionInput -> 201 (200 duplicate) NotificationAction
+	// App patching (internal/apppatch; 501 when patching is off).
+	PathAgentPatchJobs      = "/agent/v1/patch-jobs"             // prefix
+	PathAgentPatchNext      = "/agent/v1/patch-jobs/next"        // GET -> 200 AgentPatchJob | 204 nothing to do
+	PathAgentPatchJobReport = "/agent/v1/patch-jobs/{id}/report" // POST PatchJobReport -> 200 {"id","status"}; 409 job finished / no deferral left
 )
 
 // JoinURL joins the external base URL (e.g. "https://mdm.example.com" or

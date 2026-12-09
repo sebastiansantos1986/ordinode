@@ -23,6 +23,7 @@ const maxRawBytes = 64 << 10
 
 // fleetData holds the FleetStore tables (guarded by Store.mu).
 type fleetData struct {
+	patchJobs     map[string]*core.PatchJob // core.PatchJobStore (patchjobs.go)
 	agentTokens   map[string]*core.AgentEnrollmentToken
 	agents        map[string]*core.Agent
 	sourceRecords map[core.SourceKind]map[string]*core.SourceRecord
@@ -44,6 +45,7 @@ type setting struct {
 
 func newFleetData() fleetData {
 	return fleetData{
+		patchJobs:     map[string]*core.PatchJob{},
 		agentTokens:   map[string]*core.AgentEnrollmentToken{},
 		agents:        map[string]*core.Agent{},
 		sourceRecords: map[core.SourceKind]map[string]*core.SourceRecord{},
@@ -81,6 +83,11 @@ func (s *Store) deleteDeviceFleet(id string) {
 	for k, r := range s.fleet.remediations {
 		if r.DeviceID == id {
 			delete(s.fleet.remediations, k)
+		}
+	}
+	for k, j := range s.fleet.patchJobs {
+		if j.DeviceID == id {
+			delete(s.fleet.patchJobs, k)
 		}
 	}
 }

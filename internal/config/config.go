@@ -45,6 +45,8 @@
 // read once at start (mode 0600 recommended); setting both is an error.
 //
 //	MDM_AGENT_API                  agent_api                      true           serve the Ordinode Agent API under /agent/v1/
+//	MDM_APP_PATCHING               app_patching                   false          admins may patch catalog apps through the Ordinode Agent (agents download, verify and install)
+//	MDM_APP_PATCHING_TOOLS         app_patching_tools             false          app patching may also deploy through Jamf / Intune (also needs MDM_JAMF_DEPLOY / MDM_INTUNE_WRITE and the admin setting)
 //	MDM_POSTURE_STALE_DAYS         posture_stale_days             14             days without check-in before a device is stale (1..365)
 //	MDM_POSTURE_SYNC_MINUTES       posture_sync_minutes           30             connector sync interval (5..1440)
 //	MDM_POSTURE_MIN_MACOS          posture_min_macos              ""             flag Macs below this version (e.g. "15.0")
@@ -156,6 +158,15 @@ type Config struct {
 
 	// Ordinode Agent API (/agent/v1/).
 	AgentAPI bool `json:"agent_api"`
+	// AppPatching lets admins patch third-party catalog apps through the
+	// Ordinode Agent (MDM_APP_PATCHING; off by default: agents install
+	// software only when this is on). docs/plans/app-patching.md.
+	AppPatching bool `json:"app_patching"`
+	// AppPatchingTools lets app patching deploy through Jamf / Intune
+	// (MDM_APP_PATCHING_TOOLS; off by default). Its own flag: turning on
+	// MDM_JAMF_DEPLOY / MDM_INTUNE_WRITE for update plans or baselines must
+	// not also open app patching writes. The admin setting is still needed.
+	AppPatchingTools bool `json:"app_patching_tools"`
 
 	// Posture.
 	PostureStaleDays          int    `json:"posture_stale_days"`
@@ -352,6 +363,8 @@ var envVars = []envVar{
 	{"MDM_LOG_FORMAT", str(func(c *Config) *string { return &c.LogFormat })},
 
 	{"MDM_AGENT_API", boolean("MDM_AGENT_API", func(c *Config) *bool { return &c.AgentAPI })},
+	{"MDM_APP_PATCHING", boolean("MDM_APP_PATCHING", func(c *Config) *bool { return &c.AppPatching })},
+	{"MDM_APP_PATCHING_TOOLS", boolean("MDM_APP_PATCHING_TOOLS", func(c *Config) *bool { return &c.AppPatchingTools })},
 	{"MDM_POSTURE_STALE_DAYS", integer("MDM_POSTURE_STALE_DAYS", func(c *Config) *int { return &c.PostureStaleDays })},
 	{"MDM_POSTURE_SYNC_MINUTES", integer("MDM_POSTURE_SYNC_MINUTES", func(c *Config) *int { return &c.PostureSyncMinutes })},
 	{"MDM_POSTURE_MIN_MACOS", str(func(c *Config) *string { return &c.PostureMinMacOS })},

@@ -26,6 +26,7 @@ import (
 type HandlerConfig struct {
 	Agents        core.AgentService        // required
 	Notifications core.NotificationService // nil -> notification paths answer 501
+	Patches       core.AppPatchService     // nil -> patch-jobs paths answer 501
 	CA            pki.CA                   // required (Verify + template check)
 	// ClientCerts extracts the client certificate (TLS or trusted-proxy
 	// header mode), the same Extractor the MDM endpoints use.
@@ -154,6 +155,8 @@ var (
 	routeNotifications = route{http.MethodGet, (*Handler).notifications}
 	routeAck           = route{http.MethodPost, (*Handler).ack}
 	routeAction        = route{http.MethodPost, (*Handler).action}
+	routePatchNext     = route{http.MethodGet, (*Handler).patchNext}
+	routePatchReport   = route{http.MethodPost, (*Handler).patchReport}
 )
 
 // matchRoute maps an authenticated path to its route (and notification ID).
@@ -171,6 +174,15 @@ func matchRoute(path string) (route, string, bool) {
 		return routeCompliance, "", true
 	case core.PathAgentNotifications:
 		return routeNotifications, "", true
+	case core.PathAgentPatchNext:
+		return routePatchNext, "", true
+	}
+	if rest, ok := strings.CutPrefix(path, core.PathAgentPatchJobs+"/"); ok {
+		id, verb, ok := strings.Cut(rest, "/")
+		if !ok || verb != "report" || id == "" || len(id) > 128 || strings.Contains(id, "/") {
+			return route{}, "", false
+		}
+		return routePatchReport, id, true
 	}
 	rest, ok := strings.CutPrefix(path, core.PathAgentNotifications+"/")
 	if !ok {
@@ -399,6 +411,42 @@ func (h *Handler) action(w http.ResponseWriter, r *http.Request, a *core.Agent, 
 	writeJSON(w, status, act)
 }
 
+// patchNext answers the agent's next patch job (204: nothing to do).
+func (h *Handler) patchNext(w http.ResponseWriter, r *http.Request, a *core.Agent, _ string) {
+	if h.cfg.Patches == nil {
+		writeError(w, http.StatusNotImplemented, "not_implemented", "not implemented")
+		return
+	}
+	j, err := h.cfg.Patches.NextJob(r.Context(), a)
+	if err != nil {
+		h.fail(w, err)
+		return
+	}
+	if j == nil {
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	writeJSON(w, http.StatusOK, j)
+}
+
+// patchReport records the agent's progress or result for one of its jobs.
+func (h *Handler) patchReport(w http.ResponseWriter, r *http.Request, a *core.Agent, id string) {
+	if h.cfg.Patches == nil {
+		writeError(w, http.StatusNotImplemented, "not_implemented", "not implemented")
+		return
+	}
+	var rep core.PatchJobReport
+	if !decodeBody(w, r, &rep) {
+		return
+	}
+	j, err := h.cfg.Patches.ReportJob(r.Context(), a, id, rep)
+	if err != nil {
+		h.fail(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"id": j.ID, "status": j.Status})
+}
+
 // fail maps service errors (docs/merge-patchops.md §5.2). Messages of 401
 // and 5xx are generic; 401 never says why.
 func (h *Handler) fail(w http.ResponseWriter, err error) {
@@ -422,7 +470,7 @@ func (h *Handler) fail(w http.ResponseWriter, err error) {
 // publicMessage strips the package prefix and the sentinel suffix.
 func publicMessage(err error) string {
 	m := err.Error()
-	m = strings.TrimPrefix(m, "agentapi: ")
+	m = strings.TrimPrefix(strings.TrimPrefix(m, "agentapi: "), "apppatch: ")
 	for _, s := range []error{core.ErrInvalid, core.ErrConflict} {
 		m = strings.TrimSuffix(m, ": "+s.Error())
 	}

@@ -99,6 +99,7 @@ func Run(t *testing.T, newStore func(t *testing.T) core.Store) {
 		{"FleetSettings", fleet(settingTests)},
 		{"FleetMetrics", fleet(metricTests)},
 		{"FleetCascades", fleet(cascadeTests)},
+		{"PatchJobs", patchJobs(patchJobTests)},
 	}
 	for _, g := range groups {
 		t.Run(g.name, func(t *testing.T) {

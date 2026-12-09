@@ -10,6 +10,10 @@
   When the user clicks the primary button it does what that button says, as the user:
     url      opens the link (https, jamfselfservice, companyportal)
     restart  a normal Windows restart in 60 seconds (apps can still ask to save)
+  App update prompts (patch jobs) also carry close_processes: the app's process names. When the user
+  clicks "Update now" (or, for an update that cannot wait, when they click "In 5 minutes" and the 5
+  minutes are over, or nobody answers), the popup asks those apps to close the normal way
+  (CloseMainWindow: the app can still ask to save), in the user's own session. It never kills them.
 #>
 param([Parameter(Mandatory = $true)][string]$Data)
 $ErrorActionPreference = 'Stop'
@@ -90,6 +94,7 @@ $form.CancelButton = $later
 
 $seconds = 3600
 if ($n.wait -as [int]) { $seconds = [int]$n.wait }
+$shownAt = Get-Date
 $timer = New-Object System.Windows.Forms.Timer
 $timer.Interval = [Math]::Max(1000, $seconds * 1000)
 $timer.Add_Tick({ $script:choice = 12; $timer.Stop(); $form.Close() })
@@ -130,6 +135,22 @@ if ($script:choice -eq 10) {
     }
     'restart' {
       & "$env:SystemRoot\System32\shutdown.exe" /r /t 60 /c 'Restarting in 1 minute, as you asked. Save your work.' | Out-Null
+    }
+  }
+}
+# App update prompt: close the app politely in this (the user's) session.
+$close = @($n.close_processes | Where-Object { [string]$_ -match '^[A-Za-z0-9][A-Za-z0-9 ._+-]{0,60}$' })
+if ($close.Count -gt 0) {
+  $go = ($script:choice -eq 10) -or ($script:choice -eq 12 -and $n.close_on_timeout -eq $true) -or ($script:choice -eq 11 -and $n.close_on_later -eq $true)
+  if ($script:choice -eq 11 -and $go) {
+    # "In 5 minutes": wait out the rest of the announced time first.
+    $left = $seconds - [int]((Get-Date) - $shownAt).TotalSeconds
+    if ($left -gt 0) { Start-Sleep -Seconds ([Math]::Min($left, 3600)) }
+  }
+  if ($go) {
+    $session = (Get-Process -Id $PID).SessionId
+    foreach ($p in @(Get-Process -Name $close -ErrorAction SilentlyContinue | Where-Object { $_.SessionId -eq $session })) {
+      try { [void]$p.CloseMainWindow() } catch { }
     }
   }
 }
