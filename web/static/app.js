@@ -648,7 +648,7 @@
   // sidebar entry stays highlighted.
   var SUBNAV = {
     posture: [['posture', '#/posture', 'Overview'], ['explore', '#/posture/explore', 'Search'], ['rules', '#/posture/rules', 'Device rules']],
-    vulnerabilities: [['vulnerabilities', '#/posture/vulnerabilities', 'Vulnerabilities'], ['macos-updates', '#/posture/macos-updates', 'macOS updates']],
+    vulnerabilities: [['vulnerabilities', '#/posture/vulnerabilities', 'Vulnerabilities'], ['macos-updates', '#/posture/macos-updates', 'macOS updates'], ['third-party-apps', '#/posture/third-party-apps', '3rd-party apps']],
     'patch-tuesday': [['patch-tuesday', '#/patch-tuesday', 'Patch Tuesday'], ['findings', '#/findings', 'Findings'], ['catalog', '#/catalog', 'Patch catalog'], ['remediations', '#/remediations', 'Remediation drafts']],
     popups: [['popups', '#/popups', 'User popups'], ['notifications', '#/notifications', 'Patch notifications']],
     evidence: [['evidence', '#/reports/evidence', 'Evidence reports'], ['audit', '#/audit', 'Audit log']],
@@ -1005,17 +1005,17 @@
 
       var encSlot = h('section', { class: 'card', 'aria-labelledby': 'dash-enc' },
         h('h2', { id: 'dash-enc', text: 'Disk encryption' }), h('p', { class: 'muted', role: 'status', text: 'Loading inventory…' }));
-      var encTile = h('div', { class: 'stat' }, h('div', { class: 'stat-label', text: 'Disk encryption on' }),
+      var encTile = h('div', { class: 'stat has-icon' }, tileIcon('lock', 'green'), h('div', { class: 'stat-label', text: 'Disk encryption on' }),
         h('div', { class: 'stat-value', text: '…' }), h('div', { class: 'stat-sub', text: 'FileVault and BitLocker' }));
 
       var tiles = h('div', { class: 'stats' },
-        statTile('Computers', all.length + plus, mac + plus + ' macOS · ' + win + plus + ' Windows', '#/devices'),
-        statTile('Managed', managed + plus, 'Enrolled and accepting commands', '#/devices?status=enrolled'),
-        statTile('Checked in (24 h)', seen24 + plus, stale ? stale + ' managed not seen for 7+ days' : 'Every managed computer seen within 7 days', null),
-        statTile('Pending commands', pending.failed ? '—' : pending.list.length + (pending.more ? '+' : ''), 'Queued, sent or Not now', '#/commands?status=pending'),
+        statTile('Computers', all.length + plus, mac + plus + ' macOS · ' + win + plus + ' Windows', '#/devices', ['computer', 'blue']),
+        statTile('Managed', managed + plus, 'Enrolled and accepting commands', '#/devices?status=enrolled', ['check', 'green']),
+        statTile('Checked in (24 h)', seen24 + plus, stale ? stale + ' managed not seen for 7+ days' : 'Every managed computer seen within 7 days', null, ['pulse', stale ? 'amber' : 'green']),
+        statTile('Pending commands', pending.failed ? '—' : pending.list.length + (pending.more ? '+' : ''), 'Queued, sent or Not now', '#/commands?status=pending', ['terminal', 'gray']),
         encTile,
         posture ? statTile('Posture score', posture.summary && posture.summary.score != null ? posture.summary.score + ' / 100' : '—',
-          posture.summary && posture.summary.devices ? plural(posture.summary.devices, 'device') + ' across all sources' : 'No devices in any source yet', '#/posture') : null);
+          posture.summary && posture.summary.devices ? plural(posture.summary.devices, 'device') + ' across all sources' : 'No devices in any source yet', '#/posture', ['shield', 'blue']) : null);
       var riskCard = null;
       if (posture) {
         var risks = (posture.top_risks || []).slice(0, 5);
@@ -1113,9 +1113,31 @@
       h('a', { class: 'btn btn-primary', href: '#/enrollment' }, '+ Enroll computer'));
   }
 
-  function statTile(label, value, sub, href) {
-    var kids = [h('div', { class: 'stat-label', text: label }), h('div', { class: 'stat-value', text: String(value) }), sub ? h('div', { class: 'stat-sub', text: sub }) : null];
-    return href ? h('a', { class: 'stat', href: href }, kids) : h('div', { class: 'stat' }, kids);
+  // TILE_ICONS: the icons of stat tiles (decorative; the label says what
+  // the number is).
+  var TILE_ICONS = {
+    computer: ICON_COMPUTER,
+    apps: [['rect', { x: '4', y: '4', width: '6.5', height: '6.5', rx: '1.5' }], ['rect', { x: '13.5', y: '4', width: '6.5', height: '6.5', rx: '1.5' }], ['rect', { x: '4', y: '13.5', width: '6.5', height: '6.5', rx: '1.5' }], ['rect', { x: '13.5', y: '13.5', width: '6.5', height: '6.5', rx: '1.5' }]],
+    outdated: [['circle', { cx: '12', cy: '12', r: '8' }], ['path', { d: 'M12 7.5V12l3 2' }]],
+    shield: [['path', { d: 'M12 3.5 5 6v5.5c0 4.2 3 7.6 7 9 4-1.4 7-4.8 7-9V6z' }], ['path', { d: 'M12 8.5v4' }], ['path', { d: 'M12 15.6v.1' }]],
+    check: [['path', { d: 'M12 3.5 5 6v5.5c0 4.2 3 7.6 7 9 4-1.4 7-4.8 7-9V6z' }], ['path', { d: 'm9 12 2.2 2.2L15.5 10' }]],
+    lock: [['rect', { x: '5', y: '10.5', width: '14', height: '9.5', rx: '2' }], ['path', { d: 'M8 10.5V8a4 4 0 0 1 8 0v2.5' }]],
+    pulse: [['path', { d: 'M3 12h4l2.5-6 5 12 2.5-6h4' }]],
+    clock: [['circle', { cx: '12', cy: '12', r: '8' }], ['path', { d: 'M12 7.5V12l3 2' }]],
+    terminal: [['rect', { x: '3.5', y: '5', width: '17', height: '14', rx: '2' }], ['path', { d: 'm7.5 10 2.5 2-2.5 2M12.5 15h4' }]],
+    chart: [['path', { d: 'M4 20V10M10 20V4M16 20v-7M21 20H3' }]],
+    unknown: [['circle', { cx: '12', cy: '12', r: '8' }], ['path', { d: 'M9.8 9.6a2.3 2.3 0 0 1 4.4.9c0 1.5-2.2 2-2.2 3.2M12 16.4v.1' }]]
+  };
+  // tileIcon: the coloured icon square of a stat tile. tone: blue, amber,
+  // orange, red, green or gray.
+  function tileIcon(name, tone) {
+    return h('span', { class: 'tile-icon ic-' + (tone || 'gray'), 'aria-hidden': 'true' }, svg(TILE_ICONS[name] || TILE_ICONS.chart, 20));
+  }
+  // statTile: a number tile. icon (optional): [name, tone] for tileIcon.
+  function statTile(label, value, sub, href, icon) {
+    var kids = [icon ? tileIcon(icon[0], icon[1]) : null, h('div', { class: 'stat-label', text: label }), h('div', { class: 'stat-value', text: String(value) }), sub ? h('div', { class: 'stat-sub', text: sub }) : null];
+    var cls = 'stat' + (icon ? ' has-icon' : '');
+    return href ? h('a', { class: cls, href: href }, kids) : h('div', { class: cls }, kids);
   }
 
   // ---------------------------------------------------------------------
@@ -2693,7 +2715,7 @@
     plural: plural, yesNo: yesNo, onOff: onOff, api: api, get: get, items: items, enc: enc, soft: soft, toast: toast, errMsg: errMsg,
     copyText: copyText, secretBox: secretBox, isViewer: isViewer, applyRole: applyRole, crumbs: crumbs,
     pageHead: pageHead, busy: busy, actionButton: actionButton, menuButton: menuButton, openConfirm: openConfirm,
-    newToggle: newToggle, kvGrid: kvGrid, present: present, csvCell: csvCell, short: short, statTile: statTile,
+    newToggle: newToggle, kvGrid: kvGrid, present: present, csvCell: csvCell, short: short, statTile: statTile, tileIcon: tileIcon,
     sevColor: sevColor, notAvailable: notAvailable, isUnavailable: isUnavailable, download: download, saveBlob: saveBlob,
     render: render, setQuery: setQuery, currentPath: currentPath, nextId: nextId, rovingKeys: rovingKeys,
     managedState: managedState, deviceName: deviceName, loadInfo: loadInfo,

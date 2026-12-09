@@ -80,10 +80,15 @@
     var r = 15.9155, c = 100; // circumference 100 makes dash lengths percentages
     var off = 25;
     var kids = [s('circle', { cx: 21, cy: 21, r: r, class: 'ring-bg' })];
+    // A small gap (the surface shows through) separates slices when there
+    // are several; tiny slices keep at least a sliver.
+    var slices = series.filter(function (x) { return x.count > 0; }).length;
+    var gap = slices > 1 ? 0.9 : 0;
     series.forEach(function (x) {
       if (!x.count || !total) return;
       var len = (x.count / total) * c;
-      kids.push(s('circle', { cx: 21, cy: 21, r: r, class: 'ring tone-' + (x.tone || 'neutral'), 'stroke-dasharray': len.toFixed(2) + ' ' + (c - len).toFixed(2), 'stroke-dashoffset': off.toFixed(2) }));
+      var drawn = Math.max(0.4, len - gap);
+      kids.push(s('circle', { cx: 21, cy: 21, r: r, class: 'ring tone-' + (x.tone || 'neutral'), 'stroke-dasharray': drawn.toFixed(2) + ' ' + (c - drawn).toFixed(2), 'stroke-dashoffset': off.toFixed(2) }));
       off -= len;
       if (off < 0) off += c;
     });
@@ -120,7 +125,7 @@
   // columns draws vertical bars (one per series) with counts and labels.
   function columns(series, label, hrefFn) {
     var max = Math.max.apply(null, series.map(function (x) { return x.count || 0; }).concat([1]));
-    var n = Math.max(1, series.length), W = 100 * n, H = 120, gap = 18, bw = (W - gap * (n + 1)) / n;
+    var n = Math.max(1, series.length), W = 100 * n, H = 120, gap = 44, bw = (W - gap * (n + 1)) / n;
     var kids = [];
     series.forEach(function (x, i) {
       var hgt = Math.max(2, Math.round(((x.count || 0) / max) * (H - 4)));
@@ -306,16 +311,17 @@
 
       var behindInstalls = data.behind_installs || 0;
       var kpis = [
-        ['Disk encrypted', sum.encrypted_pct, nf(data.unencrypted) + ' unencrypted', '#/posture/explore?q=' + enc('e/ Device f/ Encrypted = false')],
-        ['Intune compliant', sum.compliant_pct, nf(data.noncompliant) + ' non-compliant', null],
-        ['OS current', sum.os_current_pct, nf(data.os_unsupported) + ' unsupported', null],
-        ['Checked in ≤ 7 days', sum.checked_in_7d_pct, 'Stale after ' + (settings.stale_days || 14) + ' days', null],
-        ['Apps current', sum.apps_current_pct, nf(behindInstalls) + ' outdated installs', '#/findings']
+        ['Disk encrypted', sum.encrypted_pct, nf(data.unencrypted) + ' unencrypted', '#/posture/explore?q=' + enc('e/ Device f/ Encrypted = false'), 'lock'],
+        ['Intune compliant', sum.compliant_pct, nf(data.noncompliant) + ' non-compliant', null, 'check'],
+        ['OS current', sum.os_current_pct, nf(data.os_unsupported) + ' unsupported', null, 'computer'],
+        ['Checked in ≤ 7 days', sum.checked_in_7d_pct, 'Stale after ' + (settings.stale_days || 14) + ' days', null, 'pulse'],
+        ['Apps current', sum.apps_current_pct, nf(behindInstalls) + ' outdated installs', '#/findings', 'apps']
       ];
       var kpiRow = h('div', { class: 'stats' }, kpis.map(function (k) {
-        var kids = [h('div', { class: 'stat-label', text: k[0] }), h('div', { class: 'stat-value', text: pct(k[1]) }), meter(k[1], meterColor(k[1])),
+        var mc = meterColor(k[1]);
+        var kids = [O.tileIcon(k[4], mc === 'orange' ? 'amber' : mc), h('div', { class: 'stat-label', text: k[0] }), h('div', { class: 'stat-value', text: pct(k[1]) }), meter(k[1], mc),
           h('div', { class: 'stat-sub', text: k[1] == null ? 'No data from connected sources' : k[2] })];
-        return k[3] ? h('a', { class: 'stat', href: k[3] }, kids) : h('div', { class: 'stat' }, kids);
+        return k[3] ? h('a', { class: 'stat has-icon', href: k[3] }, kids) : h('div', { class: 'stat has-icon' }, kids);
       }));
 
       // Top risks.
@@ -1310,6 +1316,11 @@
     slot.scrollIntoView({ block: 'start' });
   }
 
+  // Number widgets get the icon square of the visual system, coloured by
+  // the series colour.
+  var TONE_ICON = { good: 'green', bad: 'red', warn: 'orange', neutral: 'blue' };
+  var NUMBER_ICON = { good: 'check', bad: 'shield', warn: 'outdated', neutral: 'computer' };
+
   // renderWidget draws an evaluated widget.
   function renderWidget(w) {
     if (w.error) return h('p', { class: 'error-box', text: w.error });
@@ -1319,8 +1330,8 @@
     var link = function (s2) { return s2.query ? exploreHref(s2.query) : null; };
     switch (w.type) {
       case 'number':
-        return [h('div', { class: 'big-num' }, h('a', { href: link(first), text: nf(first.count) }),
-          first.change != null ? h('span', { class: 'delta ' + (first.change > 0 ? 'up' : first.change < 0 ? 'down' : ''), text: (first.change > 0 ? '+' : '') + first.change + (first.change_since ? ' since ' + shortDate(first.change_since) : '') }) : null),
+        return [h('div', { class: 'big-num-row' }, O.tileIcon(NUMBER_ICON[first.tone] || 'chart', TONE_ICON[first.tone] || 'blue'), h('div', { class: 'big-num' }, h('a', { href: link(first), text: nf(first.count) }),
+          first.change != null ? h('span', { class: 'delta ' + (first.change > 0 ? 'up' : first.change < 0 ? 'down' : ''), text: (first.change > 0 ? '+' : '') + first.change + (first.change_since ? ' since ' + shortDate(first.change_since) : '') }) : null)),
           first.description ? h('p', { class: 'card-note', text: first.description }) : null, note];
       case 'donut':
         var ds = series.map(function (s2) { return { label: s2.label, count: s2.count, tone: s2.tone || 'neutral', query: s2.query }; });
@@ -1385,14 +1396,14 @@
       var kev = list.filter(function (v) { return v.kev; }).length;
       var crit = list.filter(function (v) { return String(v.severity).toLowerCase() === 'critical'; }).length;
       var tiles = h('div', { class: 'stats' },
-        O.statTile('Unique CVEs', nf(sum.unique), nf(sum.total) + ' open findings', null),
-        O.statTile('Critical', nf(crit), 'CVEs rated critical', null),
-        O.statTile('Known exploited', nf(kev), 'In the CISA KEV catalog', null),
-        O.statTile('Devices reporting', nf(sum.devices_reporting), 'with vulnerability data', null));
+        O.statTile('Unique CVEs', nf(sum.unique), nf(sum.total) + ' open findings', null, ['shield', 'blue']),
+        O.statTile('Critical', nf(crit), 'CVEs rated critical', null, ['shield', crit ? 'red' : 'gray']),
+        O.statTile('Known exploited', nf(kev), 'In the CISA KEV catalog', null, ['pulse', kev ? 'orange' : 'gray']),
+        O.statTile('Devices reporting', nf(sum.devices_reporting), 'with vulnerability data', null, ['computer', 'gray']));
       var feeds = (rep.feeds || []).concat(rep.intel || [], rep.source && rep.source.name ? [Object.assign({ kind: 'crowdstrike' }, rep.source)] : []);
       var feedLine = feedsLine(feeds);
 
-      var qText = h('input', { type: 'search', placeholder: 'Search CVE, product or KB', 'aria-label': 'Search vulnerabilities' });
+      var qText = h('input', { type: 'search', placeholder: 'Search CVE, product or KB', 'aria-label': 'Search vulnerabilities', value: ctx.query.get('q') || '' });
       var sev = select([['', 'All severities'], ['critical', 'Critical'], ['high', 'High'], ['medium', 'Medium'], ['low', 'Low']], '', { 'aria-label': 'Severity' });
       var expl = select([['', 'Any exploit status'], ['kev', 'Known exploited (CISA KEV)'], ['available', 'Exploit available or worse']], '', { 'aria-label': 'Exploitation' });
       var src = select([['', 'All sources'], ['crowdstrike', 'CrowdStrike'], ['ordinode', 'Ordinode scanner'], ['nvd', 'Ordinode: apps (NIST NVD)'],
@@ -2549,8 +2560,11 @@
       shown = PAGE; load();
     }
     function pct(c) { return c && c.pct != null ? c.pct.toFixed(c.pct % 1 ? 1 : 0) + '%' : '—'; }
+    var ENC_ICON = { Encrypted: ['lock', 'green'], 'Not encrypted': ['shield', 'red'], 'In progress': ['clock', 'amber'], Unknown: ['unknown', 'gray'] };
     function stat(label, value, sub, onClick, tone) {
-      var el = h(onClick ? 'button' : 'div', { type: onClick ? 'button' : null, class: 'stat' + (onClick ? ' stat-link' : '') + (tone ? ' stat-' + tone : ''), onClick: onClick || null },
+      var ic = ENC_ICON[label];
+      var el = h(onClick ? 'button' : 'div', { type: onClick ? 'button' : null, class: 'stat' + (ic ? ' has-icon' : '') + (onClick ? ' stat-link' : '') + (tone ? ' stat-' + tone : ''), onClick: onClick || null },
+        ic ? O.tileIcon(ic[0], label === 'Not encrypted' && tone !== 'bad' ? 'gray' : ic[1]) : null,
         h('div', { class: 'stat-label', text: label }), h('div', { class: 'stat-value', text: value }), sub ? h('div', { class: 'stat-sub', text: sub }) : null);
       return el;
     }
@@ -2879,5 +2893,5 @@
   O.route(/^\/settings\/sources\/([^/]+)$/, viewSource, 'sources', 'Integration');
 
   // Shared with patching.js.
-  window.OrdinodeFleet = { sevPill: sevPill, riskText: riskText, osLabel: osLabel, nf: nf, pct: pct, donut: donut, legend: legend, lineChart: lineChart, barList: barList, w5: w5, fleetDeviceHref: fleetDeviceHref, exploreHref: exploreHref };
+  window.OrdinodeFleet = { columns: columns, meters: meters, shown: shown, sevPill: sevPill, riskText: riskText, osLabel: osLabel, nf: nf, pct: pct, donut: donut, legend: legend, lineChart: lineChart, barList: barList, w5: w5, fleetDeviceHref: fleetDeviceHref, exploreHref: exploreHref };
 })();
