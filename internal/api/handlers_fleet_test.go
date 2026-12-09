@@ -14,6 +14,7 @@ import (
 	"testing"
 
 	"github.com/sebastiansantos1986/ordinode/internal/core"
+	"github.com/sebastiansantos1986/ordinode/internal/posture"
 )
 
 type fleetFakes struct {
@@ -46,12 +47,19 @@ func withFleet(h *harness) *fleetFakes {
 		return AgentInstallInfo{ServerURL: "https://x", MacOSURL: "https://x/agent/download/macos.sh", MacOSSHA256: "abc123"}
 	}
 	h.api.cfg.AgentLinks = &fakeLinks{links: []PendingAgentLink{{AgentID: "x1", DeviceID: "ph", CandidateDeviceID: "cand"}}}
+	// One app, so posture/app-risk/{id}/devices has an ID to serve.
+	f.posture.snap = &core.PostureSnapshot{Devices: []core.FleetDevice{{ID: "x1", Hostname: "PC-0001", Platform: "windows",
+		AppsSource: core.SourceAgent, Apps: []core.SourceApp{{Name: "Example App", Version: "1.0"}}}}}
 	return f
 }
 
 // routeURL instantiates a FleetRoute pattern.
 func routeURL(r FleetRoute) string {
-	p := strings.NewReplacer("{id}", "x1", "{source}", "jamf", "{ring}", "1").Replace(r.Pattern)
+	id := "x1"
+	if strings.HasSuffix(r.Pattern, "/{id}/devices") && strings.HasPrefix(r.Pattern, "posture/app") {
+		id = url.PathEscape(posture.AppRiskID("windows", "Example App"))
+	}
+	p := strings.NewReplacer("{id}", id, "{source}", "jamf", "{ring}", "1").Replace(r.Pattern)
 	url := core.PathAPIPrefix + p
 	switch r.Pattern {
 	case "reports/evidence":

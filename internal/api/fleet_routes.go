@@ -68,6 +68,16 @@ var FleetRoutes = []FleetRoute{
 	{"POST", "compliance/windows/baselines", "Compliance", "{template_id} (admin)", "WindowsBaselineCreateResult; 501 unless MDM_INTUNE_WRITE", true},
 	{"GET", "posture/apps", "Posture", "?name=&app=&version=&platform=&show=&sort=&offset=&limit=", "AppInventoryResult", false},
 	{"GET", "posture/apps.csv", "Posture", "?name=&app=&version=&platform=&show=&tz=", "text/csv", false},
+	// 3rd-party apps vulnerability & patch view (handlers_apprisk.go). posture/apps
+	// and posture/apps.csv serve it too when the request has sort=risk (or q,
+	// status, severity, auto_update, manageable); otherwise the App inventory.
+	{"GET", "posture/app-risk", "Posture", "?platform=all|windows|macos&q=&status=&severity=&auto_update=&manageable=&sort=risk|name|devices|cvss|cves&offset=&limit=", "AppRiskResult + scan", false},
+	{"GET", "posture/app-risk.csv", "Posture", "same filters as posture/app-risk", "text/csv", false},
+	{"GET", "posture/app-risk/summary", "Posture", "?platform=", "AppRiskResult without items (dashboard widgets)", false},
+	{"GET", "posture/app-risk/{id}/devices", "Posture", "?offset=&limit=", "AppRiskDevicesResult (404 unknown app id)", false},
+	{"GET", "posture/apps/{id}/devices", "Posture", "?offset=&limit=", "AppRiskDevicesResult (404 unknown app id)", false},
+	{"POST", "posture/scan", "Posture+Sources+Feeds", "{}", "202 scan job (one scan per 5 minutes; throttled=true otherwise)", false},
+	{"GET", "posture/scan", "Posture", "", "scan job (status idle when none ran)", false},
 	{"GET", "posture/app-paths.csv", "Posture", "?app=|rule=&platform=&show=&tz=", "text/csv", false},
 	{"GET", "posture/config", "Posture", "", "FleetConfigSummary", false},
 	{"PUT", "posture/software-rules", "Posture", `{"items":[SoftwareRule]}`, `{"items":[SoftwareRule]}`, false},
