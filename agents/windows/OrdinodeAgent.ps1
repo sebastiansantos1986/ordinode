@@ -740,7 +740,7 @@ function Assert-PatchJob($Job) {
   if ($Job.installer.type -notin @('msi', 'exe')) { $problems.Add('installer type') }
   foreach ($a in @($Job.installer.args)) { if ($null -ne $a -and [string]$a -cnotmatch $PatchArgPattern) { $problems.Add("argument $a") } }
   foreach ($p in @($Job.installer.msi_properties)) { if ($null -ne $p -and [string]$p -cnotmatch $PatchMsiPropPattern) { $problems.Add("msi property $p") } }
-  if ($Job.installer.type -eq 'exe' -and @($Job.installer.args).Count -eq 0) { $problems.Add('silent arguments') }
+  if ($Job.installer.type -eq 'exe' -and @($Job.installer.args | Where-Object { $_ }).Count -eq 0) { $problems.Add('silent arguments') }
   if (@($Job.signer_subjects | Where-Object { $_ }).Count -eq 0) { $problems.Add('signer') }
   if (-not $Job.display_name) { $problems.Add('display_name') }
   if ($Job.sha256 -and [string]$Job.sha256 -notmatch '^[0-9a-f]{64}$') { $problems.Add('sha256') }
@@ -970,7 +970,8 @@ function Invoke-PatchJob($Job, $Certificate) {
     Assert-PatchJob $Job
     Send-PatchProgress $Job 'checking' 0 $Certificate
     $arch = switch ($env:PROCESSOR_ARCHITECTURE) { 'AMD64' { 'x64' } 'ARM64' { 'arm64' } default { 'x86' } }
-    if (@($Job.arch).Count -gt 0 -and ($arch -notin @($Job.arch))) { Stop-Patch 'unsupported_architecture' "This PC is $arch; the installer is for $(@($Job.arch) -join ', ')" }
+    $archs = @($Job.arch | Where-Object { $_ })
+    if ($archs.Count -gt 0 -and ($arch -notin $archs)) { Stop-Patch 'unsupported_architecture' "This PC is $arch; the installer is for $($archs -join ', ')" }
     $copies = Get-PatchInstalled $Job
     $machine = @($copies | Where-Object { $_.scope -eq 'machine' })
     if ($machine.Count -eq 0) {

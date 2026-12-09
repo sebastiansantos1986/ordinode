@@ -73,6 +73,14 @@ foreach ($name in $bad.Keys) {
   Check ((Get-Code { Assert-PatchJob $job }) -eq 'bad_job') "rejects: $name"
 }
 
+# Jobs as the server sends them (JSON; empty lists are left out).
+$fromServer = '{"id":"j-1","app_id":"git-win","name":"Git for Windows","mode":"now","target_version":"2.47.1","download_url":"https://github.com/git-for-windows/git/releases/download/v2.47.1.windows.2/Git-2.47.1.2-64-bit.exe","sha256":"c0ffee0000000000000000000000000000000000000000000000000000c0ffee","max_bytes":1073741824,"installer":{"type":"exe","args":["/VERYSILENT","/NORESTART","/NOCANCEL","/SP-","/SUPPRESSMSGBOXES"]},"signer_subjects":["Johannes Schindelin"],"display_name":"^Git( version [0-9.]+)?$","publisher":"^The Git Development Community$","arch":["x64"],"processes":["git-bash","git-gui"],"close":"never","can_defer":false,"deferrals_left":0,"prompt_title":"Update Git for Windows","prompt_body":"..."}' | ConvertFrom-Json
+Check ((Get-Code { Assert-PatchJob $fromServer }) -eq '') 'a server job (JSON) passes'
+$noArgs = '{"id":"j-2","name":"x","target_version":"1.0","download_url":"https://dl.google.com/x.exe","max_bytes":1000,"installer":{"type":"exe"},"signer_subjects":["Google LLC"],"display_name":"^x$","close":"never"}' | ConvertFrom-Json
+Check ((Get-Code { Assert-PatchJob $noArgs }) -eq 'bad_job') 'an exe job without args (field left out) is refused'
+$noArch = '{"id":"j-3","name":"x","target_version":"1.0","download_url":"https://dl.google.com/x.msi","max_bytes":1000,"installer":{"type":"msi"},"signer_subjects":["Google LLC"],"display_name":"^x$","close":"never"}' | ConvertFrom-Json
+Check ((Get-Code { Assert-PatchJob $noArch }) -eq '') 'an msi job without arch / properties (fields left out) passes'
+
 # A download from a host that is not allowed is refused before connecting.
 $j = New-Job; $j.download_url = 'https://evil.example/chrome.msi'
 Check ((Get-Code { Get-PatchDownload $j (Join-Path $tmp 'x.msi') $null }) -eq 'host_not_allowed') 'download refuses an unknown host'
