@@ -53,8 +53,11 @@ build() {
 	elif command -v docker >/dev/null 2>&1; then
 		local out
 		out=$(mktemp -d)
-		sudo -n docker run --rm -e CGO_ENABLED=0 -e GOFLAGS=-buildvcs=false -v "$REPO_DIR:/src:ro" -v "$out:/out" -w /src "$GO_IMAGE" \
-			go build -trimpath -o /out/ordinode-demo-data ./cmd/demo-data
+		# The generator is stdlib-only: no network, no toolchain download.
+		sudo -n docker run --rm --network none -e CGO_ENABLED=0 -e GOTOOLCHAIN=local -e GOFLAGS=-buildvcs=false \
+			-v "$REPO_DIR:/src:ro" -v "$out:/out" -w /src "$GO_IMAGE" \
+			go build -trimpath -o /out/ordinode-demo-data ./cmd/demo-data ||
+			{ sudo -n rm -rf "$out"; die "the docker build of the generator failed"; }
 		sudo -n chown "$(id -u):$(id -g)" "$out/ordinode-demo-data"
 		mv "$out/ordinode-demo-data" "$BIN.new"
 		rmdir "$out"

@@ -328,12 +328,13 @@ The same lines are in `deploy/docker-compose.yml`, commented out.
    `MDM_JAMF_DEPLOY`, `MDM_INTUNE_WRITE`, `MDM_APP_PATCHING_TOOLS`), any
    `env_file` or config-file key that sets them, and the mounted secret
    files; add the two lines above.
-3. Remove what the live connectors already stored. Records are replaced at
-   the first file sync, but saved connector state, posture history and
-   settings built from real data stay until deleted:
-   `DELETE FROM source_records; DELETE FROM source_states; DELETE FROM metric_points;`
-   (review `settings`, `audit_events`, `update_plans` and `remediations`
-   too), or start from an empty database.
+3. Start the demo on an **empty database** (recommended: the old one
+   stays untouched as a backup and switching back is one line; see
+   "On the production server" below). The server creates the schema on
+   an empty database at start. Purging the old database in place
+   (`DELETE FROM source_records; DELETE FROM source_states; DELETE FROM
+   metric_points;`, then review `settings`, `audit_events`,
+   `update_plans` and `remediations`) is possible but not reversible.
 4. Restart and check: the start log says "sources read local files; the
    live Jamf, Intune and CrowdStrike connectors are off", the
    `starting ordinode` line shows `config.jamf=false config.intune=false
@@ -343,3 +344,67 @@ The same lines are in `deploy/docker-compose.yml`, commented out.
    "… (file)" with scope "local file".
 5. Delete the vendor API clients / secrets on the vendor side when they
    are no longer needed anywhere.
+
+### On the production server
+
+The production server runs the compose project in `~/ordinode-run` (service
+`ordinode`, docs/OPERATIONS.md), not `deploy/docker-compose.yml`. Its
+settings live in `~/ordinode-run/docker-compose.override.yml`, and `.env`
+sets `COMPOSE_FILE` (to add `docker-compose.memory.yml`). With
+`COMPOSE_FILE` set, Compose reads **only** the files listed there, so the
+override applies only if it is in that list: check before and after every
+change with
+
+```sh
+cd ~/ordinode-run
+grep COMPOSE_FILE .env
+sudo docker compose config ordinode | grep -E 'MDM_(JAMF|INTUNE|CROWDSTRIKE|APP_PATCHING|DEMO|POSTGRES|ORG_NAME|APNS)|/data|/demo-data'
+```
+
+The second command must show `MDM_DEMO_DATA_DIR` and the `/demo-data`
+mount, and no `MDM_JAMF_*`, `MDM_INTUNE_*`, `MDM_CROWDSTRIKE_*` (except
+`MDM_CROWDSTRIKE_INCLUDE_SERVERS`) or `MDM_APP_PATCHING_TOOLS` line.
+Commented-out lines are fine.
+
+1. Run `ordinode-demo-data-daily` once (day 0) and install the cron line
+   or timer above.
+2. Keep a copy of the last real database outside the backup rotation
+   (`sudo systemctl start ordinode-backup.service`, then copy the newest
+   `/var/backups/ordinode/ordinode-YYYYMMDD.sql.gz` somewhere it is not
+   deleted after 14 days).
+3. Create the empty database next to the old one, in the same Postgres
+   container:
+   `sudo docker compose exec postgres createdb -U mdm mdm_demo`
+   (user `mdm` as in `deploy/docker-compose.yml`; use the user of the
+   current `MDM_POSTGRES_DSN`).
+4. In `docker-compose.override.yml`, under `services: ordinode:`, add
+   `MDM_DEMO_DATA_DIR: /demo-data`, set `MDM_POSTGRES_DSN` to the current
+   DSN with the database name `mdm_demo` instead of `mdm`, and add the
+   volume `/home/ubuntu/ordinode-demo-data:/demo-data:ro`. Also give the
+   server a fresh data volume (for example `mdmdata-demo:/data`, declared
+   under the top-level `volumes:`): the data directory is not in the
+   database and still holds the old certificate authority (its subject
+   carries the `MDM_ORG_NAME` it was created with and is served at
+   `/agent/download/ca.pem`), the Setup preview workflows admins wrote
+   (`setup/setup.json`) and the auto-TLS certificate. Review
+   `MDM_ORG_NAME`, `MDM_APNS_*`, `MDM_PROFILE_SIGNING_*` and
+   `MDM_SERVER_URL` for values that name a real organization.
+5. `sudo docker compose up -d` and run the checks of step 4 above.
+6. Create the first admin account at once: with no console user, the
+   console shows *Create the first admin account*, which asks for the
+   bootstrap token `MDM_ADMIN_TOKEN` (or use `POST /api/v1/auth/setup`,
+   README). Users and API tokens of the old database do not exist in the
+   new one: for `ORDINODE_URL` / `ORDINODE_TOKEN_FILE` create a new API
+   token (90 days by default, at most 365) or leave them unset.
+7. Agents and devices enrolled in the old database are unknown to the new
+   one: their requests are refused (401) and they cannot re-enroll
+   without an enrollment token created in the new database.
+
+Backups: `ordinode-backup` keeps dumping the database named by the
+Postgres container's `POSTGRES_DB` (the old `mdm`). To back up the demo
+instead, set `ORDINODE_DB_NAME=mdm_demo` in `/etc/default/ordinode-backup`
+(`ordinode-restore` then restores into `mdm_demo` too).
+
+Switching back: remove the lines added in step 4 (and uncomment the live
+connector settings), `sudo docker compose up -d`; the old database and
+data volume were not changed.
