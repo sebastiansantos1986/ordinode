@@ -126,6 +126,7 @@ func (c *Config) liveConnectorSettings() []string {
 		{"crowdstrike_base_url", c.CrowdStrikeBaseURL != ""},
 		{"jamf_deploy", c.JamfDeploy},
 		{"intune_write", c.IntuneWrite},
+		{"app_patching_tools", c.AppPatchingTools},
 	} {
 		if s.set {
 			out = append(out, s.key)
@@ -135,8 +136,9 @@ func (c *Config) liveConnectorSettings() []string {
 }
 
 // validateFileSources: file sources are exclusive with every live
-// connector setting (and with Jamf / Intune writes), so a server in demo
-// mode can never reach a real tenant.
+// connector setting (and with Jamf / Intune writes, including app
+// patching through them), so a server in demo mode can never reach a real
+// tenant.
 func (c *Config) validateFileSources(bad func(key, format string, args ...any)) {
 	if !c.FileSourcesConfigured() {
 		return

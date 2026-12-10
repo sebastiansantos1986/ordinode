@@ -26,8 +26,8 @@ File sources (synthetic demo data, `docs/DEMO-DATA.md`):
 `crowdstrike.NewFile({Path: <dir>/crowdstrike.json, IncludeServers})`;
 `jamf_file`, `intune_file`, `crowdstrike_file` (`MDM_*_FILE`) set one file
 each. In file mode `internal/server` builds no live connector, and config
-validation fails when any live connector setting, `jamf_deploy` or
-`intune_write` is also set.
+validation fails when any live connector setting, `jamf_deploy`,
+`intune_write` or `app_patching_tools` is also set.
 
 Build a connector only when its `Config.Configured()` is true; `New` returns
 `ErrInvalid` otherwise. The Go zero value of `IncludeApps`, `CollectApps` and

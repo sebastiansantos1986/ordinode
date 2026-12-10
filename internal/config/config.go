@@ -84,8 +84,9 @@
 // File sources (synthetic demo data, docs/DEMO-DATA.md). When any of these
 // is set the three sources are read from local JSON files instead of the
 // vendor APIs: every live connector setting above (URLs, IDs, secrets,
-// cloud) and MDM_JAMF_DEPLOY / MDM_INTUNE_WRITE must then be unset, or the
-// server refuses to start. File sources never write anywhere.
+// cloud), MDM_JAMF_DEPLOY, MDM_INTUNE_WRITE and MDM_APP_PATCHING_TOOLS
+// must then be unset, or the server refuses to start. File sources never
+// write anywhere.
 //
 //	MDM_DEMO_DATA_DIR              demo_data_dir                  ""             directory with jamf.json, intune.json, crowdstrike.json (all three sources)
 //	MDM_JAMF_FILE                  jamf_file                      ""             Jamf source file (overrides <demo_data_dir>/jamf.json)

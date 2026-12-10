@@ -13,7 +13,8 @@ Nothing in this mode reads, copies or samples real data:
 * In file mode the server builds **no live connector**. Config validation
   refuses to start if any live connector setting is also present (URLs,
   IDs, secrets or secret files, CrowdStrike cloud / base URL, Intune KB
-  script ID) or if `MDM_JAMF_DEPLOY` / `MDM_INTUNE_WRITE` is set.
+  script ID) or if `MDM_JAMF_DEPLOY`, `MDM_INTUNE_WRITE` or
+  `MDM_APP_PATCHING_TOOLS` is set.
 * The file connectors are read-only types (`jamf.FileConnector`,
   `intune.FileConnector`, `crowdstrike.FileConnector`) with none of the
   write methods, so Jamf deploys, Intune baselines / remediations and app
@@ -310,7 +311,8 @@ services:
     environment:
       MDM_DEMO_DATA_DIR: /demo-data
       # no MDM_INTUNE_*, MDM_JAMF_*, MDM_CROWDSTRIKE_* (except
-      # MDM_CROWDSTRIKE_INCLUDE_SERVERS), MDM_JAMF_DEPLOY or MDM_INTUNE_WRITE
+      # MDM_CROWDSTRIKE_INCLUDE_SERVERS), MDM_JAMF_DEPLOY, MDM_INTUNE_WRITE
+      # or MDM_APP_PATCHING_TOOLS
     volumes:
       - /home/ubuntu/ordinode-demo-data:/demo-data:ro
 ```
