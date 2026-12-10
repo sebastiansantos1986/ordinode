@@ -59,6 +59,13 @@ type Config struct {
 	// Settings, if set, stores the knowledge-base searches that found no
 	// article (kb/unmatched-searches, handlers_kb.go); 501 without it.
 	Settings SettingStore
+
+	// Setup, if set, serves the TEMPORARY Ordinode Setup preview below
+	// setup/ (internal/setup: workflows, sample sources and device
+	// progress, Setup settings). It runs after the usual authentication,
+	// so viewers may only read. nil -> 501. Replaced when the real
+	// workflow API is designed.
+	Setup http.Handler
 }
 
 // AgentInstallInfo is what the console needs to build agent install
@@ -364,6 +371,15 @@ func (a *API) routes() {
 
 	a.fleetRoutes()      // handlers_fleet.go
 	a.registerKBRoutes() // handlers_kb.go
+
+	// TEMPORARY: Ordinode Setup preview (internal/setup).
+	a.mux.HandleFunc(p+"setup/", func(w http.ResponseWriter, r *http.Request) {
+		if a.cfg.Setup == nil {
+			a.writeError(w, r, http.StatusNotImplemented, "not_implemented", "Ordinode Setup is not enabled on this server")
+			return
+		}
+		a.cfg.Setup.ServeHTTP(w, r)
+	})
 
 	// Everything else below the prefix.
 	a.mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {

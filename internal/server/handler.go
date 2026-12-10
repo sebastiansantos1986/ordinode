@@ -14,6 +14,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/netip"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -26,6 +27,7 @@ import (
 	"github.com/sebastiansantos1986/ordinode/internal/identity"
 	"github.com/sebastiansantos1986/ordinode/internal/pki"
 	"github.com/sebastiansantos1986/ordinode/internal/scep"
+	"github.com/sebastiansantos1986/ordinode/internal/setup"
 	"github.com/sebastiansantos1986/ordinode/internal/windows/enroll"
 	"github.com/sebastiansantos1986/ordinode/internal/windows/omadm"
 	"github.com/sebastiansantos1986/ordinode/web"
@@ -156,7 +158,22 @@ func buildHandler(a app) (http.Handler, error) {
 	if st, ok := a.store.(api.SettingStore); ok {
 		settings = st
 	}
+	// TEMPORARY: Ordinode Setup preview store (internal/setup), one JSON
+	// file under the data directory; in memory when there is none.
+	setupDir := ""
+	if cfg.DataDir != "" {
+		setupDir = filepath.Join(cfg.DataDir, "setup")
+	}
+	var setupAudit setup.Audit
+	if a.svcs.Audit != nil {
+		setupAudit = a.svcs.Audit.Record
+	}
+	setupStore, err := setup.Open(setupDir, setupAudit, nil)
+	if err != nil {
+		return nil, fmt.Errorf("setup: %w", err)
+	}
 	apiSrv, err := api.New(api.Config{
+		Setup:        setupStore.Handler(),
 		Settings:     settings,
 		AgentInstall: installInfo,
 		AgentLinks:   links,
