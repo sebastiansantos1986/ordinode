@@ -148,7 +148,7 @@ func TestCriteriaReadsSavedQueries(t *testing.T) {
 		"os:windows release:11 seen:<7d":        "Platform is Windows and OS release is “11” and Last check-in within the last 7 days",
 		`app:"Google Chrome"`:                   "Application installed, name contains “Google Chrome”",
 		"crowdstrike.seen:<1d intune.seen:>14d": "Last CrowdStrike report within the last 1 days and Last Intune sync more than 14 days ago",
-		"user:sebastian":                        "User (name or email) contains “sebastian”",
+		"user:jordan":                           "User (name or email) contains “jordan”",
 		"risk:critical,high":                    "Risk level is Critical or high",
 		"source:jamf":                           "Seen by includes Jamf",
 		"os:windows release:11 seen:<7d intune.patch:!9911,9968,7711":                                                                   "Platform is Windows and OS release is “11” and Last check-in within the last 7 days and Windows patch level (Intune) is none of “9911, 9968, 7711”",

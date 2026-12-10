@@ -40,7 +40,7 @@ type simpleField struct {
 var simpleFields = []simpleField{
 	{SearchField{Name: "name", Kind: "text", Desc: "Computer name", Examples: []string{"name:LT-0", "name:=ACME-MB-0042"}}, "Hostname", "", ""},
 	{SearchField{Name: "serial", Kind: "text", Desc: "Serial number", Examples: []string{"serial:C02"}}, "SerialNumber", "", ""},
-	{SearchField{Name: "user", Kind: "text", Desc: "Assigned user (name or email)", Examples: []string{"user:sebastian"}}, "", "", ""},
+	{SearchField{Name: "user", Kind: "text", Desc: "Assigned user (name or email)", Examples: []string{"user:jordan"}}, "", "", ""},
 	{SearchField{Name: "email", Kind: "text", Desc: "User email", Examples: []string{"email:@acme.example"}}, "Email", "", ""},
 	{SearchField{Name: "os", Kind: "platform", Desc: "windows or macos", Examples: []string{"os:windows", "os:macos"}}, "Platform", "", ""},
 	{SearchField{Name: "osname", Kind: "text", Desc: "OS name, e.g. Windows 11 Enterprise, macOS Tahoe", Examples: []string{"osname:enterprise"}}, "OSName", "", ""},

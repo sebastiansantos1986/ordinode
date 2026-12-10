@@ -397,11 +397,11 @@ Next (phase 3b), the rest of the top 25, in this order:
 | Postman, Dropbox, Spotify | per-user installers / consumer apps: out of scope unless a machine-wide installer exists |
 | FileZilla | installer carries bundled offers: excluded |
 
-Steps: (1) Sebastian's PC tonight (below); (2) verify every endpoint live, set `verified`, re-pin;
+Steps: (1) the maintainer's own Windows PC (below); (2) verify every endpoint live, set `verified`, re-pin;
 (3) internal pilot ring (IT team) for two weeks with Patch now only; (4) Shield sign-off; (5) Bulk
 patch for everyone; (6) patch policies (§8); (7) signed catalog refresh; (8) more apps.
 
-## 13. Test plan for Sebastian's Windows PC (tonight)
+## 13. Test plan for the maintainer's own Windows PC
 
 Server: run with `MDM_APP_PATCHING=true` (and nothing else new; leave `MDM_APP_PATCHING_TOOLS`
 off). Install the agent from this branch's kit (`Install-OrdinodeAgent.ps1 -ServerUrl …
