@@ -210,6 +210,10 @@ func decode(w http.ResponseWriter, r *http.Request, dst any) bool {
 		writeJSON(w, http.StatusBadRequest, errBody("bad_request", "invalid JSON: "+err.Error()))
 		return false
 	}
+	if dec.More() {
+		writeJSON(w, http.StatusBadRequest, errBody("bad_request", "invalid JSON: data after the object"))
+		return false
+	}
 	return true
 }
 

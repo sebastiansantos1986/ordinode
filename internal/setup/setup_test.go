@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -213,5 +215,54 @@ func TestHandler(t *testing.T) {
 	}
 	if w := do("DELETE", "workflows/wf_shared", ""); w.Code != 204 {
 		t.Errorf("delete: %d", w.Code)
+	}
+}
+
+func TestFileAndAuditHygiene(t *testing.T) {
+	dir := t.TempDir()
+	s, ev := open(t, dir)
+	fi, err := os.Stat(filepath.Join(dir, "setup.json"))
+	if err != nil || fi.Mode().Perm() != 0o600 {
+		t.Fatalf("setup.json: %v %v", fi, err)
+	}
+	// A draft may hold a secret in its name; the audit log must not.
+	secret := "token=ghp_" + strings.Repeat("A1", 18)
+	if _, err := s.Save(context.Background(), Workflow{Name: secret, MacOS: &Plan{}}); err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range *ev {
+		for _, v := range e.Details {
+			if strings.Contains(v, "ghp_") {
+				t.Fatalf("secret in audit: %+v", e)
+			}
+		}
+	}
+	if m, _ := filepath.Glob(filepath.Join(dir, "*.tmp")); len(m) != 0 {
+		t.Errorf("temp files left: %v", m)
+	}
+	// A failed write leaves memory as it was.
+	n := len(s.List())
+	if err := os.Chmod(dir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	defer os.Chmod(dir, 0o700)
+	if os.Geteuid() != 0 {
+		if _, err := s.Save(context.Background(), Workflow{Name: "x", MacOS: &Plan{}}); err == nil {
+			t.Fatal("save into a read-only dir succeeded")
+		}
+		if len(s.List()) != n {
+			t.Errorf("failed save kept in memory: %d != %d", len(s.List()), n)
+		}
+	}
+}
+
+func TestHandlerRejectsTrailingData(t *testing.T) {
+	s, _ := open(t, "")
+	r := httptest.NewRequest("PUT", Prefix+"settings", strings.NewReader(`{"brand_name":"A","accent":"#000000","default_retries":1,"default_timeout_min":5}{}`))
+	r.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	s.Handler().ServeHTTP(w, r)
+	if w.Code != 400 {
+		t.Fatalf("trailing data: %d %s", w.Code, w.Body)
 	}
 }

@@ -168,12 +168,16 @@ func buildHandler(a app) (http.Handler, error) {
 	if a.svcs.Audit != nil {
 		setupAudit = a.svcs.Audit.Record
 	}
-	setupStore, err := setup.Open(setupDir, setupAudit, nil)
-	if err != nil {
-		return nil, fmt.Errorf("setup: %w", err)
+	// A preview must not keep the server from starting: an unreadable
+	// setup.json turns Setup off (501) and is logged.
+	var setupHandler http.Handler
+	if setupStore, err := setup.Open(setupDir, setupAudit, nil); err != nil {
+		a.log.Error("setup: preview turned off", "err", err)
+	} else {
+		setupHandler = setupStore.Handler()
 	}
 	apiSrv, err := api.New(api.Config{
-		Setup:        setupStore.Handler(),
+		Setup:        setupHandler,
 		Settings:     settings,
 		AgentInstall: installInfo,
 		AgentLinks:   links,

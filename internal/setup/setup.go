@@ -211,11 +211,25 @@ func (s *Store) saveLocked() error {
 	if err != nil {
 		return err
 	}
-	tmp := s.path + ".tmp"
-	if err := os.WriteFile(tmp, b, 0o600); err != nil {
+	f, err := os.CreateTemp(filepath.Dir(s.path), ".setup-*.tmp") // 0600
+	if err != nil {
 		return err
 	}
-	return os.Rename(tmp, s.path)
+	tmp := f.Name()
+	_, err = f.Write(b)
+	if err == nil {
+		err = f.Sync()
+	}
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err == nil {
+		err = os.Rename(tmp, s.path)
+	}
+	if err != nil {
+		_ = os.Remove(tmp)
+	}
+	return err
 }
 
 func (s *Store) sortedLocked() []*Workflow {
@@ -292,8 +306,14 @@ func (s *Store) Save(ctx context.Context, in Workflow) (*Workflow, error) {
 		w = &in
 	}
 	w.UpdatedAt, w.UpdatedBy = now, core.ActorFromContext(ctx)
+	old := s.wfs[w.ID]
 	s.wfs[w.ID] = w
 	if err := s.saveLocked(); err != nil {
+		if old == nil {
+			delete(s.wfs, w.ID)
+		} else {
+			s.wfs[w.ID] = old
+		}
 		return nil, err
 	}
 	s.record(ctx, "setup.workflow_saved", w.ID, map[string]string{"name": w.Name, "version": fmt.Sprint(w.Version)})
@@ -319,8 +339,10 @@ func (s *Store) Publish(ctx context.Context, id, target string) (*Workflow, []Fi
 		}
 	}
 	now := s.now().UTC()
+	prev := *w
 	w.Status, w.PublishedAt, w.UpdatedAt, w.UpdatedBy = target, &now, now, core.ActorFromContext(ctx)
 	if err := s.saveLocked(); err != nil {
+		*w = prev
 		return nil, nil, err
 	}
 	s.record(ctx, "setup.workflow_published", w.ID, map[string]string{"name": w.Name, "status": target, "version": fmt.Sprint(w.Version)})
@@ -337,6 +359,7 @@ func (s *Store) Delete(ctx context.Context, id string) error {
 	}
 	delete(s.wfs, id)
 	if err := s.saveLocked(); err != nil {
+		s.wfs[id] = w
 		return err
 	}
 	s.record(ctx, "setup.workflow_deleted", id, map[string]string{"name": w.Name})
@@ -358,8 +381,10 @@ func (s *Store) SaveSettings(ctx context.Context, in Settings) (Settings, error)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	in.UpdatedAt = s.now().UTC()
+	prev := s.settings
 	s.settings = in
 	if err := s.saveLocked(); err != nil {
+		s.settings = prev
 		return Settings{}, err
 	}
 	s.record(ctx, "setup.settings_saved", "setup", nil)
@@ -369,6 +394,13 @@ func (s *Store) SaveSettings(ctx context.Context, in Settings) (Settings, error)
 func (s *Store) record(ctx context.Context, action, id string, details map[string]string) {
 	if s.audit == nil {
 		return
+	}
+	// Drafts may still hold a secret (Check blocks only publishing): never
+	// copy one into the audit log.
+	for k, v := range details {
+		if LooksSecret(v) != "" {
+			details[k] = "[redacted]"
+		}
 	}
 	_ = s.audit(ctx, core.AuditEvent{Action: action, TargetType: "settings", TargetID: id, Details: details})
 }
