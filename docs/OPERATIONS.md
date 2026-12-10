@@ -177,6 +177,31 @@ enables the systemd timer `ordinode-backup.timer` (every night around 03:15
 server time), runs a first backup immediately and lists
 `/var/backups/ordinode/`. Re-run it after the backup scripts change.
 
+### 2.9 Memory limits (after the Dec 2026 OOM kills)
+
+The server runs from `~/ordinode-run/docker-compose.yml`, **not** from
+`deploy/docker-compose.yml`, so the memory limits in the repository's compose
+file do not reach it: a deploy does not change them. Add them once by hand to
+the app service (`ordinode`) and the `postgres` service there, the same
+values as `deploy/docker-compose.yml` (sized for the 12 GB VM):
+
+```yaml
+services:
+  ordinode:
+    mem_limit: 8g
+    memswap_limit: 8g          # = mem_limit: no swapping, no thrashing
+    environment:
+      GOMEMLIMIT: 6GiB         # Go soft limit, ~1-1.5 GiB below mem_limit
+  postgres:
+    mem_limit: 1536m
+```
+
+Then `cd ~/ordinode-run && sudo docker compose up -d` and check the start
+log: `sudo docker compose logs ordinode | grep "memory limit"` must show
+`soft_limit_mib` 6144 from `GOMEMLIMIT` (text or JSON log format). The warning `no memory limit` means
+neither GOMEMLIMIT nor a container limit reached the process. Without
+GOMEMLIMIT the server uses 85% of `mem_limit`.
+
 ## 3. Backups
 
 * Files: `/var/backups/ordinode/ordinode-YYYYMMDD.sql.gz` (plain SQL `pg_dump`,
@@ -255,3 +280,4 @@ backup taken before the bad deploy (section 3) after rolling back the code.
 | Deploy: `sudo: a password is required` | user `ubuntu` lost passwordless sudo |
 | Deploy: `Not possible to fast-forward` / `not on origin/main` | someone changed files or committed in `~/ordinode` on the server; inspect with `git status` there |
 | Smoke test never 200 | `ordinode-deploy status` in the log; on the server `cd ~/ordinode-run && sudo docker compose logs --tail 100` |
+| Container restarts, `docker inspect` says `OOMKilled: true` | the app reached `mem_limit` (2.9): live data above `GOMEMLIMIT`; `sudo docker stats --no-stream` and the "source sync" log lines show which source was syncing |
