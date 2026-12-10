@@ -47,6 +47,23 @@ func TestConfigure(t *testing.T) {
 	if r.Source != "GOMEMLIMIT" || r.Limit != 8<<30 || r.Container != 9961472000 {
 		t.Fatalf("GOMEMLIMIT: %+v", r)
 	}
+	// GOMEMLIMIT=off: no limit, on purpose; the cgroup default is not applied.
+	debug.SetMemoryLimit(math.MaxInt64)
+	r = Configure(env(map[string]string{"GOMEMLIMIT": "off"}), files(map[string]string{"/sys/fs/cgroup/memory.max": "9961472000"}))
+	if r.Source != "none" || r.Limit != math.MaxInt64 || debug.SetMemoryLimit(-1) != math.MaxInt64 {
+		t.Fatalf("GOMEMLIMIT=off: %+v", r)
+	}
+	// v2 file missing (cgroup v1 host): the v1 file is used; garbage reads as none.
+	debug.SetMemoryLimit(math.MaxInt64)
+	if r = Configure(env(nil), files(map[string]string{"/sys/fs/cgroup/memory/memory.limit_in_bytes": "2147483648\n"})); r.Source != "cgroup" || r.Container != 2147483648 {
+		t.Fatalf("v1 with newline: %+v", r)
+	}
+	for _, v := range []string{"", "\n", "garbage", "-1", "0"} {
+		debug.SetMemoryLimit(math.MaxInt64)
+		if r = Configure(env(nil), files(map[string]string{"/sys/fs/cgroup/memory.max": v})); r.Source != "none" {
+			t.Fatalf("memory.max %q: %+v", v, r)
+		}
+	}
 }
 
 func want(container int64) int64 { return int64(float64(container) * ContainerShare) }

@@ -33,7 +33,7 @@ var cgroupFiles = []string{"/sys/fs/cgroup/memory.max", "/sys/fs/cgroup/memory/m
 type Result struct {
 	// Limit is the soft memory limit in effect (math.MaxInt64 = none).
 	Limit int64
-	// Source: "GOMEMLIMIT", "cgroup" or "none".
+	// Source: "GOMEMLIMIT", "cgroup" or "none" (also GOMEMLIMIT=off).
 	Source string
 	// Container is the container memory limit read from the cgroup (0 =
 	// none found or unlimited).
@@ -53,8 +53,13 @@ func Configure(getenv func(string) string, readFile func(string) ([]byte, error)
 	container := containerLimit(readFile)
 	if strings.TrimSpace(getenv("GOMEMLIMIT")) != "" {
 		// The runtime parsed it at start (an invalid value makes the
-		// runtime exit before main runs).
-		return Result{Limit: debug.SetMemoryLimit(-1), Source: "GOMEMLIMIT", Container: container}
+		// runtime exit before main runs). GOMEMLIMIT=off means no limit,
+		// on purpose: report it as none rather than as a limit of 8 EiB.
+		limit := debug.SetMemoryLimit(-1)
+		if limit == math.MaxInt64 {
+			return Result{Limit: limit, Source: "none", Container: container}
+		}
+		return Result{Limit: limit, Source: "GOMEMLIMIT", Container: container}
 	}
 	if container <= 0 {
 		return Result{Limit: debug.SetMemoryLimit(-1), Source: "none"}
