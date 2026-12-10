@@ -93,11 +93,11 @@ type agentDef struct {
 
 var macAgents = []agentDef{{"Falcon", "com.crowdstrike.falcon.App", "CrowdStrike", "7.30.20103", 0.96}, {"PrivilegeManagement", "com.beyondtrust.privilegemanagement", "BeyondTrust", "25.6.1", 0.93},
 	{"Okta Verify", "com.okta.mobile.auth-service-extension", "Okta", "9.52.0", 0.9}, {"Nessus Agent", "com.tenablesecurity.nessus.agent", "Tenable", "11.0.1", 0.22},
-	{"CyberArk EPM", "com.cyberark.CyberArkEPM", "CyberArk", "25.9.0", 0.12}, {"Forcepoint DLP Endpoint", "com.forcepoint.dlp.endpoint", "Forcepoint", "30.9.750", 0.8}}
+	{"CyberArk EPM", "com.cyberark.CyberArkEPM", "CyberArk", "25.9.0", 0.12}, {"Acme DLP Endpoint", "com.acme.dlp.endpoint", "Acme", "30.9.750", 0.8}}
 var winAgents = []agentDef{{"CrowdStrike Windows Sensor", "", "CrowdStrike, Inc.", "7.30.20105.0", 0.97}, {"BeyondTrust Privilege Management for Windows", "", "BeyondTrust Corporation", "25.6.214.0", 0.92},
 	{"Okta Verify", "", "Okta, Inc.", "6.6.1.0", 0.84}, {"Nessus Agent (x64)", "", "Tenable, Inc.", "11.0.1.20015", 0.3},
-	{"CyberArk Endpoint Privilege Manager Agent", "", "CyberArk", "25.9.0.1120", 0.18}, {"Forcepoint Agent 30.9.750", "", "Forcepoint", "30.9.750", 0.7},
-	{"Forcepoint Agent 29.4.12", "", "Forcepoint", "29.4.12", 0.12}}
+	{"CyberArk Endpoint Privilege Manager Agent", "", "CyberArk", "25.9.0.1120", 0.18}, {"Acme Agent 30.9.750", "", "Acme", "30.9.750", 0.7},
+	{"Acme Agent 29.4.12", "", "Acme", "29.4.12", 0.12}}
 
 // SampleTrackedPatches returns the sample tracked KBs (with build numbers).
 func SampleTrackedPatches() []core.TrackedPatch {

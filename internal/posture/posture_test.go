@@ -326,15 +326,15 @@ func TestMissingMDMOnlyWhenConnected(t *testing.T) {
 
 // fleet.test.mjs "built-in Apple apps are not compared across Macs, Safari still is".
 func TestBuiltInAppleAppsSkipped(t *testing.T) {
-	a1 := []core.SourceApp{{Name: "Contacts", Version: "14.0", BundleID: "com.apple.AddressBook"}, {Name: "Safari", Version: "18.0", BundleID: "com.apple.Safari"}, {Name: "Forcepoint DLP Endpoint", Version: "30.8.136", BundleID: "com.forcepoint.dlp"}}
-	a2 := []core.SourceApp{{Name: "Contacts", Version: "2539.13", BundleID: "com.apple.AddressBook"}, {Name: "Safari", Version: "19.1", BundleID: "com.apple.Safari"}, {Name: "Forcepoint DLP Endpoint", Version: "30.9.208", BundleID: "com.forcepoint.dlp"}}
+	a1 := []core.SourceApp{{Name: "Contacts", Version: "14.0", BundleID: "com.apple.AddressBook"}, {Name: "Safari", Version: "18.0", BundleID: "com.apple.Safari"}, {Name: "Acme DLP Endpoint", Version: "30.8.136", BundleID: "com.acme.dlp"}}
+	a2 := []core.SourceApp{{Name: "Contacts", Version: "2539.13", BundleID: "com.apple.AddressBook"}, {Name: "Safari", Version: "19.1", BundleID: "com.apple.Safari"}, {Name: "Acme DLP Endpoint", Version: "30.9.208", BundleID: "com.acme.dlp"}}
 	snap := compute(t, []core.SourceRecord{mac("MACAPPLE01", "26.1", a1, nil), mac("MACAPPLE02", "26.1", a2, nil)}, Input{})
 	var behind []string
 	for _, a := range byHost(snap)["MACAPPLE01"].AppsBehind {
 		behind = append(behind, a.Name)
 	}
 	sort.Strings(behind)
-	if !reflect.DeepEqual(behind, []string{"Forcepoint DLP Endpoint", "Safari"}) {
+	if !reflect.DeepEqual(behind, []string{"Acme DLP Endpoint", "Safari"}) {
 		t.Fatal(behind)
 	}
 	if !IsMacSystemApp(core.SourceApp{Name: "Find My"}) || IsMacSystemApp(core.SourceApp{Name: "Find My", BundleID: "com.x.y"}) || IsMacSystemApp(core.SourceApp{Name: "Safari", BundleID: "com.apple.Safari"}) {
@@ -390,7 +390,7 @@ func TestSpotlightCVEsAndMissingPatches(t *testing.T) {
 	score := 9.8
 	host := core.SourceRecord{Source: core.SourceCrowdStrike, SourceID: "aid-1", Hostname: "WIN-9", SerialNumber: "S9AAAAA", Platform: "windows",
 		OS: core.SourceOS{Version: "10.0.26100.7171"}, LastCheckIn: daysAgo(0), Sensor: &core.SensorInfo{Version: "7.30"},
-		AppsCollected: true, Apps: apps("Forcepoint DLP Endpoint", "30.8.136"), VulnerabilitiesCollected: true,
+		AppsCollected: true, Apps: apps("Acme DLP Endpoint", "30.8.136"), VulnerabilitiesCollected: true,
 		Vulnerabilities: []core.Vulnerability{{CVE: "CVE-2025-1111", Source: "crowdstrike", Severity: "critical", Score: &score, ExPRT: "HIGH",
 			Exploit: "Actively used", Product: "Windows 11", Remediation: []string{"Install KB5099701 for Windows 11"}, KBs: []string{"KB5099701"}}}}
 	snap := compute(t, []core.SourceRecord{host}, Input{})
@@ -732,14 +732,14 @@ func TestMDMAndAgentRecords(t *testing.T) {
 		{ID: "a3", DeviceID: "d1", Platform: core.PlatformMacOS, Status: core.AgentStatusActive, LastSeenAt: &seen},
 	}
 	agentInv := map[string]*core.InventorySnapshot{"d2": {Source: core.InventorySourceAgent, OSName: "Windows 11", OSVersion: "10.0.26100.7171", Manufacturer: "Dell",
-		InstalledApps: []core.InstalledApp{{Name: "Forcepoint Agent", Version: "30.9.750", Publisher: "Forcepoint", InstallSource: "machine"}}}}
+		InstalledApps: []core.InstalledApp{{Name: "Acme Agent", Version: "30.9.750", Publisher: "Acme", InstallSource: "machine"}}}}
 	ar := AgentRecords(agents, agentInv)
 	if len(ar) != 2 {
 		t.Fatalf("agent records = %+v", ar)
 	}
 	a := ar[0]
 	if a.Source != core.SourceAgent || a.SourceID != "a1" || a.User.Name != "Bo" || *a.Encrypted || !a.KBsCollected || a.ReportedKBs[0] != "KB5068861" ||
-		!a.ReportedKBsAt.Equal(kbAt) || a.OS.Version != "10.0.26100.7171" || a.Manufacturer != "Dell" || !a.AppsCollected || a.Apps[0].Publisher != "Forcepoint" || a.Architecture != "x86_64" {
+		!a.ReportedKBsAt.Equal(kbAt) || a.OS.Version != "10.0.26100.7171" || a.Manufacturer != "Dell" || !a.AppsCollected || a.Apps[0].Publisher != "Acme" || a.Architecture != "x86_64" {
 		t.Fatalf("agent record = %+v", a)
 	}
 	if ar[1].AppsCollected || ar[1].KBsCollected || ar[1].Manufacturer != "Apple" {

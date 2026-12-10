@@ -9,7 +9,7 @@ import (
 
 // Plain-English descriptions (PatchOps describeQuery), e.g. "Windows
 // workstations, seen in the last 7 days, with software whose name contains
-// “Forcepoint Agent”, excluding devices whose user is in group “GRP-…”."
+// “Acme Agent”, excluding devices whose user is in group “GRP-…”."
 
 var fieldWords = map[string]string{
 	"Hostname": "name", "SerialNumber": "serial number", "OSName": "operating system", "OSVersion": "OS version", "OSRelease": "OS release",

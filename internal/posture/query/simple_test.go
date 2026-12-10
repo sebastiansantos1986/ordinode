@@ -14,7 +14,7 @@ func simpleFleet(now time.Time) []core.FleetDevice {
 	return []core.FleetDevice{
 		{ID: "1", Hostname: "LT-001", SerialNumber: "SN1", Platform: "windows", OS: core.SourceOS{Name: "Windows 11 Enterprise", Version: "10.0.26100.7711"},
 			User: core.SourceUser{Name: "Ana Diaz", Email: "ana@corp.com"}, UserGroups: []string{"Finance", "All staff"}, LastCheckIn: ago(time.Hour), Encrypted: &yes,
-			Apps:    []core.SourceApp{{Name: "Okta Verify", Version: "9.70.1"}, {Name: "Forcepoint™ Endpoint", Version: "30.9.208"}},
+			Apps:    []core.SourceApp{{Name: "Okta Verify", Version: "9.70.1"}, {Name: "Acme™ Endpoint", Version: "30.9.208"}},
 			Sources: map[core.SourceKind]core.SourcePresence{core.SourceIntune: {OSVersion: "10.0.26100.7711", LastCheckIn: ago(20 * 24 * time.Hour)}, core.SourceCrowdStrike: {OSVersion: "10.0.26100.7711", LastCheckIn: ago(time.Hour)}}},
 		{ID: "2", Hostname: "LT-002", SerialNumber: "SN2", Platform: "windows", OS: core.SourceOS{Name: "Windows 11 Enterprise", Version: "10.0.26100.7000"},
 			User: core.SourceUser{Name: "Bo Li", Email: "bo@corp.com"}, LastCheckIn: ago(2 * time.Hour), Encrypted: &no,
@@ -22,7 +22,7 @@ func simpleFleet(now time.Time) []core.FleetDevice {
 			Sources: map[core.SourceKind]core.SourcePresence{core.SourceIntune: {OSVersion: "10.0.26100.7000", LastCheckIn: ago(time.Hour)}}},
 		{ID: "3", Hostname: "MAC-1", SerialNumber: "C02X", Platform: "macos", OS: core.SourceOS{Name: "macOS Tahoe", Version: "26.1"},
 			User: core.SourceUser{Name: "Cy", Email: "cy@corp.com"}, LastCheckIn: ago(40 * 24 * time.Hour), AppsSource: core.SourceJamf,
-			Apps: []core.SourceApp{{Name: "Forcepoint DLP Endpoint", Version: "30.9.208"}}},
+			Apps: []core.SourceApp{{Name: "Acme DLP Endpoint", Version: "30.9.208"}}},
 	}
 }
 
@@ -34,7 +34,7 @@ func TestOrdinodeSearch(t *testing.T) {
 		"os:windows release:11 seen:<7d patch:!9911,9968,7711": "2",
 		"os:windows release:11 patch:9911,9968,7711":           "1",
 		"intune.patch:7711":                     "1",
-		`!app:"Forcepoint*Endpoint"`:            "2",
+		`!app:"Acme*Endpoint"`:                  "2",
 		`app:"Okta Verify" app.version:<9.75`:   "1",
 		"intune.seen:>14d crowdstrike.seen:<1d": "1",
 		"seen:>30d":                             "3",

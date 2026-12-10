@@ -439,7 +439,7 @@ function Invoke-Ordinode([string]$Method, [string]$Path, $Body, $Certificate) {
   if ($Certificate) { $arguments.Certificate = $Certificate }
   if ($null -ne $Body) {
     $json = $Body | ConvertTo-Json -Depth 6 -Compress
-    # UTF-8 bytes so app names like "Forcepoint(TM) Endpoint" arrive intact.
+    # UTF-8 bytes so app names like "Acme(TM) Endpoint" arrive intact.
     $arguments.ContentType = 'application/json; charset=utf-8'
     $arguments.Body = [Text.Encoding]::UTF8.GetBytes($json)
   }

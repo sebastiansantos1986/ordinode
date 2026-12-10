@@ -56,7 +56,7 @@ func layoutHarness(t *testing.T, body string, input, out any) {
 func TestDashLayoutToDashboardRoundTrip(t *testing.T) {
 	change := 3
 	want := core.Dashboard{ID: "dash_abc123", Name: "Acme security", Widgets: []core.Widget{
-		{ID: "w_one", Title: "Forcepoint DLP", Type: "breakdown", GroupBy: "Platform", Size: "medium",
+		{ID: "w_one", Title: "Acme DLP", Type: "breakdown", GroupBy: "Platform", Size: "medium",
 			Series: []core.WidgetSeries{{Label: "Installed", Query: "e/ Device", Tone: "good"}, {Label: "Missing", Query: "e/ Device f/ Platform = macos", Tone: "bad"}}},
 		{ID: "w_two", Title: "Old widget", Type: "trend", Size: "normal", Series: []core.WidgetSeries{{Label: "x", Query: "e/ Device", Tone: "neutral"}}},
 		{ID: "w_three", Title: "No size", Type: "number", Series: []core.WidgetSeries{{Label: "y", Query: "e/ Device", Tone: "warn"}}},
@@ -102,8 +102,8 @@ var out = {
   unchanged: a.join(''),
   sizes: [{size:'small'},{size:'Medium'},{size:'wide'},{size:'normal',type:'donut'},{type:'table'},{size:'normal',type:'trend'},{size:'huge',type:'number'}].map(L.effectiveSize).join(','),
   legacy: [L.isLegacy([{size:'normal'},{size:'wide'},{}]), L.isLegacy([{size:'normal'},{size:'small'}]), L.isLegacy([])],
-  moved: L.movedText('Forcepoint DLP', 2, 6),
-  sized: L.sizeText('Forcepoint DLP', 'wide'),
+  moved: L.movedText('Acme DLP', 2, 6),
+  sized: L.sizeText('Acme DLP', 'wide'),
   same: [L.sameLayout([{id:'a',size:'small'}],[{id:'a',size:'small'}]), L.sameLayout([{id:'a',size:'small'}],[{id:'a',size:'wide'}])],
   scroll: [L.autoScrollStep(55, 52, 900, 60, 20), L.autoScrollStep(400, 52, 900, 60, 20), L.autoScrollStep(899, 52, 900, 60, 20), L.autoScrollStep(-50, 52, 900, 60, 20)]
 };
@@ -136,8 +136,8 @@ console.log(JSON.stringify(out));
 		"move13": "acdbef", "move50": "fabcde", "moveClamp": "bcdefa", "moveBad": "abcdef", "unchanged": "abcdef",
 		"sizes":      "small,medium,wide,medium,wide,wide,medium",
 		"legacy":     []any{true, false, true},
-		"moved":      "Moved Forcepoint DLP to position 3 of 6",
-		"sized":      "Forcepoint DLP is now wide (full row)",
+		"moved":      "Moved Acme DLP to position 3 of 6",
+		"sized":      "Acme DLP is now wide (full row)",
 		"same":       []any{true, false},
 		"scroll":     []any{-19.0, 0.0, 20.0, -20.0},
 		"drop":       []any{0.0, 1.0, 3.0, 1.0, 5.0, 5.0, 6.0, 6.0, 0.0},

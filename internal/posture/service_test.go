@@ -308,14 +308,14 @@ func TestDashboardLimit(t *testing.T) {
 // fleet.test.mjs "widgets warn when a query names a software rule that does not exist".
 func TestUnknownRuleWidgetWarning(t *testing.T) {
 	e := newEnv(t, mac("MACWARN001", "26.1", nil, nil))
-	saved, err := e.svc.SaveDashboard(e.ctx, core.Dashboard{Name: "Rules", Widgets: []core.Widget{{Title: "Forcepoint", Type: "donut", Series: []core.WidgetSeries{
-		{Label: "a", Query: `e/ Device r/ ( e/ SoftwareRule f/ Name = "Forcepoint DLP Endpoint" f/ Status = installed )`},
+	saved, err := e.svc.SaveDashboard(e.ctx, core.Dashboard{Name: "Rules", Widgets: []core.Widget{{Title: "Acme", Type: "donut", Series: []core.WidgetSeries{
+		{Label: "a", Query: `e/ Device r/ ( e/ SoftwareRule f/ Name = "Acme DLP Endpoint" f/ Status = installed )`},
 		{Label: "b", Query: `e/ Device r/ ( e/ SoftwareRule f/ Name = "Okta Verify" f/ Status = missing )`}}}}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	data, _ := e.svc.DashboardData(e.ctx, saved.ID)
-	if !strings.Contains(data.Widgets[0].Warning, `No software rule named "Forcepoint DLP Endpoint"`) || strings.Contains(data.Widgets[0].Warning, "Okta") {
+	if !strings.Contains(data.Widgets[0].Warning, `No software rule named "Acme DLP Endpoint"`) || strings.Contains(data.Widgets[0].Warning, "Okta") {
 		t.Fatal(data.Widgets[0].Warning)
 	}
 	cfg, _ := e.svc.Config(e.ctx)
@@ -323,7 +323,7 @@ func TestUnknownRuleWidgetWarning(t *testing.T) {
 	for _, r := range cfg.SoftwareRules {
 		rules = append(rules, r.SoftwareRule)
 	}
-	rules = append(rules, core.SoftwareRule{Name: "Forcepoint DLP Endpoint", Detect: map[string]string{"macos": PatternsToCondition([]string{"Forcepoint DLP Endpoint"})}})
+	rules = append(rules, core.SoftwareRule{Name: "Acme DLP Endpoint", Detect: map[string]string{"macos": PatternsToCondition([]string{"Acme DLP Endpoint"})}})
 	if _, err := e.svc.SaveSoftwareRules(e.ctx, rules); err != nil {
 		t.Fatal(err)
 	}

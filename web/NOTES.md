@@ -157,7 +157,7 @@ deferred feature scripts can register their routes first.
   Web Animations API, unless reduced motion is asked for), the page scrolls
   near the top/bottom edge, Escape cancels. On the focused handle the arrow
   keys move by one, Home/End to the start/end. Every move and resize is
-  announced in a polite live region ("Moved Forcepoint DLP to position 3 of
+  announced in a polite live region ("Moved Acme DLP to position 3 of
   6"). **Save layout** reads the dashboard again, applies the order and sizes
   by widget ID (widgets added meanwhile stay at the end, removed ones are
   dropped) and PUTs it; **Cancel** restores the order and sizes. Leaving the

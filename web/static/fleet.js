@@ -2291,7 +2291,7 @@
     var filt = { names: q.getAll('name'), app: q.get('app') || '', version: q.get('version') || '', platform: q.get('platform') || '', sort: q.get('sort') || 'computer', show: q.get('show') === 'missing' ? 'missing' : '' };
     var pageSize = 50;
     var shown = pageSize;
-    var appIn = h('input', { type: 'search', 'aria-label': 'Find applications', placeholder: 'Find apps to add, e.g. Forcepoint', value: filt.names.length ? '' : filt.app, name: 'app', autocomplete: 'off' });
+    var appIn = h('input', { type: 'search', 'aria-label': 'Find applications', placeholder: 'Find apps to add, e.g. Okta Verify', value: filt.names.length ? '' : filt.app, name: 'app', autocomplete: 'off' });
     var verIn = h('input', { type: 'search', 'aria-label': 'Version', placeholder: 'Versions: 30.9, 30.8.136 or <30.9', value: filt.version, name: 'version', class: 'input-narrow' });
     var platSel = select([['', 'Windows and macOS'], ['windows', 'Windows'], ['macos', 'macOS']], filt.platform, { 'aria-label': 'Platform' });
     var sortSel = select([['computer', 'Sort by computer'], ['app', 'Sort by application'], ['version', 'Sort by version']], filt.sort, { 'aria-label': 'Sort' });

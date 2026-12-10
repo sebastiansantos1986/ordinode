@@ -179,19 +179,19 @@ func TestRulesV2(t *testing.T) {
 		t.Fatalf("legacy patterns: %v %+v", err, conv)
 	}
 
-	forcepoint, err := SanitizeSoftwareRule(core.SoftwareRule{Name: "Forcepoint DLP", Scope: "e/ Device f/ CrowdStrikeHostType = Workstation",
-		Detect: map[string]string{"windows": `e/ Software f/ Name contains "Forcepoint" f/ Version >= 30.9`, "macos": `e/ Software f/ Name = "Forcepoint DLP Endpoint"`}})
+	dlp, err := SanitizeSoftwareRule(core.SoftwareRule{Name: "Acme DLP", Scope: "e/ Device f/ CrowdStrikeHostType = Workstation",
+		Detect: map[string]string{"windows": `e/ Software f/ Name contains "Acme" f/ Version >= 30.9`, "macos": `e/ Software f/ Name = "Acme DLP Endpoint"`}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	pc := func(version, hostType string) *core.FleetDevice {
-		return &core.FleetDevice{Platform: "windows", AppsSource: core.SourceIntune, Apps: []core.SourceApp{{Name: "Forcepoint Agent", Version: version}},
+		return &core.FleetDevice{Platform: "windows", AppsSource: core.SourceIntune, Apps: []core.SourceApp{{Name: "Acme Agent", Version: version}},
 			CrowdStrike: &core.SensorInfo{ProductType: hostType}}
 	}
-	if EvaluateSoftwareRule(forcepoint, pc("30.9.750", "Workstation"), now).Status != "installed" ||
-		EvaluateSoftwareRule(forcepoint, pc("30.1.2", "Workstation"), now).Status != "missing" ||
-		EvaluateSoftwareRule(forcepoint, pc("30.9.750", "Server"), now).Status != "not_applicable" {
-		t.Fatal("forcepoint")
+	if EvaluateSoftwareRule(dlp, pc("30.9.750", "Workstation"), now).Status != "installed" ||
+		EvaluateSoftwareRule(dlp, pc("30.1.2", "Workstation"), now).Status != "missing" ||
+		EvaluateSoftwareRule(dlp, pc("30.9.750", "Server"), now).Status != "not_applicable" {
+		t.Fatal("dlp")
 	}
 	_, err = SanitizeSoftwareRule(core.SoftwareRule{Name: "Bad", Detect: map[string]string{"windows": "e/ Software f/ Colour = red"}})
 	if !errors.Is(err, core.ErrInvalid) || !strings.Contains(err.Error(), "Windows detection") || isIncomplete(err) {

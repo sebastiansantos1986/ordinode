@@ -81,19 +81,19 @@ func TestParseAndRun(t *testing.T) {
 // Port of fleet.test.mjs "Cyclops queries: nested relations, negation, OR
 // groups and aliases".
 func TestCyclopsNestedRelationsNegationOrGroupsAliases(t *testing.T) {
-	forcepoint := `e/ Device f/ CrowdstrikeFalconHostType = Workstation f/ CrowdStrikeFalconLastSeenAt < 7d f/ OSType = windows r/ ( e/ Software f/ Name contains "Forcepoint Agent 30." ) !r/ ( e/ User r/ ( e/ Group f/ EntityName = "GRP-Intune-Users-France-Finland" ) )`
-	fp := []core.SourceApp{{Name: "Forcepoint Agent 30.9.750"}}
+	dlp := `e/ Device f/ CrowdstrikeFalconHostType = Workstation f/ CrowdStrikeFalconLastSeenAt < 7d f/ OSType = windows r/ ( e/ Software f/ Name contains "Acme Agent 30." ) !r/ ( e/ User r/ ( e/ Group f/ EntityName = "GRP-Acme-Users-North" ) )`
+	fp := []core.SourceApp{{Name: "Acme Agent 30.9.750"}}
 	devices := []core.FleetDevice{
 		fleetDevice("keep", func(d *core.FleetDevice) { d.Apps = fp }),
 		fleetDevice("excluded-group", func(d *core.FleetDevice) {
 			d.Apps = fp
-			d.UserGroups = []string{"GRP-Intune-Users-France-Finland"}
+			d.UserGroups = []string{"GRP-Acme-Users-North"}
 		}),
-		fleetDevice("old-agent", func(d *core.FleetDevice) { d.Apps = []core.SourceApp{{Name: "Forcepoint Agent 29.1"}} }),
+		fleetDevice("old-agent", func(d *core.FleetDevice) { d.Apps = []core.SourceApp{{Name: "Acme Agent 29.1"}} }),
 		fleetDevice("server", func(d *core.FleetDevice) { d.Apps = fp; d.CrowdStrike = &core.SensorInfo{ProductType: "Server"} }),
 	}
-	if got := names(t, forcepoint, devices); !reflect.DeepEqual(got, []string{"keep"}) {
-		t.Fatalf("forcepoint = %v", got)
+	if got := names(t, dlp, devices); !reflect.DeepEqual(got, []string{"keep"}) {
+		t.Fatalf("dlp = %v", got)
 	}
 
 	orGroup := `e/ device f/ DiscoveredBy = Intune f/ IntuneManagedDeviceOwnerType = company f/ LastSeenAt < 7d f/ OSType = windows (f/ DiscoveredBy = "CrowdStrike Falcon" OR f/ CrowdstrikeFalconLastSeenAt > 7d)`
@@ -112,8 +112,8 @@ func TestCyclopsNestedRelationsNegationOrGroupsAliases(t *testing.T) {
 		t.Fatalf("epm = %v", got)
 	}
 
-	q, _ := Parse(forcepoint)
-	if d := Describe(q); !regexp.MustCompile(`^Windows workstations, .*Forcepoint Agent 30\..*excluding devices whose user is in group`).MatchString(d) {
+	q, _ := Parse(dlp)
+	if d := Describe(q); !regexp.MustCompile(`^Windows workstations, .*Acme Agent 30\..*excluding devices whose user is in group`).MatchString(d) {
 		t.Fatalf("describe = %q", d)
 	}
 	if _, err := Parse("e/ Device ( f/ Platform = windows"); err == nil || !strings.Contains(err.Error(), ")") {
@@ -277,14 +277,14 @@ func TestParseTreeJSON(t *testing.T) {
 }
 
 func TestParseEntityClause(t *testing.T) {
-	c, err := ParseEntityClause(`e/ Software f/ Name contains "Forcepoint" f/ Version >= 30.9`, EntityApp)
+	c, err := ParseEntityClause(`e/ Software f/ Name contains "Acme" f/ Version >= 30.9`, EntityApp)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if c.Entity != EntityApp {
 		t.Fatal(c.Entity)
 	}
-	if !MatchApp(c, core.SourceApp{Name: "Forcepoint Agent", Version: "30.9.750"}, now) || MatchApp(c, core.SourceApp{Name: "Forcepoint Agent", Version: "30.1.2"}, now) {
+	if !MatchApp(c, core.SourceApp{Name: "Acme Agent", Version: "30.9.750"}, now) || MatchApp(c, core.SourceApp{Name: "Acme Agent", Version: "30.1.2"}, now) {
 		t.Fatal("MatchApp")
 	}
 	if _, err := ParseEntityClause("e/ Software f/ Colour = red", EntityApp); err == nil || !strings.Contains(err.Error(), `Unknown field "Colour"`) {
@@ -316,7 +316,7 @@ func TestDescribe(t *testing.T) {
 		"e/ Device f/ Email exists f/ IntuneLastSeenAt > 2w":                                                       "Devices, whose user email is set, with last Intune sync more than 2 weeks ago.",
 		"e/ Device ( f/ Hostname = a OR f/ Hostname in (b, c) )":                                                   "Devices, (whose name is “a” or whose name is one of “b”, “c”).",
 		"e/ Device f/ CrowdStrikeHostType = Server":                                                                "Servers.",
-		"e/ Device r/ ( e/ User r/ ( e/ Group f/ Name contains France ) )":                                         "Devices, whose user is in a group whose name contains “France”.",
+		"e/ Device r/ ( e/ User r/ ( e/ Group f/ Name contains North ) )":                                          "Devices, whose user is in a group whose name contains “North”.",
 	}
 	for src, want := range cases {
 		q, err := Parse(src)
@@ -338,7 +338,7 @@ func TestDescribe(t *testing.T) {
 func TestReferencedGroups(t *testing.T) {
 	got := ReferencedGroups([]string{
 		`e/ Device !r/ ( e/ User r/ ( e/ Group f/ EntityName = "GRP-A" ) )`,
-		`e/ Device r/ ( e/ User r/ ( e/ Group f/ Name contains "France" ) )`,
+		`e/ Device r/ ( e/ User r/ ( e/ Group f/ Name contains "North" ) )`,
 		`e/ Device f/ Platform = windows`,
 		`e/ Device r/ ( e/ User r/ ( e/ Group f/ Name = "grp-a" ) )`,
 		`e/ Device r/ ( e/ User r/ ( e/ Group f/ Name not_contains "X" ) )`,
@@ -346,7 +346,7 @@ func TestReferencedGroups(t *testing.T) {
 		`e/ Device f/ Nope = group`,
 		``,
 	})
-	want := []core.GroupCondition{{Op: "=", Value: "G1"}, {Op: "=", Value: "G2"}, {Op: "=", Value: "grp-a"}, {Op: "contains", Value: "France"}, {Op: "starts_with", Value: "GRP-"}}
+	want := []core.GroupCondition{{Op: "=", Value: "G1"}, {Op: "=", Value: "G2"}, {Op: "=", Value: "grp-a"}, {Op: "contains", Value: "North"}, {Op: "starts_with", Value: "GRP-"}}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("got %+v", got)
 	}

@@ -570,7 +570,7 @@ func parse(ctx context.Context, src string) (Query, error) {
 }
 
 // ParseEntityClause parses a clause on a non-device entity (e.g. a rule's
-// detection "e/ Software f/ Name contains Forcepoint"); entity "" accepts
+// detection "e/ Software f/ Name contains Acme"); entity "" accepts
 // any related entity, otherwise the clause must be on that entity.
 func ParseEntityClause(src, entity string) (*Clause, error) {
 	if err := checkLength(src); err != nil {

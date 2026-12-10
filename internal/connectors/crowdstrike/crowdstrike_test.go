@@ -256,7 +256,7 @@ func TestAppsAndCVEsOptionalMissingScopeNotFatal(t *testing.T) {
 			t.Errorf("apps query %v (host id present: no host_info facet)", q)
 		}
 		return respond(w, 200, map[string]any{"meta": map[string]any{"pagination": map[string]any{}}, "resources": []any{
-			map[string]any{"id": "app1", "name": "Forcepoint DLP Endpoint", "version": "30.8.136", "vendor": "Forcepoint", "software_type": "application", "host": map[string]any{"aid": "aid-1"}},
+			map[string]any{"id": "app1", "name": "Acme DLP Endpoint", "version": "30.8.136", "vendor": "Acme", "software_type": "application", "host": map[string]any{"aid": "aid-1"}},
 			map[string]any{"id": "app2", "name": "Some Extension", "version": "1", "software_type": "browser_extension", "host": map[string]any{"aid": "aid-1"}},
 			map[string]any{"id": "app3", "name": "lodash", "version": "4", "category": "Libraries", "host": map[string]any{"aid": "aid-1"}},
 			map[string]any{"id": "app4", "name": "Zoom.app", "version": "6", "host": map[string]any{"aid": "aid-1"}},
@@ -278,7 +278,7 @@ func TestAppsAndCVEsOptionalMissingScopeNotFatal(t *testing.T) {
 	for _, a := range host.Apps {
 		appNames = append(appNames, a.Name)
 	}
-	if fmt.Sprint(appNames) != "[Forcepoint DLP Endpoint Zoom]" || !host.AppsCollected {
+	if fmt.Sprint(appNames) != "[Acme DLP Endpoint Zoom]" || !host.AppsCollected {
 		t.Fatalf("browser extensions and libraries skipped: %v", appNames)
 	}
 	v := host.Vulnerabilities[0]

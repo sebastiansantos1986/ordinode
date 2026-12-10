@@ -12,7 +12,7 @@ import (
 // Ordinode search: the customer-facing query language.
 //
 //	os:windows release:11 seen:<7d patch:!9911,9968,7711
-//	!app:"Forcepoint*Endpoint" os:windows
+//	!app:"Acme*Endpoint" os:windows
 //	app:"Okta Verify" app.version:<9.75
 //	intune.seen:>14d crowdstrike.seen:<1d
 //	laptop-042                      (bare words search name, user and serial)
@@ -38,10 +38,10 @@ type simpleField struct {
 }
 
 var simpleFields = []simpleField{
-	{SearchField{Name: "name", Kind: "text", Desc: "Computer name", Examples: []string{"name:LT-0", "name:=MBA-03F4JK"}}, "Hostname", "", ""},
+	{SearchField{Name: "name", Kind: "text", Desc: "Computer name", Examples: []string{"name:LT-0", "name:=ACME-MB-0042"}}, "Hostname", "", ""},
 	{SearchField{Name: "serial", Kind: "text", Desc: "Serial number", Examples: []string{"serial:C02"}}, "SerialNumber", "", ""},
 	{SearchField{Name: "user", Kind: "text", Desc: "Assigned user (name or email)", Examples: []string{"user:sebastian"}}, "", "", ""},
-	{SearchField{Name: "email", Kind: "text", Desc: "User email", Examples: []string{"email:@forcepoint.com"}}, "Email", "", ""},
+	{SearchField{Name: "email", Kind: "text", Desc: "User email", Examples: []string{"email:@acme.example"}}, "Email", "", ""},
 	{SearchField{Name: "os", Kind: "platform", Desc: "windows or macos", Examples: []string{"os:windows", "os:macos"}}, "Platform", "", ""},
 	{SearchField{Name: "osname", Kind: "text", Desc: "OS name, e.g. Windows 11 Enterprise, macOS Tahoe", Examples: []string{"osname:enterprise"}}, "OSName", "", ""},
 	{SearchField{Name: "release", Kind: "number", Desc: "Major release: Windows 10 / 11, macOS 15 / 26", Examples: []string{"release:11", "release:<26"}}, "OSRelease", "", ""},
@@ -84,7 +84,7 @@ var simpleFields = []simpleField{
 	{SearchField{Name: "critical", Kind: "number", Desc: "Open critical vulnerabilities", Examples: []string{"critical:>0"}}, "CriticalCVEs", "", ""},
 	{SearchField{Name: "exploited", Kind: "number", Desc: "Open vulnerabilities known to be exploited (CISA KEV)", Examples: []string{"exploited:>0"}}, "ExploitedCVEs", "", ""},
 	{SearchField{Name: "apps", Kind: "number", Desc: "Number of installed apps", Examples: []string{"apps:0"}}, "AppCount", "", ""},
-	{SearchField{Name: "app", Kind: "text", Desc: "Installed application (* wildcard). !app finds computers without it", Examples: []string{`app:"Okta Verify"`, `!app:"Forcepoint*Endpoint"`}}, "", EntityApp, "Name"},
+	{SearchField{Name: "app", Kind: "text", Desc: "Installed application (* wildcard). !app finds computers without it", Examples: []string{`app:"Okta Verify"`, `!app:"Acme*Endpoint"`}}, "", EntityApp, "Name"},
 	{SearchField{Name: "app.version", Kind: "version", Desc: "Version of the app in the same search", Examples: []string{`app:"Okta Verify" app.version:<9.75`}}, "", EntityApp, "Version"},
 	{SearchField{Name: "app.publisher", Kind: "text", Desc: "Publisher of the app in the same search", Examples: []string{"app.publisher:microsoft"}}, "", EntityApp, "Publisher"},
 	{SearchField{Name: "kb", Kind: "text", Desc: "Installed Windows update (KB)", Examples: []string{"kb:KB5070773", "!kb:KB5070773"}}, "", "SecurityPatch", "UniquePatchId"},
