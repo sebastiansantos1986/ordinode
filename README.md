@@ -460,6 +460,8 @@ mode 0600; setting both is an error):
 | `MDM_CROWDSTRIKE_INCLUDE_SERVERS` | `crowdstrike_include_servers` | `false` | also servers and domain controllers |
 | `MDM_CROWDSTRIKE_APPS` / `MDM_CROWDSTRIKE_VULNERABILITIES` | `crowdstrike_apps` / `crowdstrike_vulnerabilities` | `true` / `true` | installed apps / Spotlight CVEs |
 | `MDM_CROWDSTRIKE_FULL_SYNC_HOURS` | `crowdstrike_full_sync_hours` | `24` | full apps/CVE refresh (1–168 h) |
+| `MDM_DEMO_DATA_DIR` | `demo_data_dir` | | read all three sources from `jamf.json`, `intune.json`, `crowdstrike.json` in this directory instead of the vendor APIs (synthetic demo data from `cmd/demo-data`, see [docs/DEMO-DATA.md](docs/DEMO-DATA.md)); refused together with any live connector setting, `MDM_JAMF_DEPLOY` or `MDM_INTUNE_WRITE` |
+| `MDM_JAMF_FILE` / `MDM_INTUNE_FILE` / `MDM_CROWDSTRIKE_FILE` | `jamf_file` / `intune_file` / `crowdstrike_file` | | one source from a file (overrides the file in `MDM_DEMO_DATA_DIR`) |
 
 Logs never contain secrets: request logs include the path but not the
 query string (the profile download URL carries the token secret), and the

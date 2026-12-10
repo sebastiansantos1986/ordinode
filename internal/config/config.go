@@ -81,6 +81,17 @@
 //	MDM_CROWDSTRIKE_VULNERABILITIES crowdstrike_vulnerabilities   true           Spotlight CVEs (Vulnerabilities: Read)
 //	MDM_CROWDSTRIKE_FULL_SYNC_HOURS crowdstrike_full_sync_hours   24             full apps/CVE refresh interval (1..168)
 //
+// File sources (synthetic demo data, docs/DEMO-DATA.md). When any of these
+// is set the three sources are read from local JSON files instead of the
+// vendor APIs: every live connector setting above (URLs, IDs, secrets,
+// cloud) and MDM_JAMF_DEPLOY / MDM_INTUNE_WRITE must then be unset, or the
+// server refuses to start. File sources never write anywhere.
+//
+//	MDM_DEMO_DATA_DIR              demo_data_dir                  ""             directory with jamf.json, intune.json, crowdstrike.json (all three sources)
+//	MDM_JAMF_FILE                  jamf_file                      ""             Jamf source file (overrides <demo_data_dir>/jamf.json)
+//	MDM_INTUNE_FILE                intune_file                    ""             Intune source file (overrides <demo_data_dir>/intune.json)
+//	MDM_CROWDSTRIKE_FILE           crowdstrike_file               ""             CrowdStrike source file (overrides <demo_data_dir>/crowdstrike.json)
+//
 // Client certificate mode: "tls" means this process terminates TLS and
 // requests (but does not require) a client certificate (tls.RequestClientCert);
 // "header" means a trusted reverse proxy terminates TLS and forwards the
@@ -221,6 +232,14 @@ type Config struct {
 	CrowdStrikeApps             bool   `json:"crowdstrike_apps"`
 	CrowdStrikeVulnerabilities  bool   `json:"crowdstrike_vulnerabilities"`
 	CrowdStrikeFullSyncHours    int    `json:"crowdstrike_full_sync_hours"`
+
+	// File sources (docs/DEMO-DATA.md): read the three sources from local
+	// JSON files instead of the vendor APIs. Exclusive with every live
+	// connector setting.
+	DemoDataDir     string `json:"demo_data_dir"`
+	JamfFile        string `json:"jamf_file"`
+	IntuneFile      string `json:"intune_file"`
+	CrowdStrikeFile string `json:"crowdstrike_file"`
 
 	// ConfigFile is the JSON file that was read ("" if none).
 	ConfigFile string `json:"-"`
@@ -404,6 +423,10 @@ var envVars = []envVar{
 	{"MDM_CROWDSTRIKE_APPS", boolean("MDM_CROWDSTRIKE_APPS", func(c *Config) *bool { return &c.CrowdStrikeApps })},
 	{"MDM_CROWDSTRIKE_VULNERABILITIES", boolean("MDM_CROWDSTRIKE_VULNERABILITIES", func(c *Config) *bool { return &c.CrowdStrikeVulnerabilities })},
 	{"MDM_CROWDSTRIKE_FULL_SYNC_HOURS", integer("MDM_CROWDSTRIKE_FULL_SYNC_HOURS", func(c *Config) *int { return &c.CrowdStrikeFullSyncHours })},
+	{"MDM_DEMO_DATA_DIR", str(func(c *Config) *string { return &c.DemoDataDir })},
+	{"MDM_JAMF_FILE", str(func(c *Config) *string { return &c.JamfFile })},
+	{"MDM_INTUNE_FILE", str(func(c *Config) *string { return &c.IntuneFile })},
+	{"MDM_CROWDSTRIKE_FILE", str(func(c *Config) *string { return &c.CrowdStrikeFile })},
 }
 
 // EnvNames lists every environment variable Load reads (for docs/tests).
@@ -454,6 +477,7 @@ func (c *Config) normalize() {
 		&c.PostureMinMacOS, &c.PostureLatestMacOS, &c.PostureTimezone,
 		&c.IntuneTenantID, &c.IntuneClientID, &c.IntuneKBScriptID,
 		&c.JamfClientID, &c.JamfUsername, &c.CrowdStrikeClientID, &c.CrowdStrikeBaseURL,
+		&c.DemoDataDir, &c.JamfFile, &c.IntuneFile, &c.CrowdStrikeFile,
 	} {
 		*p = strings.TrimSpace(*p)
 	}
@@ -668,5 +692,9 @@ func (c *Config) LogValue() slog.Value {
 		slog.Bool("intune", c.IntuneConfigured()),
 		slog.Bool("jamf", c.JamfConfigured()),
 		slog.Bool("crowdstrike", c.CrowdStrikeConfigured()),
+		slog.Bool("file_sources", c.FileSourcesConfigured()),
+		slog.String("jamf_file", c.JamfFilePath()),
+		slog.String("intune_file", c.IntuneFilePath()),
+		slog.String("crowdstrike_file", c.CrowdStrikeFilePath()),
 	)
 }

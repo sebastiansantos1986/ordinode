@@ -16,6 +16,12 @@
 //     writes to Intune, Jamf or CrowdStrike. Graph links that are not under
 //     graph.microsoft.com/v1.0 or /beta are refused; Jamf/CrowdStrike
 //     pagination never follows a host other than the configured one.
+//   - File sources (docs/DEMO-DATA.md, file.go and the sub-packages'
+//     file.go): jamf.FileConnector, intune.FileConnector and
+//     crowdstrike.FileConnector read API-shaped JSON from local files and
+//     run the live normalization on it. They make no network request, keep
+//     no state and implement none of the write interfaces; config refuses
+//     file sources together with any live connector setting.
 //   - Credentials come from config (internal/config, module M6) and are
 //     never stored in the database, never logged, never returned by the API,
 //     never in SourceState.ConnectorState, never in error messages.

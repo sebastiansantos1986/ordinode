@@ -131,6 +131,33 @@ func buildConnectors(cfg *config.Config, opts Options, log *slog.Logger) ([]core
 		out = append(out, c)
 		return nil
 	}
+	if cfg.FileSourcesConfigured() {
+		// File sources (synthetic demo data, docs/DEMO-DATA.md). Config
+		// validation guarantees no live connector setting is present; the
+		// early return makes sure no live connector is ever built here.
+		// The file connectors are not *jamf.Connector / *intune.Connector,
+		// so none of the Jamf / Intune write paths below can be wired.
+		if p := cfg.CrowdStrikeFilePath(); p != "" {
+			if err := add("crowdstrike file", func() (core.SourceConnector, error) {
+				return crowdstrike.NewFile(crowdstrike.FileConfig{Path: p, IncludeServers: cfg.CrowdStrikeIncludeServers})
+			}); err != nil {
+				return nil, err
+			}
+		}
+		if p := cfg.JamfFilePath(); p != "" {
+			if err := add("jamf file", func() (core.SourceConnector, error) { return jamf.NewFile(p) }); err != nil {
+				return nil, err
+			}
+		}
+		if p := cfg.IntuneFilePath(); p != "" {
+			if err := add("intune file", func() (core.SourceConnector, error) { return intune.NewFile(p) }); err != nil {
+				return nil, err
+			}
+		}
+		log.Info("sources read local files; the live Jamf, Intune and CrowdStrike connectors are off",
+			"jamf_file", cfg.JamfFilePath(), "intune_file", cfg.IntuneFilePath(), "crowdstrike_file", cfg.CrowdStrikeFilePath())
+		return out, nil
+	}
 	if cfg.CrowdStrikeConfigured() {
 		if err := add("crowdstrike", func() (core.SourceConnector, error) {
 			c, err := crowdstrike.New(crowdstrike.Config{

@@ -5,6 +5,7 @@ import (
 	"net"
 	"net/url"
 	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"time"
@@ -73,6 +74,96 @@ func (c *Config) JamfConfigured() bool {
 // CrowdStrikeConfigured reports whether the API client is set.
 func (c *Config) CrowdStrikeConfigured() bool {
 	return c.CrowdStrikeClientID != "" && c.CrowdStrikeClientSecret != ""
+}
+
+// FileSourcesConfigured reports whether the sources are read from local
+// files (MDM_DEMO_DATA_DIR or any MDM_*_FILE) instead of the vendor APIs.
+func (c *Config) FileSourcesConfigured() bool {
+	return c.DemoDataDir != "" || c.JamfFile != "" || c.IntuneFile != "" || c.CrowdStrikeFile != ""
+}
+
+// JamfFilePath is the Jamf source file ("" when Jamf is not file-backed).
+func (c *Config) JamfFilePath() string { return c.sourceFile(c.JamfFile, "jamf.json") }
+
+// IntuneFilePath is the Intune source file ("" when not file-backed).
+func (c *Config) IntuneFilePath() string { return c.sourceFile(c.IntuneFile, "intune.json") }
+
+// CrowdStrikeFilePath is the CrowdStrike source file ("" when not
+// file-backed).
+func (c *Config) CrowdStrikeFilePath() string {
+	return c.sourceFile(c.CrowdStrikeFile, "crowdstrike.json")
+}
+
+func (c *Config) sourceFile(explicit, name string) string {
+	if explicit != "" {
+		return filepath.Clean(explicit)
+	}
+	if c.DemoDataDir != "" {
+		return filepath.Join(c.DemoDataDir, name)
+	}
+	return ""
+}
+
+// liveConnectorSettings names the live connector settings that are set.
+func (c *Config) liveConnectorSettings() []string {
+	var out []string
+	for _, s := range []struct {
+		key string
+		set bool
+	}{
+		{"intune_tenant_id", c.IntuneTenantID != ""},
+		{"intune_client_id", c.IntuneClientID != ""},
+		{"intune_client_secret", c.IntuneClientSecret != "" || c.IntuneClientSecretFile != ""},
+		{"intune_kb_script_id", c.IntuneKBScriptID != ""},
+		{"jamf_url", c.JamfURL != ""},
+		{"jamf_client_id", c.JamfClientID != ""},
+		{"jamf_client_secret", c.JamfClientSecret != "" || c.JamfClientSecretFile != ""},
+		{"jamf_username", c.JamfUsername != ""},
+		{"jamf_password", c.JamfPassword != "" || c.JamfPasswordFile != ""},
+		{"crowdstrike_client_id", c.CrowdStrikeClientID != ""},
+		{"crowdstrike_client_secret", c.CrowdStrikeClientSecret != "" || c.CrowdStrikeClientSecretFile != ""},
+		{"crowdstrike_cloud", c.CrowdStrikeCloud != ""},
+		{"crowdstrike_base_url", c.CrowdStrikeBaseURL != ""},
+		{"jamf_deploy", c.JamfDeploy},
+		{"intune_write", c.IntuneWrite},
+	} {
+		if s.set {
+			out = append(out, s.key)
+		}
+	}
+	return out
+}
+
+// validateFileSources: file sources are exclusive with every live
+// connector setting (and with Jamf / Intune writes), so a server in demo
+// mode can never reach a real tenant.
+func (c *Config) validateFileSources(bad func(key, format string, args ...any)) {
+	if !c.FileSourcesConfigured() {
+		return
+	}
+	if live := c.liveConnectorSettings(); len(live) > 0 {
+		bad("demo_data_dir", "file sources (MDM_DEMO_DATA_DIR / MDM_JAMF_FILE / MDM_INTUNE_FILE / MDM_CROWDSTRIKE_FILE) cannot be combined with live connector settings; unset: %s", strings.Join(live, ", "))
+	}
+	if c.DemoDataDir != "" {
+		if !filepath.IsAbs(c.DemoDataDir) {
+			bad("demo_data_dir", "%q must be an absolute path", c.DemoDataDir)
+		} else if st, err := os.Stat(c.DemoDataDir); err != nil {
+			bad("demo_data_dir", "%v", err)
+		} else if !st.IsDir() {
+			bad("demo_data_dir", "%s is not a directory", c.DemoDataDir)
+		}
+	}
+	for _, f := range [][2]string{{"jamf_file", c.JamfFile}, {"intune_file", c.IntuneFile}, {"crowdstrike_file", c.CrowdStrikeFile}} {
+		key, p := f[0], f[1]
+		if p == "" {
+			continue
+		}
+		if !filepath.IsAbs(p) {
+			bad(key, "%q must be an absolute path", p)
+		} else if st, err := os.Stat(p); err == nil && st.IsDir() {
+			bad(key, "%s is a directory", p)
+		}
+	}
 }
 
 // PostureLocation returns the calendar of the daily posture history
@@ -160,6 +251,8 @@ func (c *Config) validateFleet(bad func(key, format string, args ...any)) {
 		}
 	}
 	between("crowdstrike_full_sync_hours", c.CrowdStrikeFullSyncHours, 1, 168)
+
+	c.validateFileSources(bad)
 }
 
 func countSet(vs ...string) int {

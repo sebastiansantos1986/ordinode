@@ -87,9 +87,15 @@ services:
       # MDM_JAMF_CLIENT_SECRET_FILE: /secrets/jamf-client-secret
       # MDM_CROWDSTRIKE_CLIENT_ID: 0123456789abcdef
       # MDM_CROWDSTRIKE_CLIENT_SECRET_FILE: /secrets/crowdstrike-client-secret
+      # OR synthetic demo data (fictional company Acme) instead of the live
+      # connectors, written daily by deploy/demo-data-daily.sh. Never
+      # together with any MDM_INTUNE_* / MDM_JAMF_* / MDM_CROWDSTRIKE_* line
+      # above (the server refuses to start). docs/DEMO-DATA.md.
+      # MDM_DEMO_DATA_DIR: /demo-data
     volumes:
       - mdmdata:/data
       # - ./secrets:/secrets:ro
+      # - ${ORDINODE_DEMO_DATA_DIR:-/home/ubuntu/ordinode-demo-data}:/demo-data:ro
     # Only expose the app port locally: with MDM_CLIENT_CERT_HEADER set the
     # server must be reachable exclusively through the proxy.
     ports:

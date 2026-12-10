@@ -20,6 +20,15 @@ vendor API.
 | `crowdstrike_include_servers` (false), `crowdstrike_apps` (**true**), `crowdstrike_vulnerabilities` (**true**), `crowdstrike_full_sync_hours` (24) | `IncludeServers`, `CollectApps`, `CollectVulnerabilities`, `FullSyncInterval` |
 | `posture_sync_minutes` / `MDM_POSTURE_SYNC_MINUTES` (30, min 5) | `connectors.Config.Interval` |
 
+File sources (synthetic demo data, `docs/DEMO-DATA.md`):
+`demo_data_dir` / `MDM_DEMO_DATA_DIR` builds `jamf.NewFile(<dir>/jamf.json)`,
+`intune.NewFile(<dir>/intune.json)` and
+`crowdstrike.NewFile({Path: <dir>/crowdstrike.json, IncludeServers})`;
+`jamf_file`, `intune_file`, `crowdstrike_file` (`MDM_*_FILE`) set one file
+each. In file mode `internal/server` builds no live connector, and config
+validation fails when any live connector setting, `jamf_deploy` or
+`intune_write` is also set.
+
 Build a connector only when its `Config.Configured()` is true; `New` returns
 `ErrInvalid` otherwise. The Go zero value of `IncludeApps`, `CollectApps` and
 `CollectVulnerabilities` is false, so the config layer must apply the
