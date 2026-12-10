@@ -137,6 +137,15 @@ var sourceTests = []fleetTest{
 		all, err = s.ListSourceRecords(ctx, "")
 		must(t, err)
 		wantIDs(t, recordKeys(all), []string{"crowdstrike/c1", "intune/Z", "intune/a"}, "others untouched")
+		if c, ok := s.(core.SourceRecordCounter); ok {
+			for k, want := range map[core.SourceKind]int{core.SourceJamf: 0, core.SourceCrowdStrike: 1, core.SourceIntune: 2} {
+				n, err := c.CountSourceRecords(ctx, k)
+				must(t, err)
+				if n != want {
+					t.Fatalf("CountSourceRecords(%s) = %d, want %d", k, n, want)
+				}
+			}
+		}
 	}},
 	{"ReplaceRejectsAndKeepsPrevious", func(t *testing.T, s core.FullStore) {
 		must(t, s.ReplaceSourceRecords(ctx, core.SourceJamf, []core.SourceRecord{sourceRecord(core.SourceJamf, "j1")}))

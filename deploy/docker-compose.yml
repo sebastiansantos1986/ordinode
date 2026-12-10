@@ -24,6 +24,9 @@ services:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}
     volumes:
       - pgdata:/var/lib/postgresql/data
+    # Memory: see the mdm service. PostgreSQL itself stays small (default
+    # shared_buffers); the limit keeps a runaway query off the host.
+    mem_limit: ${POSTGRES_MEM_LIMIT:-1536m}
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U mdm -d mdm"]
       interval: 5s
@@ -38,7 +41,22 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
+    # Memory. Without limits a heap spike (connector syncs of a large
+    # CrowdStrike / Intune / Jamf tenant overlapping the posture build)
+    # grew to the size of the VM and the kernel thrashed until the OOM
+    # killer ran, taking SSH down with it. mem_limit makes the container,
+    # not the host, the thing that runs out; memswap_limit = mem_limit
+    # forbids swapping instead of thrashing. GOMEMLIMIT is the Go soft
+    # limit: the GC works harder near it instead of letting the heap grow
+    # to twice the live data. Keep it ~1-1.5 GiB below mem_limit (stacks,
+    # runtime, memory not yet returned to the OS). Without GOMEMLIMIT the
+    # server uses 85% of mem_limit. Sizing for a 12 GB VM running mdm +
+    # postgres: mem_limit 8g, GOMEMLIMIT 6GiB (about 1-2 GiB is live at a
+    # tenant at the CrowdStrike caps: 500,000 apps, 250,000 findings).
+    mem_limit: ${MDM_MEM_LIMIT:-8g}
+    memswap_limit: ${MDM_MEM_LIMIT:-8g}
     environment:
+      GOMEMLIMIT: ${GOMEMLIMIT:-6GiB}
       MDM_SERVER_URL: ${MDM_SERVER_URL:?set MDM_SERVER_URL, e.g. https://mdm.example.com}
       MDM_ADMIN_TOKEN: ${MDM_ADMIN_TOKEN:?set MDM_ADMIN_TOKEN (at least 16 characters)}
       MDM_STORE: postgres

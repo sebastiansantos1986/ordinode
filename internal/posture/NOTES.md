@@ -192,3 +192,17 @@ and `fleet-config.mjs`; `posturetest` ports `sample-fleet.mjs`.
   (450,000 installs, 12,000 rows) 0.49 s per index; a filtered page then
   takes ~15 ms and the full CSV ~15 ms (1.5 MB).
 
+
+## Memory (live server OOM, Dec 2026)
+
+* A tenant at the CrowdStrike caps (250,000 Spotlight findings) puts
+  ~500,000 merged vulnerabilities in the snapshot. `mergeVulnerabilities`
+  now allocates the list with its exact capacity (append's doubling left
+  up to half unused for the snapshot's lifetime) and shares, per build,
+  the single-source `Sources` lists (len == cap, so an append copies) and
+  the EPSS pointers of a CVE (`vulnShare`). Measured on ~1,600 devices
+  with 250,000 findings (`BenchmarkSnapshotHeavyVulns`): 1,388 MB and
+  10.0 M allocations per build -> 1,053 MB and 9.0 M; snapshot retained
+  per device vulnerability 747 B -> 585 B. `TestSnapshotBuildMemory`
+  keeps both bounded (680 B retained, 2,600 B allocated per device
+  vulnerability).

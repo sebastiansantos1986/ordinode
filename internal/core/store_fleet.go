@@ -148,3 +148,11 @@ type FullStore interface {
 	Store
 	FleetStore
 }
+
+// SourceRecordCounter is implemented by stores that can count a source's
+// records without loading them. connectors.Service uses it at start for
+// the device count: loading every record (apps and vulnerabilities of the
+// whole tenant) only to count them cost hundreds of MB at startup.
+type SourceRecordCounter interface {
+	CountSourceRecords(ctx context.Context, source SourceKind) (int, error)
+}

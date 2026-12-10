@@ -27,6 +27,7 @@ import (
 
 	"github.com/sebastiansantos1986/ordinode/internal/config"
 	"github.com/sebastiansantos1986/ordinode/internal/core"
+	"github.com/sebastiansantos1986/ordinode/internal/memlimit"
 	"github.com/sebastiansantos1986/ordinode/internal/server"
 )
 
@@ -71,6 +72,14 @@ func run(ctx context.Context, args []string, getenv func(string) string, stdout,
 	log := newLogger(cfg, stderr)
 	slog.SetDefault(log)
 	log.Info("starting ordinode", "version", version, "config", cfg)
+	// Soft memory limit: GOMEMLIMIT, else 85% of the container's limit
+	// (see internal/memlimit and deploy/docker-compose.yml).
+	ml := memlimit.Configure(getenv, nil)
+	if ml.Source == "none" {
+		log.Warn("no memory limit: set GOMEMLIMIT (and a container mem_limit); see deploy/docker-compose.yml")
+	} else {
+		log.Info("memory limit", "soft_limit_mib", ml.Limit>>20, "from", ml.Source, "container_limit_mib", ml.Container>>20)
+	}
 	warnConfig(cfg, log)
 
 	app, err := server.New(ctx, cfg, server.Options{Log: log, Version: version})

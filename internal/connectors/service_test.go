@@ -474,3 +474,71 @@ func waitFor(t *testing.T, cond func() bool) {
 		time.Sleep(2 * time.Millisecond)
 	}
 }
+
+// Source syncs run one at a time: each holds a whole tenant's records and
+// connector state in memory (the live server was OOM-killed with three
+// large tenants syncing at once after a restart).
+func TestSyncsRunOneAtATime(t *testing.T) {
+	store := newMemStore()
+	clock := core.NewFixedClock(t0)
+	jamf, intune := newFake(core.SourceJamf, "J1"), newFake(core.SourceIntune, "I1")
+	block := make(chan struct{})
+	jamf.set(func(f *fakeConnector) { f.block = block })
+	intune.set(func(f *fakeConnector) { f.block = block })
+	s := newSvc(t, store, clock, jamf, intune)
+	if err := s.Sync(context.Background(), core.SyncRequest{}); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for jamf.count()+intune.count() == 0 && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	time.Sleep(50 * time.Millisecond)
+	if n := jamf.count() + intune.count(); n != 1 {
+		t.Fatalf("%d collects running at once, want 1", n)
+	}
+	waiting := status(t, s, core.SourceJamf)
+	if jamf.count() == 1 {
+		waiting = status(t, s, core.SourceIntune)
+	}
+	if waiting.State != core.SourceStateSyncing || waiting.Progress != "Waiting for another source to finish syncing…" {
+		t.Fatalf("waiting source: %+v", waiting)
+	}
+	close(block)
+	if err := s.Sync(context.Background(), core.SyncRequest{Wait: true}); err != nil {
+		t.Fatal(err)
+	}
+	if jamf.count() < 1 || intune.count() < 1 {
+		t.Fatalf("collects: jamf %d, intune %d", jamf.count(), intune.count())
+	}
+	if st := status(t, s, core.SourceIntune); st.State != core.SourceStateOK {
+		t.Fatalf("intune: %+v", st)
+	}
+}
+
+// A sync waiting for the slot when the service stops ends without
+// collecting or saving anything.
+func TestSyncWaitingAtShutdown(t *testing.T) {
+	store := newMemStore()
+	jamf, intune := newFake(core.SourceJamf, "J1"), newFake(core.SourceIntune, "I1")
+	block := make(chan struct{})
+	jamf.set(func(f *fakeConnector) { f.block = block })
+	intune.set(func(f *fakeConnector) { f.block = block })
+	s := newSvc(t, store, core.NewFixedClock(t0), jamf, intune)
+	stop := s.Start(context.Background())
+	deadline := time.Now().Add(5 * time.Second)
+	for jamf.count()+intune.count() == 0 && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	stop() // cancels the running collect and the waiting sync
+	if n := jamf.count() + intune.count(); n != 1 {
+		t.Fatalf("%d collects ran", n)
+	}
+	waiting := core.SourceIntune
+	if intune.count() == 1 {
+		waiting = core.SourceJamf
+	}
+	if st := status(t, s, waiting); st.State != core.SourceStatePending || st.Progress != "" {
+		t.Fatalf("waiting source after stop: %+v", st)
+	}
+}

@@ -1612,6 +1612,57 @@ func compareASCIIFold(a, b string) (int, bool) {
 // flag and missing CVSS score. Adds KEV and EPSS; nil when no source has
 // data for the device.
 func mergeVulnerabilities(d *core.FleetDevice, feeds core.FeedService, intel core.IntelService) []core.Vulnerability {
+	return mergeVulnerabilitiesShared(d, feeds, intel, nil)
+}
+
+// vulnShare holds values a snapshot build shares between the merged
+// vulnerability lists of its devices (issue: OOM on the live server). A
+// tenant at the CrowdStrike caps has ~250,000 Spotlight findings, so every
+// per-finding allocation counts: the single-source Sources lists and the
+// EPSS score pointers of a CVE are allocated once per build, not once per
+// finding. Both are read-only once built: a merge that adds a source
+// appends to a len == cap slice, which copies it; nothing writes through
+// the EPSS pointers.
+type vulnShare struct {
+	sources map[string][]string
+	epss    map[string][2]*float64 // CVE -> score, percentile (nil = not scored)
+}
+
+func newVulnShare() *vulnShare {
+	return &vulnShare{sources: map[string][]string{}, epss: map[string][2]*float64{}}
+}
+
+// single returns a read-only []string{src} (len == cap, so append copies).
+func (sh *vulnShare) single(src string) []string {
+	if sh == nil {
+		return []string{src}
+	}
+	l, ok := sh.sources[src]
+	if !ok {
+		l = []string{src}
+		sh.sources[src] = l[:1:1]
+	}
+	return l[:1:1]
+}
+
+func (sh *vulnShare) epssOf(intel core.IntelService, cve string) (*float64, *float64) {
+	if sh != nil {
+		if p, ok := sh.epss[cve]; ok {
+			return p[0], p[1]
+		}
+	}
+	var sc, pc *float64
+	if e, ok := intel.EPSS(cve); ok {
+		s, p := e.Score, e.Percentile
+		sc, pc = &s, &p
+	}
+	if sh != nil {
+		sh.epss[cve] = [2]*float64{sc, pc}
+	}
+	return sc, pc
+}
+
+func mergeVulnerabilitiesShared(d *core.FleetDevice, feeds core.FeedService, intel core.IntelService, sh *vulnShare) []core.Vulnerability {
 	vendor := d.Vulnerabilities
 	var fromFeeds []core.Vulnerability
 	if feeds != nil {
@@ -1627,10 +1678,12 @@ func mergeVulnerabilities(d *core.FleetDevice, feeds core.FeedService, intel cor
 	if vendor == nil && fromFeeds == nil && !appsKnown {
 		return nil
 	}
-	out := []core.Vulnerability{}
-	index := map[string]int{}
+	// Exact capacity: the list is kept in the snapshot for its lifetime,
+	// and append's doubling would leave up to half of it unused.
+	out := make([]core.Vulnerability, 0, len(vendor)+len(fromFeeds)+len(fromApps))
+	index := make(map[string]int, cap(out))
 	for _, v := range vendor {
-		v.Sources = []string{firstNonEmpty(v.Source, core.VulnSourceCrowdStrike)}
+		v.Sources = sh.single(firstNonEmpty(v.Source, core.VulnSourceCrowdStrike))
 		if i, ok := index[v.CVE]; ok {
 			out[i] = v
 			continue
@@ -1667,7 +1720,7 @@ func mergeVulnerabilities(d *core.FleetDevice, feeds core.FeedService, intel cor
 				}
 				continue
 			}
-			v.Sources = []string{v.Source}
+			v.Sources = sh.single(v.Source)
 			index[v.CVE] = len(out)
 			out = append(out, v)
 		}
@@ -1683,11 +1736,15 @@ func mergeVulnerabilities(d *core.FleetDevice, feeds core.FeedService, intel cor
 			}
 		}
 		if intel != nil && v.EPSS == nil {
-			if e, ok := intel.EPSS(v.CVE); ok {
-				sc, pc := e.Score, e.Percentile
-				v.EPSS, v.EPSSPercentile = &sc, &pc
+			if sc, pc := sh.epssOf(intel, v.CVE); sc != nil {
+				v.EPSS, v.EPSSPercentile = sc, pc
 			}
 		}
+	}
+	if len(out) < cap(out)/2 {
+		// Many duplicates (the same CVE from several sources): give the
+		// unused half back.
+		out = append(make([]core.Vulnerability, 0, len(out)), out...)
 	}
 	return out
 }
@@ -1722,6 +1779,8 @@ type Input struct {
 	// DeviceStatuses maps Ordinode Device.ID to its status
 	// (FleetDevice.MDMStatus; optional, Merge reads mdm records otherwise).
 	DeviceStatuses map[string]core.DeviceStatus
+
+	share *vulnShare // set by Compute
 }
 
 func plural(n int, word string) string {
@@ -1764,7 +1823,7 @@ func evaluateDevice(d *core.FleetDevice, in *Input, base osBaseline, apps map[st
 	if staleDays <= 0 {
 		staleDays = 14
 	}
-	d.Vulnerabilities = mergeVulnerabilities(d, in.Feeds, in.Intel)
+	d.Vulnerabilities = mergeVulnerabilitiesShared(d, in.Feeds, in.Intel, in.share)
 	var issues []core.PostureIssue
 	add := func(i core.PostureIssue) { issues = append(issues, i) }
 	age, haveAge := ageDays(now, d.LastCheckIn)
@@ -2071,6 +2130,7 @@ func Compute(records []core.SourceRecord, in Input) (*core.PostureSnapshot, erro
 	if in.Connected == nil {
 		in.Connected = map[core.SourceKind]bool{}
 	}
+	in.share = newVulnShare()
 	rules := make([]compiledRule, 0, len(in.Rules))
 	for _, r := range in.Rules {
 		cr, err := compileRule(r)

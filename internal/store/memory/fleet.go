@@ -477,6 +477,16 @@ func (s *Store) ReplaceSourceRecords(ctx context.Context, source core.SourceKind
 	return nil
 }
 
+// CountSourceRecords implements core.SourceRecordCounter.
+func (s *Store) CountSourceRecords(ctx context.Context, source core.SourceKind) (int, error) {
+	if err := ctxErr(ctx); err != nil {
+		return 0, err
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return len(s.fleet.sourceRecords[source]), nil
+}
+
 func (s *Store) ListSourceRecords(ctx context.Context, source core.SourceKind) ([]core.SourceRecord, error) {
 	if err := ctxErr(ctx); err != nil {
 		return nil, err

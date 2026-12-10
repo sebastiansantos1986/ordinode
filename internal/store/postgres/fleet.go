@@ -486,6 +486,13 @@ func (s *Store) ReplaceSourceRecords(ctx context.Context, source core.SourceKind
 	return mapErr(tx.Commit(), "replace source records")
 }
 
+// CountSourceRecords implements core.SourceRecordCounter.
+func (s *Store) CountSourceRecords(ctx context.Context, source core.SourceKind) (int, error) {
+	var n int
+	err := s.db.QueryRowContext(ctx, "SELECT count(*) FROM source_records WHERE source = $1", string(source)).Scan(&n)
+	return n, mapErr(err, "count source records")
+}
+
 func (s *Store) ListSourceRecords(ctx context.Context, source core.SourceKind) ([]core.SourceRecord, error) {
 	var w where
 	if source != "" {

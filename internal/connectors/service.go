@@ -54,6 +54,13 @@ type Service struct {
 	sources map[core.SourceKind]*source
 	running atomic.Int32
 
+	// syncSlot lets one source sync (collect, store, persist) run at a
+	// time. Each holds the whole tenant's records, its connector state and
+	// their JSON encodings at once (CrowdStrike at its caps: ~750,000
+	// app and vulnerability rows); three at once at startup pushed the
+	// live server into the OOM killer.
+	syncSlot chan struct{}
+
 	tick       time.Duration // scheduler period (tests shorten it)
 	baseCtx    context.Context
 	baseCancel context.CancelFunc
@@ -95,7 +102,7 @@ func NewService(cfg Config) (*Service, error) {
 	if cfg.Log == nil {
 		cfg.Log = slog.New(slog.NewTextHandler(discard{}, nil))
 	}
-	s := &Service{cfg: cfg, sources: map[core.SourceKind]*source{}, tick: schedulerTick}
+	s := &Service{cfg: cfg, sources: map[core.SourceKind]*source{}, tick: schedulerTick, syncSlot: make(chan struct{}, 1)}
 	for _, c := range cfg.Connectors {
 		if c == nil {
 			return nil, fmt.Errorf("%w: connectors: nil connector", core.ErrInvalid)
@@ -167,7 +174,7 @@ func (s *Service) load(ctx context.Context) {
 		src.loaded = true
 		src.mu.Unlock()
 
-		records, err := s.cfg.Store.ListSourceRecords(ctx, k)
+		count, err := s.countRecords(ctx, k)
 		if err != nil {
 			s.cfg.Log.Warn("source records could not be loaded", "source", k, "error", err)
 		}
@@ -181,7 +188,7 @@ func (s *Service) load(ctx context.Context) {
 			}
 		}
 		src.mu.Lock()
-		src.hasRecords = len(records) > 0
+		src.hasRecords = count > 0
 		if st != nil {
 			saved := st.Status
 			src.status.State = saved.State
@@ -193,7 +200,7 @@ func (s *Service) load(ctx context.Context) {
 				src.savedCaps[c.Name] = c
 			}
 		}
-		src.status.DeviceCount = len(records)
+		src.status.DeviceCount = count
 		switch src.status.State {
 		case core.SourceStateOK, core.SourceStateStale, core.SourceStateError:
 		default: // pending, or a sync interrupted by a restart
@@ -209,6 +216,16 @@ func (s *Service) load(ctx context.Context) {
 }
 
 // due reports whether src should sync now (scheduler rule).
+// countRecords returns the number of stored records of k, without
+// loading them when the store can count (core.SourceRecordCounter).
+func (s *Service) countRecords(ctx context.Context, k core.SourceKind) (int, error) {
+	if c, ok := s.cfg.Store.(core.SourceRecordCounter); ok {
+		return c.CountSourceRecords(ctx, k)
+	}
+	records, err := s.cfg.Store.ListSourceRecords(ctx, k)
+	return len(records), err
+}
+
 func (s *Service) due(src *source, now time.Time) bool {
 	src.mu.Lock()
 	defer src.mu.Unlock()
@@ -282,6 +299,27 @@ func (s *Service) sync(ctx context.Context, src *source, full bool) {
 		src.status.Progress = text
 		src.mu.Unlock()
 	}
+	select {
+	case s.syncSlot <- struct{}{}:
+	default:
+		progress("Waiting for another source to finish syncing…")
+		select {
+		case s.syncSlot <- struct{}{}:
+		case <-ctx.Done():
+			// Shut down while waiting: nothing ran and nothing is saved.
+			src.mu.Lock()
+			src.status.Progress = ""
+			if src.hasRecords {
+				src.status.State = core.SourceStateOK
+			} else {
+				src.status.State = core.SourceStatePending
+			}
+			src.mu.Unlock()
+			return
+		}
+	}
+	defer func() { <-s.syncSlot }()
+	progress("Starting…")
 	records, err := s.collect(ctx, src, full, progress)
 	if err == nil {
 		for i := range records {

@@ -144,6 +144,18 @@ MDM_DOMAIN=mdm.example.com MDM_ENROLL_DOMAIN=enterpriseenrollment.example.com \
 `nginx.conf.example`. The image runs as an unprivileged user (distroless
 `nonroot`).
 
+**Memory.** Give the server a container memory limit and a Go soft limit
+(`deploy/docker-compose.yml`: `mem_limit` / `memswap_limit` default `8g`,
+`GOMEMLIMIT` default `6GiB`; override with `MDM_MEM_LIMIT` and `GOMEMLIMIT`).
+Most of the memory goes to the external sources: a CrowdStrike tenant at the
+connector caps (500,000 apps, 250,000 Spotlight findings) plus Intune and
+Jamf needs 1-2 GiB live, with peaks while a source syncs. Keep `GOMEMLIMIT`
+about 1-1.5 GiB below `mem_limit`. Without `GOMEMLIMIT` the server sets its
+soft limit to 85% of the container limit and logs it at start ("memory
+limit"); with neither it logs a warning. Without a limit the Go heap may
+grow to twice its live data, and on a small VM the kernel thrashes before
+the OOM killer runs.
+
 **Run exactly one replica.** Windows OMA-DM session state (and the macOS
 NotNow bookkeeping) is kept in process memory, so this version must run as a
 single instance; do not scale it horizontally or put several instances
