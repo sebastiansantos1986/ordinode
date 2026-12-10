@@ -13,6 +13,8 @@ with `defer`:
 | `fleet.js` | Security posture: Posture, Explore, Dashboards, Vulnerabilities, Device rules, the posture-only device page, Settings › Integrations & sources, and the record's **Posture** tab. Exposes `window.OrdinodeFleet` (charts and formatters) to `patching.js`. |
 | `apprisk.js` | Vulnerabilities › **3rd-party apps** (`#/posture/third-party-apps`): the app risk view (header bar, Application compliance overview, Applications inventory filters, Patch & vulnerability table, side panel). Uses `window.OrdinodeFleet` charts; loaded after `fleet.js`. |
 | `patching.js` | Findings (+ detail), Patch catalog, Remediation drafts, Update plans (list/new/edit/detail), End-user notifications, Reports › Evidence reports, and the record's **Patching** tab. |
+| `setupmodel.js` | **Ordinode Setup** data model, pure functions (`window.OrdinodeSetupModel`, frozen): step types and badges, condition chips (dropdowns, no query language), lane editing (insert, move, moveTo, duplicate, remove), estimates, `dryRun`, `checks` (with `looksSecret`, the same detector as `internal/setup`), `toBody` (the strict PUT body). PREVIEW: the workflow format is a stand-in until Atlas designs the real one. Tested under node by `web/setupmodel_test.go`. |
+| `setup.js` | **Setup** sidebar entry (PREVIEW): Workflows (`#/setup`), Builder (`#/setup/builder[/<id>]?platform=macos\|windows`), Devices (`#/setup/devices`, sample progress), Settings (`#/setup/settings`, branding + step defaults). See "Ordinode Setup" below. |
 | `kbsynonyms.js` | Knowledge Base search synonyms (`window.OrdinodeKBSynonyms`, frozen groups of words and phrases, Jamf and Intune names included). |
 | `kbsearch.js` | Knowledge Base search, pure functions (`window.OrdinodeKBSearch`): splits articles into sections at their headings, `anchor()` (GitHub-style heading ids, shared with `help.js`), `buildIndex`, `search` (title > heading > text; prefix, one typo for 5+ letters, two for 9+, synonyms), `suggest`. Tested under node by `web/kbsearch_test.go`. |
 | `help.js` | **Knowledge Base** (`#/help`, `#/help/<article>`, alias `#/kb`; it was "Help"): the knowledge base in `docs/kb`, served read-only by `web.Handler` under `/ui/kb/` (`<article>.md`, `images/<article>/<name>.png`; nothing else, no listings). Articles are rendered as DOM nodes (headings with anchors, lists, tables, code blocks, screenshots); `?s=<anchor>` scrolls to and focuses a section; inline formatting reuses the popup Markdown renderer, exposed by `popups.js` as `window.OrdinodeMarkdown`. A search box at the top searches every article (index built in the browser on first open). It also exposes `window.OrdinodeKB.contextLink(path)`: the "?" next to a page title (`O.pageHead`), one map (`CONTEXT`) from page to article section. The Knowledge Base is the 16th sidebar entry, after Settings. |
@@ -390,6 +392,41 @@ New calls in **app.js**:
 * `GET /devices` `?limit=500` (computer names)
 * `GET /popup-icons`, `POST /popup-icons` body `AddPopupIconRequest`, `DELETE /popup-icons/{id}` (icon library; images at `url`)
 * `GET /notification-settings`, `PUT /notification-settings` body `NotificationSettings` (organization, logo, accent color)
+
+**setup.js** (Ordinode Setup, PREVIEW; served by the temporary stub `internal/setup`, mounted by `api.Config.Setup`; 501 without it; viewers read only, like every API route):
+
+* `GET /setup/workflows` (`{items: WorkflowSummary[]}`: name, platforms, scope, status, version, steps, essentials_min, updated_at/by, devices_in_progress)
+* `POST /setup/workflows` body `Workflow` (new: `{name, scope, new_enrollment_only, macos?, windows?}`; 201)
+* `GET /setup/workflows/{id}` (`Workflow` + `checks`), `PUT /setup/workflows/{id}` body `Workflow` (strict: no `checks`; saving a pilot/live workflow starts draft v+1), `DELETE /setup/workflows/{id}`
+* `POST /setup/workflows/{id}/publish` body `{"target":"pilot"|"live"}` (409 + `checks` while a check of level `error` fails)
+* `GET /setup/sources` (sample step library: Jamf policies, Intune apps, profiles, packages, scripts; `signed`)
+* `GET /setup/devices` (sample device progress)
+* `GET /setup/settings`, `PUT /setup/settings` body `Settings` (brand_name, logo data URL, accent, support_text, default_retries, default_timeout_min, allow_skip_after_min)
+* `GET /groups` (condition values: group names; failures ignored), `GET /posture/apps?` `platform=&limit=1` (Import dialog: apps seen on computers, read-only)
+
+## Ordinode Setup (PREVIEW)
+
+* Sidebar: **Setup** sits after the Devices group. To keep 15 entries + the
+  Knowledge Base, **Encryption** moved from the sidebar to a tab of
+  **Compliance** (`#/encryption` unchanged; tabs Compliance | Encryption).
+* Builder: the bar (name, Draft · vN, Mac/Windows switch, Import from Jamf /
+  Intune, Dry run, Publish to pilot group → Make live), the "Runs on" chips
+  (platform scope: OS ≥, chip; shared scope: department, model, group; New
+  enrollment only), the step library, the Essentials and Background lanes and
+  the side column (Selected step, Live preview, Checks). Changes autosave
+  half a second after the last edit (PUT); leaving while saving asks first.
+* Drag and drop is never the only way: every library item has **Add** (menu:
+  Essentials / Background); every card has Move up / Move down / Duplicate /
+  Remove buttons, Alt+↑/↓ on a card moves it, and the inspector's **Runs in**
+  switch moves it between lanes. Moves are announced in a live region.
+* The live preview is the end-user screen (Night shift: ink #0B0E13, mint
+  #3DF2B0, violet #7C5CFF; accent from Settings), not Ordinode's look.
+* Checks run in the browser (`setupmodel.js`) while you edit; the server runs
+  the same checks (`internal/setup/checks.go`) and refuses to publish while an
+  error is left (a secret, a missing or unknown source, an unsigned package
+  or script). `web/setupmodel_test.go` runs both secret detectors on the same
+  strings.
+* Viewers: every control is disabled (`data-write`), no dragging.
 
 For the e2e placeholder resolver, these collection names need IDs: `agents`,
 `agent-tokens`, `catalog`, `update-plans`, `posture/dashboards` (segment

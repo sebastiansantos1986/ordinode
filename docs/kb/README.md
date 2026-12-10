@@ -11,6 +11,10 @@ You can read these articles here or in the console: click **Knowledge Base** at 
 - [Install the Ordinode Agent on macOS and Windows](install-the-agent.md)
 - [Connect Jamf, Intune and CrowdStrike](connect-jamf-intune-crowdstrike.md)
 
+## Set up new devices
+
+- [Ordinode Setup (preview)](ordinode-setup.md)
+
 ## Find and group computers
 
 - [Smart groups and static groups](smart-and-static-groups.md)

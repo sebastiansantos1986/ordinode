@@ -651,6 +651,8 @@
     vulnerabilities: [['vulnerabilities', '#/posture/vulnerabilities', 'Vulnerabilities'], ['macos-updates', '#/posture/macos-updates', 'macOS updates'], ['third-party-apps', '#/posture/third-party-apps', '3rd-party apps']],
     'patch-tuesday': [['patch-tuesday', '#/patch-tuesday', 'Patch Tuesday'], ['findings', '#/findings', 'Findings'], ['catalog', '#/catalog', 'Patch catalog'], ['remediations', '#/remediations', 'Remediation drafts']],
     popups: [['popups', '#/popups', 'User popups'], ['notifications', '#/notifications', 'Patch notifications']],
+    setup: [['setup', '#/setup', 'Workflows'], ['setup-builder', '#/setup/builder', 'Builder'], ['setup-devices', '#/setup/devices', 'Devices'], ['setup-settings', '#/setup/settings', 'Settings']],
+    compliance: [['compliance', '#/compliance', 'Compliance'], ['encryption', '#/encryption', 'Encryption']],
     evidence: [['evidence', '#/reports/evidence', 'Evidence reports'], ['audit', '#/audit', 'Audit log']],
     sources: [['sources', '#/settings/sources', 'Integrations & sources'], ['agents', '#/agents', 'Agents'], ['agent-settings', '#/settings/agent', 'Agent settings'], ['enrollment', '#/enrollment', 'Enrollment invitations'], ['users', '#/settings/users', 'Users'], ['settings', '#/settings', 'API tokens']]
   };

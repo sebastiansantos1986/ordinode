@@ -104,7 +104,7 @@ func TestHandler(t *testing.T) {
 
 // scripts are the console's JavaScript files, in load order (plain script
 // tags, no build step).
-var scripts = []string{"app.js", "criteria.js", "dashlayout.js", "fleet.js", "apprisk.js", "patching.js", "agents.js", "popups.js", "kbsynonyms.js", "kbsearch.js", "help.js"}
+var scripts = []string{"app.js", "criteria.js", "dashlayout.js", "fleet.js", "apprisk.js", "patching.js", "agents.js", "popups.js", "setupmodel.js", "setup.js", "kbsynonyms.js", "kbsearch.js", "help.js"}
 
 // Every script is loaded by index.html, deferred, after app.js (the feature
 // scripts register on window.Ordinode, which app.js defines).
@@ -134,19 +134,29 @@ func TestSidebarRoutes(t *testing.T) {
 		b, _ := fs.ReadFile(FS(), name)
 		js.Write(b)
 	}
-	sidebar := []string{"#/dashboard", "#/fix-first", "#/posture/dashboards", "#/devices", "#/apps", "#/groups", "#/posture",
-		"#/posture/vulnerabilities", "#/encryption", "#/compliance", "#/patch-tuesday", "#/update-plans",
+	// Setup (Ordinode Setup) has its own entry; Encryption moved to a tab of
+	// Compliance to keep the sidebar at 15 + Knowledge Base.
+	sidebar := []string{"#/dashboard", "#/fix-first", "#/posture/dashboards", "#/devices", "#/apps", "#/groups", "#/setup", "#/posture",
+		"#/posture/vulnerabilities", "#/compliance", "#/patch-tuesday", "#/update-plans",
 		"#/popups", "#/reports/evidence", "#/settings/sources", "#/help"}
 	tabs := []string{"#/posture/explore", "#/posture/rules", "#/posture/macos-updates", "#/posture/third-party-apps", "#/findings", "#/catalog",
 		"#/remediations", "#/notifications", "#/audit", "#/agents", "#/settings/agent", "#/enrollment",
-		"#/settings/users", "#/settings"}
+		"#/settings/users", "#/settings", "#/encryption", "#/setup/builder", "#/setup/devices", "#/setup/settings"}
 	visible := 0
+	// Every always-visible link counts (Configuration profiles and Management
+	// commands hide while their list is empty: EMPTY_NAV in app.js).
+	all := regexp.MustCompile(`<a class="nav-(?:link|top)" href="(#/[^"]+)"`).FindAllSubmatch(index, -1)
+	hidden := map[string]bool{"#/profiles": true, "#/commands": true}
+	for _, m := range all {
+		if !hidden[string(m[1])] {
+			visible++
+		}
+	}
 	for _, href := range sidebar {
 		link := regexp.MustCompile(`<a class="nav-(link|top)" href="` + regexp.QuoteMeta(href) + `" data-section="[a-z-]+">`)
 		if !link.Match(index) {
 			t.Errorf("sidebar has no entry for %s", href)
 		}
-		visible++
 	}
 	// At most 15 feature entries, plus the Knowledge Base at the bottom (the 16th).
 	if visible > 16 {

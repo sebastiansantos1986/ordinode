@@ -164,6 +164,8 @@ func TestUI(t *testing.T) {
 		"catalog": "cat_ui", "agent-tokens": "atok_ui", "policies": "00000000-0000-0000-0000-000000000000",
 		"groups": "group_ui", "popup-rules": "rule_ui", "popup-icons": "icon_ui",
 		"app-risk": "app:windows:ui.00000000",
+		// Ordinode Setup preview (internal/setup sample workflow).
+		"workflows": "wf_marketing",
 	}
 	resolve := func(p string) string {
 		segs := strings.Split(p, "/")
@@ -196,6 +198,11 @@ func TestUI(t *testing.T) {
 		"POST /users":                  map[string]any{"username": "ui-new", "display_name": "New", "role": "viewer", "password": "ui new password 1"},
 		"PATCH /users/{param}":         map[string]any{"display_name": "UI renamed"},
 		"POST /users/{param}/password": map[string]any{"password": "ui user password 3"},
+		// Ordinode Setup preview (temporary stub, internal/setup).
+		"POST /setup/workflows":                 map[string]any{"name": "UI workflow", "macos": map[string]any{"essentials": []any{}, "background": []any{}}},
+		"PUT /setup/workflows/{param}":          map[string]any{"name": "UI workflow", "macos": map[string]any{"essentials": []any{}, "background": []any{}}},
+		"POST /setup/workflows/{param}/publish": map[string]any{"target": "pilot"},
+		"PUT /setup/settings":                   map[string]any{"brand_name": "Acme Setup", "accent": "#3DF2B0", "default_retries": 3, "default_timeout_min": 15},
 	}
 	// Remote lock is macOS only: the lock action goes to the Mac.
 	deviceFor := map[string]string{"POST /devices/{param}/actions/lock": md.ID}
@@ -380,7 +387,7 @@ func rank(c uiCall) int {
 }
 
 // uiScripts are the console scripts (index.html loads them in this order).
-var uiScripts = []string{"app.js", "criteria.js", "fleet.js", "apprisk.js", "patching.js", "agents.js", "popups.js"}
+var uiScripts = []string{"app.js", "criteria.js", "fleet.js", "apprisk.js", "patching.js", "agents.js", "popups.js", "setupmodel.js", "setup.js"}
 
 // fleetPath reports whether a UI API path belongs to api.FleetRoutes (or
 // the agent link approval route added next to them).

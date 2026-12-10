@@ -40,7 +40,11 @@
     [/^\/posture\/vulnerabilities$/, 'fix-first-and-vulnerabilities', 'vulnerabilities-every-open-cve', 'Vulnerabilities'],
     [/^\/posture\/macos-updates$/, 'macos-updates', '1-open-macos-updates', 'Find Macs that need a macOS update'],
     [/^\/posture\/third-party-apps$/, 'third-party-apps', '1-open-3rd-party-apps', 'Find outdated and vulnerable apps'],
-    [/^\/posture\/dashboards(?:\/[^/]+)?$/, 'track-a-software-rollout', 'create-the-dashboard', 'Track a software rollout']
+    [/^\/posture\/dashboards(?:\/[^/]+)?$/, 'track-a-software-rollout', 'create-the-dashboard', 'Track a software rollout'],
+    [/^\/setup$/, 'ordinode-setup', 'workflows', 'Ordinode Setup (preview)'],
+    [/^\/setup\/builder(?:\/[^/]+)?$/, 'ordinode-setup', 'build-a-workflow', 'Ordinode Setup (preview)'],
+    [/^\/setup\/devices$/, 'ordinode-setup', 'follow-new-devices', 'Ordinode Setup (preview)'],
+    [/^\/setup\/settings$/, 'ordinode-setup', 'branding-and-defaults', 'Ordinode Setup (preview)']
   ];
 
   function articleHref(slug, anchor) { return '#/help/' + slug + (anchor ? '?s=' + encodeURIComponent(anchor) : ''); }
