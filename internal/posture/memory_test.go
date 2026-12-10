@@ -67,6 +67,9 @@ func TestSnapshotBuildMemory(t *testing.T) {
 	if testing.Short() {
 		t.Skip("large fleet")
 	}
+	if raceEnabled {
+		t.Skip("the race detector inflates allocations")
+	}
 	ctx := context.Background()
 	svc := heavyVulnService(t, 5, 160) // ~400 devices, ~150,000 device vulnerabilities
 	first, err := svc.Snapshot(ctx, true)
